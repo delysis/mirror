@@ -1,0 +1,140 @@
+// swiftc -swift-version 5 Sources/{Landmark,Registration}.swift Tests/RegistrationChecks.swift -o Tests/.registration-checks
+// Tests/.registration-checks [full=standing.json partial=portrait.json hidden=blank.json ...]
+import Foundation
+
+@main
+enum RegistrationChecks {
+    struct VisionFrame: Decodable {
+        struct Joint: Decodable { let x, y, confidence: Double }
+        let width, height, personCount: Int
+        let joints: [String: Joint]
+
+        var status: String {
+            var tracker = Registration()
+            let marks = joints.mapValues { Landmark(x: $0.x, y: $0.y, confidence: $0.confidence) }
+            guard let fit = tracker.update(joints: marks, people: personCount,
+                                           width: width, height: height, time: 1) else { return "hidden" }
+            return fit.partial ? "partial" : "full"
+        }
+    }
+    struct Frame {
+        var width = 1200
+        var height = 880
+        var center = CGPoint(x: 590, y: 235)
+        var scale = 0.93
+        var angle = 0.0
+        var hips = true
+        var length = 503.0
+
+        func point(_ x: Double, _ descent: Double) -> CGPoint {
+            CGPoint(x: center.x + scale * (x * cos(angle) - descent * sin(angle)),
+                    y: center.y + scale * (x * sin(angle) + descent * cos(angle)))
+        }
+        func mark(_ x: Double, _ descent: Double, _ confidence: Double = 0.91) -> Landmark {
+            let p = point(x, descent)
+            return Landmark(x: p.x / Double(width), y: p.y / Double(height), confidence: confidence)
+        }
+        var landmarks: [String: Landmark] {
+            var j = ["left_shoulder": mark(160, 0), "right_shoulder": mark(-160, 0),
+                     "nose": mark(0, -146), "left_eye": mark(34, -175), "right_eye": mark(-34, -175)]
+            if hips {
+                j["left_hip"] = mark(88, length)
+                j["right_hip"] = mark(-88, length)
+            }
+            return j
+        }
+        func feed(_ tracker: inout Registration, time: Double = 1.0, people: Int = 1,
+                  edits: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
+            var j = landmarks
+            edits(&j)
+            return tracker.update(joints: j, people: people, width: width, height: height, time: time)
+        }
+    }
+
+    static func close(_ p: CGPoint, _ q: CGPoint, tolerance: Double = 1e-8) -> Bool {
+        hypot(p.x - q.x, p.y - q.y) <= tolerance
+    }
+    static func main() throws {
+        var tracker = Registration()
+        let standard = Frame()
+        var total = 0
+        func expect(_ success: Bool, _ label: String) {
+            if !success { fatalError("Failed: " + label) }
+            total += 1
+        }
+
+        for angle in [-0.44, 0.0, 0.24, 0.40] {
+            for scale in [0.49, 0.94] {
+                tracker.reset()
+                let f = Frame(scale: scale, angle: angle)
+                let fit = f.feed(&tracker)!
+                expect(!fit.partial, "Four anchors")
+                expect(close(fit.origin, f.center), "Shoulder center")
+                expect(close(fit.project(x: -160, z: 1315), f.point(-160, 0)), "Right shoulder")
+                expect(close(fit.project(x: 160, z: 1315), f.point(160, 0)), "Left shoulder")
+                expect(close(fit.project(x: 0, z: 812), f.point(0, 503)), "Hip midpoint")
+                expect(close(fit.project(x: 24, z: 1231), f.point(24, 84)), "Heart inside chest")
+            }
+        }
+        tracker.reset()
+        let lean = standard.feed(&tracker) { j in
+            j["left_hip"] = standard.mark(88 + 90, 471)
+            j["right_hip"] = standard.mark(-88 + 90, 471)
+        }!
+        expect(close(lean.project(x: 0, z: 812), standard.point(90, 471)), "Lateral lean")
+        expect(close(lean.project(x: 0, z: 1063.5), standard.point(45, 235.5)), "Interpolated centerline")
+        tracker.reset()
+        let cropped = Frame(height: 480, hips: false)
+        let desk = cropped.feed(&tracker)!
+        expect(desk.partial, "Desk fallback")
+        expect(close(desk.project(x: -80, z: 1200), cropped.point(-80, 115)), "Desk prior")
+        expect(cropped.feed(&tracker, time: 1.1) { $0.removeValue(forKey: "nose") } != nil, "Head cropped")
+        expect(standard.feed(&tracker, time: 1.2) { $0.removeValue(forKey: "right_hip") }?.partial == true, "Unilateral hip")
+        expect(standard.feed(&tracker, time: 1.3) { $0["left_hip"] = standard.mark(88, 503, 0.04) }?.partial == true, "Hip confidence")
+        expect(standard.feed(&tracker, time: 1.4, people: 0) == nil, "Empty scene")
+        expect(standard.feed(&tracker, people: 2) == nil, "Second person")
+        expect(standard.feed(&tracker) { $0.removeValue(forKey: "left_shoulder") } == nil, "Shoulder missing")
+        expect(standard.feed(&tracker) { $0["right_shoulder"] = standard.mark(-160, 0, 0.06) } == nil, "Shoulder confidence")
+        expect(standard.feed(&tracker) { $0["left_shoulder"] = Landmark(x: .nan, y: 0.5, confidence: 1) } == nil, "NaN")
+        expect(standard.feed(&tracker) { $0["right_shoulder"] = Landmark(x: 1.2, y: 0.5, confidence: 1) } == nil, "Out of bounds")
+        expect(standard.feed(&tracker) { $0["left_shoulder"] = standard.mark(-185, 0) } == nil, "Reversed")
+        expect(standard.feed(&tracker) { $0["left_shoulder"] = standard.mark(-155, 0) } == nil, "Collapsed line")
+        expect(standard.feed(&tracker) { j in
+            j["left_shoulder"] = standard.mark(58, 0); j["right_shoulder"] = standard.mark(-58, 0)
+        } == nil, "Profile")
+        expect(standard.feed(&tracker) { j in
+            j["left_hip"] = standard.mark(-88, 503); j["right_hip"] = standard.mark(88, 503)
+        } == nil, "Crossed hips")
+        expect(standard.feed(&tracker, time: .infinity) == nil, "Invalid timestamp")
+        _ = standard.feed(&tracker)
+        expect(standard.feed(&tracker, time: 0.9) == nil, "Old frame")
+        expect(standard.feed(&tracker, time: 1) == nil, "Duplicate frame")
+        let changed = Frame(center: CGPoint(x: 595, y: 235))
+        let filtered = changed.feed(&tracker, time: 1.03)!
+        expect(filtered.origin.x > 590 && filtered.origin.x < 594, "Low-speed jitter smoothing")
+        let quick = Frame(center: CGPoint(x: 650, y: 235))
+        expect(close(quick.feed(&tracker, time: 1.07)!.origin, quick.center, tolerance: 2), "Fast response")
+        expect(close(standard.feed(&tracker, time: 2)!.origin, standard.center), "Gap resets")
+        _ = standard.feed(&tracker, time: 2.01, people: 0)
+        expect(close(changed.feed(&tracker, time: 2.02)!.origin, changed.center), "Loss resets")
+        let different = Frame(width: 1160, center: CGPoint(x: 589, y: 235))
+        expect(close(different.feed(&tracker, time: 2.03)!.origin, different.center), "Resolution change")
+        tracker.reset()
+        let short = Frame(length: 410)
+        let chest = Frame(hips: false)
+        let a = short.feed(&tracker)!.project(x: 0, z: 1150)
+        let b = chest.feed(&tracker, time: 1.03)!.project(x: 0, z: 1150)
+        expect(close(a, b, tolerance: 1.5), "Cropped hips do not pop")
+        let c = short.feed(&tracker, time: 1.06)!.project(x: 0, z: 1150)
+        expect(close(a, c, tolerance: 1.5), "Hips return smoothly")
+        for argument in CommandLine.arguments.dropFirst() {
+            let pair = argument.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2 else { fatalError("Expected status=fixture.json") }
+            let url = URL(fileURLWithPath: String(pair[1]))
+            let frame = try JSONDecoder().decode(VisionFrame.self, from: Data(contentsOf: url))
+            let status = frame.status
+            expect(status == pair[0], "\(url.lastPathComponent) gave \(status), expected \(pair[0])")
+        }
+        print("PASS · \(total) registration checks")
+    }
+}

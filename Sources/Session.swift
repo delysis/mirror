@@ -1,0 +1,485 @@
+import AppKit
+import SwiftUI
+import simd
+
+private struct Match {
+    var frame:PoseFrame
+    var fit:TrackingFit?
+    var envelope:HeadEnvelope?
+    var trunk:Trunk?
+}
+
+// Keep the fit check independent of framing, manual trim and the saved scan.
+// A short, steady frontal sample sets 100% once. Walking toward the camera
+// must never move this reference, even when a shoulder drops out.
+private struct GuideScale {
+    private(set) var reference:Float?
+    private var sample:(start:Double,last:Double,anchor:Float,mean:Float,n:Int)?
+
+    mutating func observe(_ f:PoseFrame,_ fit:TrackingFit?) {
+        guard reference == nil else {return}
+        guard let fit,!fit.bridging,abs(fit.yaw)<0.15,f.personCount==1,
+              (f.joints["left_shoulder"]?.confidence ?? 0)>=0.4,
+              (f.joints["right_shoulder"]?.confidence ?? 0)>=0.4
+        else {sample=nil;return}
+        let span=simd_length(fit.projection.right)*320
+        guard span.isFinite,span>1 else {sample=nil;return}
+        guard var s=sample,f.time>s.last,f.time-s.last<0.25,
+              abs(span/s.anchor-1)<0.035 else {
+            sample=(f.time,f.time,span,span,1)
+            return
+        }
+        s.last=f.time
+        s.n+=1
+        s.mean+=(span-s.mean)/Float(s.n)
+        if s.n>=5,f.time-s.start>=0.4 {reference=s.mean;sample=nil}
+        else {sample=s}
+    }
+}
+
+struct GuideReading {
+    var scale:Float?
+    var head:Float?
+    var chest:Float?
+    var hips:Float?
+    var holding=false
+}
+
+final class Session:ObservableObject {
+    private let camera=MirrorCamera()
+    private var tracker=Registration()
+    private var turns=TurnTracker()
+    private var motion=Motion()
+    private var expansion=Excursion()
+    private static let profileKey="mirror.profile.v6"
+    private let preferences:UserDefaults?
+    private var personal:PersonalFit
+    private var lastMask:(pixels:CVPixelBuffer,time:Double)?
+    private var lastContour:(band:HeadEnvelope,at:V2,time:Double)?
+    private var timer:Timer?
+    @Published private(set) var state:CameraState = .off
+    @Published private var match:Match?
+    @Published var plate:Plate = .radiant {
+        didSet { if plate != oldValue {focus=nil;dragStart=nil} }
+    }
+    @Published var power=1.0 {didSet {preferences?.set(power,forKey:"mirror.power")}}
+    @Published var depth=0.82 {didSet {preferences?.set(depth,forKey:"mirror.light.depth")}}
+    @Published var scapula=0.0 {didSet {preferences?.set(scapula,forKey:"mirror.scapula")}}
+    @Published var bearing:Bearing = .all
+    @Published var pan=0.0
+    @Published var pitch=0.0
+    @Published private(set) var practice:Practice?
+    @Published var voice=true {
+        didSet {
+            preferences?.set(voice,forKey:"mirror.narration")
+            if voice {speak()} else {reader?.stop();pendingCue=false;captions=true}
+        }
+    }
+    @Published var captions=true
+    private var reader:Reader?
+    private var pendingCue=false
+    private var practiceTimer:Timer?
+    private var tick:Double=0
+    private var priorView:(plate:Plate,visible:Bool,guides:Bool,focus:V2?)?
+    var illumination:Illumination {
+        practice?.light(depth:Float(depth)) ?? Illumination(bearing,depth:Float(depth),
+            yaw:Float(pan)*Float.pi/180,pitch:Float(pitch)*Float.pi/180)
+    }
+    @Published var spectrum=true
+    var scanStatus:ScanStatus? {personal.scanStatus}
+    var shape:ScanShape? {personal.shape}
+    @Published var trim=Trim()
+    @Published var opacity=0.95
+    @Published var light=0.81
+    @Published var look:Look = .glass
+    @Published var sizeFactor:Double=1
+    @Published var headFactor:Double=1
+    var calibrated:Bool {personal.calibrated}
+    var progress:Double? {personal.progress}
+    var calibrationFailed:Bool {personal.failed}
+    private var guideScale=GuideScale()
+    @Published var guides=false {
+        didSet {if guides != oldValue {guideScale=GuideScale()}}
+    }
+    var guideReading:GuideReading? {
+        guard guides,state == .live,fixed == nil,practice == nil,progress == nil,
+              let m=match else {return nil}
+        var result=GuideReading()
+        guard m.frame.personCount<=1 else {return result}
+        // The tracker carries the face and pelvis through short dropouts.
+        // Don't display a stale angle as a new measurement.
+        result.head=m.frame.face?.yaw ?? m.frame.head?.yaw
+        guard let fit=m.fit else {return result}
+        if fit.bridging {result.holding=true;return result}
+        result.scale=guideScale.reference.map {simd_length(fit.projection.right)*320/$0}
+        result.chest=m.trunk?.chestYaw ?? fit.yaw
+        if let trunk=m.trunk,trunk.support>0.85 {result.hips=trunk.hipYaw}
+        return result
+    }
+    @Published var visible=true
+    @Published private(set) var held=false
+    @Published private(set) var fixed:Projection?
+    @Published private(set) var focus:V2?
+    @Published var error:String?
+    private var dragStart:(trim:Trim, p:Projection, target:Int, scale:Float)?
+
+    init(preferences:UserDefaults? = nil) {
+        self.preferences=preferences
+        if let prefs=preferences {
+            // Import only known values, once. Forget must not restore a prior scan.
+            if !prefs.bool(forKey:"mirror.migrated.v6") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror5") {
+                    if prefs.data(forKey:Self.profileKey)==nil,
+                       let data=old["mirror.profile.v5"] as? Data,PersonalFit(saved:data).calibrated {
+                        prefs.set(data,forKey:Self.profileKey)
+                    }
+                    for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
+                        if prefs.object(forKey:key)==nil,let value=old[key] as? NSNumber {
+                            prefs.set(value,forKey:key)
+                        }
+                    }
+                }
+                prefs.set(true,forKey:"mirror.migrated.v6")
+            }
+            power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
+            depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
+            scapula=clipped(prefs.object(forKey:"mirror.scapula") as? Double ?? 0,-15,20)
+            voice=prefs.object(forKey:"mirror.narration") as? Bool ?? true
+        }
+        personal=PersonalFit(saved:preferences?.data(forKey:Self.profileKey))
+        camera.onState = { [weak self] s in self?.transition(s) }
+        camera.onFrame = { [weak self] f in self?.accept(f) }
+    }
+    func begin(_ chapter:Chapter = .room) {
+        if practice == nil {priorView=(plate,visible,guides,focus)}
+        if progress != nil {personal.cancelCalibration()}
+        if held {freeze()}
+        fixed=nil;guides=false;visible=true;plate = .radiant;focus=nil
+        practice=Practice(chapter)
+        tick=ProcessInfo.processInfo.systemUptime
+        if !voice {captions=true}
+        speak()
+        practiceTimer?.invalidate()
+        let timer=Timer(timeInterval:1.0/12,repeats:true) { [weak self] _ in
+            self?.practiceTick(ProcessInfo.processInfo.systemUptime)
+        }
+        practiceTimer=timer
+        RunLoop.main.add(timer,forMode:.common)
+    }
+    private func speak() {
+        pendingCue=false
+        guard voice,let p=practice,!p.complete else {return}
+        if p.paused {pendingCue=true;return}
+        if reader==nil {reader=Reader()}
+        if reader?.speak(p.cue.text) != true {captions=true}
+    }
+    func practiceTick(_ now:Double) {
+        let dt=now-tick
+        tick=now
+        guard var p=practice,!p.paused,dt>0 else {return}
+        let previous=p.index
+        // Do not skip ahead when the Mac sleeps or rendering stalls.
+        p.advance(min(dt,0.35),speaking:reader?.busy ?? false)
+        practice=p
+        if previous != p.index {speak()}
+    }
+    func move(_ delta:Int) {
+        guard var p=practice else {return}
+        p.jump(p.index+delta)
+        reader?.stop();practice=p
+        tick=ProcessInfo.processInfo.systemUptime
+        speak()
+    }
+    func play() {
+        guard var p=practice else {return}
+        let restart=p.complete
+        p.toggle();practice=p;tick=ProcessInfo.processInfo.systemUptime
+        if p.paused {reader?.pause()}
+        else if restart {speak()}
+        else if voice {
+            if reader?.busy==true {
+                if reader?.resume() != true {captions=true}
+            } else if pendingCue {speak()}
+        }
+    }
+    func finish() {
+        pendingCue=false
+        reader?.stop()
+        practiceTimer?.invalidate();practiceTimer=nil
+        practice=nil
+        if let v=priorView {
+            plate=v.plate;visible=v.visible;guides=v.guides;focus=hasFrame ? v.focus:nil
+        }
+        priorView=nil
+    }
+    func transition(_ s:CameraState) {
+        state=s
+        timer?.invalidate()
+        timer=nil
+        if s != .live {
+            clear()
+        } else {
+            timer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:true) { [weak self] _ in
+                self?.expire(at:ProcessInfo.processInfo.systemUptime)
+            }
+        }
+    }
+    private func clear() {
+        guideScale=GuideScale()
+        match=nil
+        lastMask=nil;lastContour=nil
+        focus=nil
+        held=false
+        fixed=nil
+        dragStart=nil
+        tracker.reset()
+        turns.reset();motion=Motion();expansion=Excursion()
+        personal.resetTracking()
+    }
+    func calibrate(frontOnly:Bool=false) {
+        if progress != nil {personal.cancelCalibration()}
+        else if hasFrame && !held && fixed == nil {
+            reset()
+            personal.beginScan(frontOnly:frontOnly)
+        }
+        objectWillChange.send()
+    }
+    func forget() {
+        personal.clearCalibration()
+        scapula=0
+        preferences?.removeObject(forKey:Self.profileKey)
+        reset()
+        turns.reset();motion=Motion()
+        objectWillChange.send()
+    }
+    func expire(at time:Double) {
+        if !held,let frame=match?.frame,time-frame.time>0.85 { clear() }
+    }
+    func accept(_ f:PoseFrame) {
+        guard state == .live,!held else {return}
+        if let old=match?.frame,old.width != f.width || old.height != f.height {clear()}
+        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
+        if f.personCount>1 {fixed=nil; dragStart=nil}
+        let sampling=personal.progress != nil
+        let refined=personal.update(f,fit:fit)
+        let tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
+                                 aspect:personal.referenceAspect,eyes:personal.referenceEyes)
+        if sampling { personal.scanFrame(f,tracked:tracked) }
+        if sampling && personal.progress==nil && !personal.failed,let data=personal.saved {
+            preferences?.set(data,forKey:Self.profileKey)
+        }
+        // In a short detector gap, continue the preceding matte only for
+        // the fade interval. Never retain previous RGB images for tracking.
+        var frame=f
+        var envelope:HeadEnvelope?
+        if let pose=tracked {
+            let size=V2(Float(f.width),Float(f.height)),origin=pose.projection.origin
+            let current=Silhouette.read(f.mask,size:size) { m in
+                m?.inside(origin)==true || m?.inside(origin+pose.projection.down*42)==true
+            }
+            if current,let m=f.mask {lastMask=(m,f.time)}
+            else if let valid=lastMask,f.time-valid.time<0.42 {frame.mask=valid.pixels}
+            else {lastMask=nil}
+            envelope=HeadEnvelope.measure(frame,fit:pose)
+            if let b=envelope {
+                if let old=lastContour, b.incomplete && old.band.incomplete,
+                   f.time-old.time<0.12,simd_distance(old.band.center,b.center)<b.breadth*0.09 {
+                    let a=Float(1-exp(-(f.time-old.time)/0.046))
+                    let c=old.band
+                    func mix(_ x:V2,_ y:V2)->V2 {x+(y-x)*a}
+                    envelope=HeadEnvelope(center:mix(c.center,b.center),chin:mix(c.chin,b.chin),
+                        breadth:c.breadth+(b.breadth-c.breadth)*a,crown:mix(c.crown,b.crown),
+                        axis:unit(mix(c.axis,b.axis)),incomplete:true)
+                }
+                lastContour=(envelope ?? b,origin,f.time)
+            } else if let last=lastContour,last.band.incomplete,f.time-last.time<0.19,
+                      abs(pose.head?.yaw ?? pose.yaw)<0.52 {
+                let offset=origin-last.at,b=last.band
+                envelope=HeadEnvelope(center:b.center+offset,chin:b.chin+offset,breadth:b.breadth,
+                                      crown:b.crown+offset,axis:b.axis,incomplete:true)
+            } else {lastContour=nil}
+        } else {lastMask=nil;lastContour=nil}
+        // The temporal solve runs exactly once per accepted camera frame.
+        // Redrawing a frozen view or moving a slider never advances the filters.
+        var trunk:Trunk?
+        if let pose=tracked {
+            let size=V2(Float(f.width),Float(f.height))
+            var m=PoseMap(frameSize:size,joints:pose.joints)
+            trunk=Silhouette.read(frame.mask,size:size) { mask in
+                expansion.observe(f.mask == nil || pose.bridging ? nil:mask,projection:pose.projection,yaw:pose.yaw,time:f.time)
+                m.centerHips(mask,projection:pose.projection)
+                return motion.update(m,pose.projection,yaw:pose.yaw,time:f.time,mask:mask,
+                                     shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f)
+            }
+        } else {motion=Motion();expansion=Excursion()}
+        if guides,practice == nil,fixed == nil,!sampling {
+            if f.personCount>1 {guideScale=GuideScale()}
+            else {guideScale.observe(f,tracked)}
+        }
+        match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk)
+        // Keep a close-up attached to the body across changes in distance.
+        if let current=focus,let tracked,fixed==nil {
+            let next=tracked.projection.applying(applied).at(0,focusHeight)
+            let span=simd_length(tracked.projection.right)*320
+            let offset=simd_distance(current,next)/max(1,span)
+            focus=current+(next-current)*clipped(0.14+offset*2.7,0.14,1)
+        }
+    }
+    var running:Bool {state == .live || state == .starting || state == .authorizing}
+    var hasFrame:Bool {match != nil}
+    var canPin:Bool {hasFrame && (match?.frame.personCount ?? 2) <= 1}
+    var activeFit:Projection? {
+        if let fixed {return fixed}
+        if let p=match?.fit {return p.projection}
+        guard plate == .head,let f=match?.frame,f.personCount<=1 else {return nil}
+        return Rig.faceProjection(f)
+    }
+    var status:String {
+        switch state {
+        case .off: return "Atlas"
+        case .authorizing: return "Permission"
+        case .starting: return "Starting"
+        case .live:
+            if let scan=scanStatus {
+                switch scan.stage {case .front:return "Front"; case .side:return "Side"; case .returning:return "Return"}
+            }
+            if held {return "Frozen"}
+            if fixed != nil {return "Pinned"}
+            if let p=match?.fit {
+                if abs(p.yaw)>0.76 {return "Profile"}
+                if p.bridging {return "Holding"}
+                return p.partial ? "Shoulders":"Tracking"
+            }
+            if (match?.frame.personCount ?? 0)>1 {return "Multiple"}
+            if plate == .head && activeFit != nil {return "Face"}
+            return "Searching"
+        case .denied: return "Denied"
+        case .unavailable: return "Unavailable"
+        case .interrupted: return "Interrupted"
+        case .failed(let reason):return reason
+        }
+    }
+    var statusHelp:String {
+        switch status {
+        case "Atlas": return "Reference anatomy • Camera off"
+        case "Profile":return "Using the current turn and the last frontal proportions"
+        case "Holding":return "Following the silhouette through a gap in the joint detections"
+        case "Front":return "Face forward with your shoulders relaxed"
+        case "Side":return "Turn your body to either side and hold still"
+        case "Return":return "Face forward again"
+        case "Face":return "Following facial landmarks"
+        case "Shoulders": return "Both shoulders tracked • Torso length estimated"
+        case "Tracking": return "Shoulders and hips tracked"
+        case "Pinned": return "Manual placement • Drag the shoulder rings or the atlas"
+        case "Searching": return "Face the camera with both shoulders in view"
+        case "Multiple": return "More than one person in frame"
+        case "Frozen": return "Still frame • Capture continues until stopped"
+        case "Denied": return "Allow camera access in System Settings"
+        default: return status
+        }
+    }
+    func startOrStop() {
+        if running {stop()} else {camera.start()}
+    }
+    func stop() { camera.stop() }
+    func freeze() {
+        guard hasFrame else {return}
+        held.toggle()
+        if !held {tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()}
+        else if progress != nil {personal.cancelCalibration()}
+    }
+    func cameraSettings() {
+        if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    func pin() {
+        if progress != nil {personal.cancelCalibration()}
+        if fixed != nil {fixed=nil;dragStart=nil;return}
+        guard canPin,let f=match?.frame else {return}
+        let w=Float(f.width),h=Float(f.height)
+        let k=min(w*0.58,h*0.64)/320
+        fixed=activeFit ?? Projection(origin:V2(w*0.5,h*0.41),right:V2(k,0),down:V2(0,k))
+        visible=true
+    }
+    var applied:Trim {
+        var t=trim
+        t.width *= sizeFactor
+        t.height *= sizeFactor
+        return t
+    }
+    private var focusHeight:Float {
+        plate == .heart || plate == .breath ? 1190:plate == .viscera ? 1020:1120
+    }
+    func magnify() {
+        guard let f=match?.frame else {return}
+        if focus != nil {focus=nil;return}
+        focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
+    }
+    func reset() {
+        guideScale=GuideScale()
+        fixed=nil
+        trim=Trim()
+        sizeFactor=1;headFactor=1
+        tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()
+        lastMask=nil;lastContour=nil
+        focus=nil
+        dragStart=nil
+    }
+    var exposure:Exposure {
+        var rig:Rig?
+        if let f=match?.frame,let p=activeFit {
+            let t=match?.fit
+            let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
+                            face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:match?.trunk)
+            rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
+                return Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
+                           headSize:Float(headFactor),shape:progress == nil ? shape:nil,mask:mask,scapula:Float(scapula))
+            }
+        }
+        return Exposure(frame:match?.frame,rig:rig,plate:plate,look:look,
+                        guides:(guides || fixed != nil) && progress == nil,idle:!running,
+                        opacity:progress != nil ? 0.12:visible ? Float(opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
+                        light:Float(light),focus:focus,spectrum:spectrum,power:Float(power),scanning:progress != nil,pinned:fixed != nil,illumination:illumination,
+                        excursion:progress==nil && fixed==nil ? expansion.value:0)
+    }
+    func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
+        guard let f=match?.frame,let p=activeFit,progress==nil else {return}
+        if dragStart == nil {
+            let s=V2(Float(size.width),Float(size.height)), frame=V2(Float(f.width),Float(f.height))
+            let layout=exposure.framing(s,frame)
+            let k=layout.k
+            var hit=start.v
+            hit.x=s.x-hit.x
+            hit=(hit-layout.offset)/k
+            guard hit.x>=0,hit.y>=0, hit.x<=frame.x, hit.y<=frame.y else {return}
+            var target=0
+            if fixed != nil {
+                let q=p.applying(applied)
+                for i in [-1,1] where simd_distance(q.at(Float(i*160),1315),hit)*k<24 {target=i}
+            }
+            dragStart=(applied,p,target,k)
+        }
+        guard let d=dragStart else {return}
+        let delta=V2(-Float(translation.width),Float(translation.height))/d.scale
+        if fixed != nil {
+            let base=d.p.applying(d.trim)
+            if d.target==0 {
+                fixed=Projection(origin:d.p.origin+delta,right:d.p.right,down:d.p.down)
+            } else {
+                let newX=base.right+delta*Float(d.target)/320
+                guard newX.x>0.1,simd_length(newX)*320<Float(f.width)*1.2 else {return}
+                let qx=newX/Float(d.trim.width)
+                let qy=perpendicular(qx)
+                let center=base.origin+delta*0.5-qx*Float(d.trim.x*320)-qy*Float(d.trim.y*320)
+                fixed=Projection(origin:center,right:qx,down:qy)
+            }
+        } else {
+            let offset=simd_inverse(simd_float2x2(columns:(d.p.right,d.p.down)))*delta/320
+            trim.x=clipped(d.trim.x+Double(offset.x),-0.55,0.55)
+            trim.y=clipped(d.trim.y+Double(offset.y),-0.55,0.55)
+        }
+    }
+    func endDrag() {dragStart=nil}
+    deinit {timer?.invalidate();practiceTimer?.invalidate()}
+}

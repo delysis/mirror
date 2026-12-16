@@ -1,0 +1,173 @@
+id	name	parent	px	py	pz	tx	ty	tz
+0	Thorax	-1	-0.654	-108.737	1189.27	-0.654	-108.737	1189.27
+1	Cranium	106	0	-64	1472	-0.6	-161.2	1517.74
+2	Heart	0	21.531	-123.344	1227.219	21.531	-123.344	1227.219
+3	Airways	0	4.438	-99.094	1259.281	4.438	-99.094	1259.281
+4	Diaphragm	0	-0.719	-115.625	1089.219	-0.719	-115.625	1089.219
+5	Great vessels	0	7.719	-104.375	1275.562	7.719	-104.375	1275.562
+6	Kidneys	125	1.406	-85.719	1028.625	1.406	-85.719	1028.625
+7	Stomach	0	38.281	-137.938	1098.375	38.281	-137.938	1098.375
+8	Liver	0	-10.344	-122.875	1105.531	-10.344	-122.875	1105.531
+9	Upper back	0	0.0	-38.188	1328.375	0.0	-38.188	1328.375
+10	Right humerus	28	-162.37	-75.68	1315.47	-212	-69	1040
+11	Left humerus	29	161.68	-75.45	1315.6	212	-69	1040
+12	Right forearm	10	-212	-69	1040	-252	-116	810
+13	Left forearm	11	212	-69	1040	252	-116	810
+14	Right carpals	12	-252	-116	810	-265.768	-138.654	722.615
+15	Left carpals	13	252	-116	810	265.661	-138.83	722.478
+16	Right femur	130	-87	-80	811	-73	-82	374
+17	Left femur	130	87	-80	811	73	-82	374
+18	Right lower leg	16	-73	-82	374	-74	-74	-3
+19	Left lower leg	17	73	-82	374	74	-74	-3
+20	Right tarsals	18	-74	-74	-3	-64.306	-26.065	-43.8
+21	Left tarsals	19	74	-74	-3	63.773	-25.846	-43.697
+22	Lung lobes	0	-0.906	-106.125	1226.281	-0.906	-106.125	1226.281
+23	Ventricular wall	0	28.062	-129.875	1220.062	28.062	-129.875	1220.062
+24	Hyoid	108	-0.621	-111.709	1431.615	-0.621	-111.709	1431.615
+25	Mandible	1	-0.63	-95.2	1500.62	0	-166	1422
+26	Right clavicle	0	-17.12	-137.31	1314.78	-144.04	-67.68	1346.83
+27	Left clavicle	0	16.22	-137.13	1315.17	143.03	-67.02	1346.3
+28	Right scapula	26	-144.04	-67.68	1346.83	-162.37	-75.68	1315.47
+29	Left scapula	27	143.03	-67.02	1346.3	161.68	-75.45	1315.6
+30	Right first metacarpal bone	14	-277.655	-128.481	792.569	-303.775	-148.816	764.09
+31	Proximal phalanx of right thumb	30	-303.775	-148.816	764.09	-314.888	-160.678	739.072
+32	Distal phalanx of right thumb	31	-314.888	-160.678	739.072	-322.37	-170.691	720.148
+33	Right second metacarpal bone	14	-269.607	-121.485	785.102	-285.542	-139.132	720.942
+34	Proximal phalanx of right index finger	33	-285.542	-139.132	720.942	-299.369	-154.96	688.198
+35	Middle phalanx of right index finger	34	-299.369	-154.96	688.198	-306.115	-171.545	673.66
+36	Distal phalanx of right index finger	35	-306.115	-171.545	673.66	-307.947	-186.132	663.371
+37	Right third metacarpal bone	14	-260.295	-118.033	784.042	-265.768	-138.654	722.615
+38	Proximal phalanx of right middle finger	37	-265.768	-138.654	722.615	-272.197	-161.75	685.73
+39	Middle phalanx of right middle finger	38	-272.197	-161.75	685.73	-275.651	-180.067	664.22
+40	Distal phalanx of right middle finger	39	-275.651	-180.067	664.22	-277.744	-194.809	654.713
+41	Right fourth metacarpal bone	14	-248.608	-119.524	783.187	-247.573	-139.697	727.35
+42	Proximal phalanx of right ring finger	41	-247.573	-139.697	727.35	-247.966	-160.513	691.833
+43	Middle phalanx of right ring finger	42	-247.966	-160.513	691.833	-249.829	-179.738	671.344
+44	Distal phalanx of right ring finger	43	-249.829	-179.738	671.344	-250.832	-193.498	665.666
+45	Right fifth metacarpal bone	14	-241.068	-124.928	785.12	-229.715	-142.329	734.545
+46	Proximal phalanx of right little finger	45	-229.715	-142.329	734.545	-225.832	-157.595	704.672
+47	Middle phalanx of right little finger	46	-225.832	-157.595	704.672	-222.915	-170.305	688.087
+48	Distal phalanx of right little finger	47	-222.915	-170.305	688.087	-221.515	-180.858	677.528
+49	Left first metacarpal bone	15	278.081	-127.814	792.824	303.833	-148.761	764.208
+50	Proximal phalanx of left thumb	49	303.833	-148.761	764.208	314.839	-161.832	740.272
+51	Distal phalanx of left thumb	50	314.839	-161.832	740.272	322.797	-171.17	720.192
+52	Left second metacarpal bone	15	270.06	-121.385	784.869	285.333	-138.965	720.994
+53	Proximal phalanx of left index finger	52	285.333	-138.965	720.994	298.497	-155.046	687.92
+54	Middle phalanx of left index finger	53	298.497	-155.046	687.92	305.702	-171.561	673.284
+55	Distal phalanx of left index finger	54	305.702	-171.561	673.284	308.325	-185.909	663.188
+56	Left third metacarpal bone	15	259.229	-118.137	783.754	265.661	-138.83	722.478
+57	Proximal phalanx of left middle finger	56	265.661	-138.83	722.478	272.355	-161.305	685.419
+58	Middle phalanx of left middle finger	57	272.355	-161.305	685.419	275.571	-179.91	663.634
+59	Distal phalanx of left middle finger	58	275.571	-179.91	663.634	277.291	-193.953	654.678
+60	Left fourth metacarpal bone	15	248.735	-119.593	783.23	247.345	-138.929	726.75
+61	Proximal phalanx of left ring finger	60	247.345	-138.929	726.75	248.837	-160.168	691.674
+62	Middle phalanx of left ring finger	61	248.837	-160.168	691.674	248.609	-180.019	671.614
+63	Distal phalanx of left ring finger	62	248.609	-180.019	671.614	250.172	-193.792	665.787
+64	Left fifth metacarpal bone	15	241.561	-124.977	785.214	230.317	-141.601	733.864
+65	Proximal phalanx of left little finger	64	230.317	-141.601	733.864	225.79	-158.12	704.956
+66	Middle phalanx of left little finger	65	225.79	-158.12	704.956	223.287	-170.347	687.988
+67	Distal phalanx of left little finger	66	223.287	-170.347	687.988	221.415	-181.088	677.296
+68	Right first metatarsal bone	20	-84.802	-136.262	-32.638	-95.722	-189.569	-57.17
+69	Proximal phalanx of right big toe	68	-95.722	-189.569	-57.17	-110.664	-214.248	-63.737
+70	Distal phalanx of right big toe	69	-110.664	-214.248	-63.737	-121.572	-234.348	-65.618
+71	Right second metatarsal bone	20	-96.782	-127.513	-25.687	-116.246	-186.171	-58.084
+72	Proximal phalanx of right second toe	71	-116.246	-186.171	-58.084	-129.069	-209.504	-63.749
+73	Middle phalanx of right second toe	72	-129.069	-209.504	-63.749	-136.099	-222.386	-65.356
+74	Distal phalanx of right second toe	73	-136.099	-222.386	-65.356	-139.3	-232.897	-67.537
+75	Right third metatarsal bone	20	-104.579	-121.434	-32.964	-130.109	-177.85	-61.087
+76	Proximal phalanx of right third toe	75	-130.109	-177.85	-61.087	-142.662	-200.74	-64.565
+77	Middle phalanx of right third toe	76	-142.662	-200.74	-64.565	-148.575	-214.228	-66.314
+78	Distal phalanx of right third toe	77	-148.575	-214.228	-66.314	-152.974	-223.067	-68.044
+79	Right fourth metatarsal bone	20	-108.542	-113.474	-38.411	-138.748	-167.527	-60.738
+80	Proximal phalanx of right fourth toe	79	-138.748	-167.527	-60.738	-152.572	-186.542	-66.098
+81	Middle phalanx of right fourth toe	80	-152.572	-186.542	-66.098	-158.332	-197.108	-65.911
+82	Distal phalanx of right fourth toe	81	-158.332	-197.108	-65.911	-162.833	-205.744	-68.833
+83	Right fifth metatarsal bone	20	-110.662	-103.595	-46.979	-147.383	-152.581	-63.865
+84	Proximal phalanx of right little toe	83	-147.383	-152.581	-63.865	-160.576	-172.639	-67.242
+85	Middle phalanx of right little toe	84	-160.576	-172.639	-67.242	-164.168	-177.444	-67.45
+86	Distal phalanx of right little toe	85	-164.168	-177.444	-67.45	-166.978	-186.271	-68.103
+87	Left first metatarsal bone	21	84.739	-136.26	-32.947	97.239	-188.847	-58.252
+88	Proximal phalanx of left big toe	87	97.239	-188.847	-58.252	109.941	-214.964	-62.962
+89	Distal phalanx of left big toe	88	109.941	-214.964	-62.962	122.017	-234.225	-66.373
+90	Left second metatarsal bone	21	96.939	-126.74	-26.606	118.356	-185.681	-59.379
+91	Proximal phalanx of left second toe	90	118.356	-185.681	-59.379	129.054	-209.39	-63.9
+92	Middle phalanx of left second toe	91	129.054	-209.39	-63.9	134.854	-222.995	-65.505
+93	Distal phalanx of left second toe	92	134.854	-222.995	-65.505	139.96	-232.907	-68.618
+94	Left third metatarsal bone	21	104.366	-120.993	-33.715	129.048	-178.753	-60.05
+95	Proximal phalanx of left third toe	94	129.048	-178.753	-60.05	142.581	-200.789	-64.728
+96	Middle phalanx of left third toe	95	142.581	-200.789	-64.728	148.768	-214.219	-66.34
+97	Distal phalanx of left third toe	96	148.768	-214.219	-66.34	153.133	-223.056	-68.012
+98	Left fourth metatarsal bone	21	108.463	-113.597	-37.89	139.445	-166.904	-60.743
+99	Proximal phalanx of left fourth toe	98	139.445	-166.904	-60.743	153.147	-186.434	-66.025
+100	Middle phalanx of left fourth toe	99	153.147	-186.434	-66.025	158.117	-197.223	-65.838
+101	Distal phalanx of left fourth toe	100	158.117	-197.223	-65.838	162.569	-205.983	-68.864
+102	Left fifth metatarsal bone	21	111.567	-102.451	-46.596	147.869	-152.392	-63.704
+103	Proximal phalanx of left little toe	102	147.869	-152.392	-63.704	161.235	-172.474	-67.133
+104	Middle phalanx of left little toe	103	161.235	-172.474	-67.133	164.371	-177.191	-67.548
+105	Distal phalanx of left little toe	104	164.371	-177.191	-67.548	167.866	-185.704	-68.577
+106	C1	107	-0.64	-68.0	1463.5	-0.64	-64.0	1482.0
+107	C2	108	-0.878	-78.237	1446.195	-0.64	-68.0	1463.5
+108	C3	109	-0.655	-80.676	1429.98	-0.878	-78.237	1446.195
+109	C4	110	-0.661	-82.749	1414.02	-0.655	-80.676	1429.98
+110	C5	111	-0.665	-83.751	1397.95	-0.661	-82.749	1414.02
+111	C6	112	-0.736	-81.912	1381.965	-0.665	-83.751	1397.95
+112	C7	113	-0.696	-78.694	1365.835	-0.736	-81.912	1381.965
+113	T1	114	-0.764	-73.845	1348.325	-0.696	-78.694	1365.835
+114	T2	115	-0.652	-66.81	1328.18	-0.764	-73.845	1348.325
+115	T3	116	-0.669	-58.637	1307.065	-0.652	-66.81	1328.18
+116	T4	117	-0.63	-52.21	1284.68	-0.669	-58.637	1307.065
+117	T5	118	-0.646	-49.43	1259.75	-0.63	-52.21	1284.68
+118	T6	119	-0.651	-48.403	1233.115	-0.646	-49.43	1259.75
+119	T7	120	-0.665	-51.168	1207.065	-0.651	-48.403	1233.115
+120	T8	121	-0.657	-56.282	1182.045	-0.665	-51.168	1207.065
+121	T9	122	-0.658	-61.608	1154.825	-0.657	-56.282	1182.045
+122	T10	123	-0.648	-68.738	1127.61	-0.658	-61.608	1154.825
+123	T11	124	-0.672	-77.0	1099.925	-0.648	-68.738	1127.61
+124	T12	125	-0.654	-85.462	1070.195	-0.672	-77.0	1099.925
+125	L1	126	-0.649	-93.418	1040.565	-0.654	-85.462	1070.195
+126	L2	127	-0.66	-97.06	1006.845	-0.649	-93.418	1040.565
+127	L3	128	-0.646	-93.716	972.0	-0.66	-97.06	1006.845
+128	L4	129	-0.677	-83.511	942.11	-0.646	-93.716	972.0
+129	L5	130	-0.681	-72.512	909.298	-0.677	-83.511	942.11
+130	Pelvis	-1	0	-80	811	-0.681	-72.512	909.298
+131	Right jaw	25
+132	Left jaw	25
+133	Right neck	109
+134	Left neck	109
+135	Right deltoid	10
+136	Left deltoid	11
+137	Right rotator cuff and teres major	28
+138	Left rotator cuff and teres major	29
+139	Right pectorals	0
+140	Left pectorals	0
+141	Right abdominal wall and psoas	125
+142	Left abdominal wall and psoas	125
+143	Right upper arm	10
+144	Left upper arm	11
+145	Right forearm	12
+146	Left forearm	13
+147	Right palm	14
+148	Left palm	15
+149	Right hip muscles	130
+150	Left hip muscles	130
+151	Right thigh	16
+152	Left thigh	17
+153	Right calf and shin	18
+154	Left calf and shin	19
+155	Right foot muscles	20
+156	Left foot muscles	21
+157	Right back	0
+158	Left back	0
+159	Pelvic floor	130
+160	Pancreas	125
+161	Spleen	0
+162	Bladder	130
+163	Gallbladder	0
+164	Esophagus	0
+165	Tongue	25
+166	Brain	1
+167	Right facial expression	1
+168	Left facial expression	1
+169	Orbicularis oris	1
+170	Right temporalis	1
+171	Left temporalis	1

@@ -1,0 +1,65 @@
+# Mirror
+
+A live anatomical mirror for Apple silicon. Turn your head, open your jaw, lift a shoulder. The camera image and the fitted anatomy move together, with your left on the left. A light deep in the heart can turn toward the crown, back or pelvic floor.
+
+![The Opening chapter in the camera-free atlas, with a white-gold light inside the chest](docs/opening.png)
+
+## Run
+
+Use macOS 14 or later with Xcode and its Metal toolchain installed.
+
+```sh
+git clone https://github.com/delysis/mirror.git
+cd mirror
+./scripts/build.sh
+open "build/Transparency Mirror 6.app"
+```
+
+The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** starts a front, side and return scan. The app keeps calibration values locally and uses camera frames in memory.
+
+- **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
+- **5** shows the back. **A** opens the adjustments, including shoulder blade spacing.
+- **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.
+- In practice, **Space** pauses, **←** and **→** step through cues and **N** toggles speech. The chapter menu includes a separate Breastplate recitation.
+
+[Guide and keyboard controls](docs/guide.md) · [Fit check](#try-a-fit-check) · [Anatomical model](Atlas/README.md)
+
+## Try a fit check
+
+Stand on a spot you can find again. Select **Bones** and press **G**. Face forward until **Scale** reads 100%. The readout measures the fitted projection before manual zoom. The arrows follow your reflection. A dash marks a missing measurement.
+
+1. Keep the shoulders still. Turn the head both ways while opening and closing the jaw. Compare **Head** and **Chest**.
+2. Step back, move closer than the start, then return to the same spot. Check the scale before resetting anything.
+3. With both hips in view, turn the chest above a still pelvis. Reverse the movement and compare **Chest** and **Hips**.
+4. Switch to **Back**. Roll each shoulder and compare the mint crosses with the inner edge and lower tip of each shoulder blade.
+
+Press **Space** at the first bad frame. Tap **V** to compare the underlying view. **R** resets alignment and the scale reference while retaining the saved scan.
+
+## Narration
+
+The 41 practice cues and 10 recitation cues use [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) and the stock Alba prompt. The bundled 24 kHz clips play through AVAudioPlayer. Playback needs no microphone, speech service or model inference. Each filename comes from the exact cue text. The build checks every clip against its slot in the score.
+
+To generate a different local voice, install `uv` and `ffmpeg`. Model downloads are needed on a fresh machine. For a WAV prompt, use a voice you have permission to use and a Pocket TTS checkpoint with voice conditioning.
+
+```sh
+mkdir -p build
+./scripts/voice.sh --lines > build/score.txt
+uv run --python 3.12 scripts/render-voice.py build/score.txt build/my-voice --voice /path/to/reference.wav
+MIRROR_VOICE_DIR=build/my-voice ./scripts/build.sh
+```
+
+Omit `--voice` to regenerate Alba. Use `--offline` with cached model files. For a different take on one line, add `--only 29 --seed 23000`. The reference stays outside the app. The resulting app contains the generated speech. Keep custom packs in the ignored build directory.
+
+## Tests
+
+```sh
+./scripts/test.sh
+./scripts/test.sh --render
+./scripts/test-voice.sh --playback
+```
+
+The first command checks the voice pack, registration, motion and camera lifecycle. The second adds checksum-verified public image fixtures, Vision, Metal and SwiftUI snapshots. The last exercises the device player at zero volume. Tests use no live camera. Python 3 is required for the camera mock.
+
+## Credits
+
+The Swift and Metal application has no project license. The bundled assets retain their source attributions and terms. See [BodyParts3D and OpenEar](Resources/Anatomy.txt) and [Alba MacKenna, Kyutai and FluidInference](Resources/Voice.txt). The [Rust atlas packer](Atlas/pack.rs) can rebuild the geometry from the original datasets.

@@ -1,0 +1,15 @@
+/build/
+/Atlas/sources/
+.DS_Store
+*.app/
+*.xcuserstate
+__pycache__/
+.venv/
+.env
+*.safetensors
+*.mlmodelc/
+*.mlpackage/
+*.wav
+*.m4a
+*.mp3
+*.flac

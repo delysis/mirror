@@ -1,0 +1,763 @@
+import AppKit
+import AVFoundation
+import CoreImage
+import CoreVideo
+import Vision
+import simd
+
+/// Array order is anatomical right, then anatomical left, in native camera
+/// pixels. Samples are only retained for short dropout recovery on this stream.
+struct ExtremityPose {
+    struct Hand {
+        var points: [SIMD2<Float>?]   // wrist followed by four landmarks per ray
+    }
+    struct Foot {
+        var direction: SIMD2<Float>   // projected vector from ankle to forefoot tip
+        var toeLift:Float=0          // common MTP extension from visible sole contact
+    }
+    var hands: [Hand?] = [nil,nil]
+    var feet: [Foot?] = [nil,nil]
+}
+
+
+/// Image and landmarks always describe the very same unmirrored BGRA frame.
+/// Times are monotonic seconds. The renderer mirrors both together.
+struct PoseFrame {
+    let pixelBuffer: CVPixelBuffer
+    let time: Double
+    let personCount: Int
+    let joints: [String: Landmark]
+    var mask: CVPixelBuffer? = nil
+    var face: FaceFit? = nil
+    var head: HeadBox? = nil
+    var extremities = ExtremityPose()
+    var spatial:SpatialPose?=nil
+
+    var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
+    var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
+
+    /// AVCapture normally delivers an IOSurface. Some conversion paths give us
+    /// CPU-only storage. Allocate a compatible surface only in that case, using
+    /// Core Video allocation keys here rather than in AV video codec settings.
+    static func cameraSurface(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        guard CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA else { return nil }
+        if CVPixelBufferGetIOSurface(source) != nil { return source }
+        let w = CVPixelBufferGetWidth(source), h = CVPixelBufferGetHeight(source)
+        let attributes: [String: Any] = [
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+        ]
+        var destination: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, attributes as CFDictionary,
+                                  &destination) == kCVReturnSuccess, let destination,
+              CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
+        guard let src = CVPixelBufferGetBaseAddress(source),
+              let dst = CVPixelBufferGetBaseAddress(destination) else { return nil }
+        let from = CVPixelBufferGetBytesPerRow(source), to = CVPixelBufferGetBytesPerRow(destination)
+        for row in 0..<h {
+            dst.advanced(by: row * to).copyMemory(from: src.advanced(by: row * from), byteCount: w * 4)
+        }
+        CVBufferPropagateAttachments(source, destination)
+        return destination
+    }
+}
+
+/// One instance per serial inference queue. The still-image test path uses this
+/// same detector, without constructing or opening a camera.
+final class PoseDetector {
+    private let request = VNDetectHumanBodyPoseRequest()
+    private let handDetector:HandDetector
+    private let spatial:SpatialDetector
+    private var extremities=ExtremityTracker()
+    init(prewarm:Bool=false) {
+        handDetector=HandDetector(prewarm:prewarm)
+        spatial=SpatialDetector(prewarm:prewarm)
+    }
+    private static let names: [(String, VNHumanBodyPoseObservation.JointName)] = [
+        ("nose", .nose), ("left_eye", .leftEye), ("right_eye", .rightEye),
+        ("left_ear", .leftEar), ("right_ear", .rightEar), ("neck", .neck), ("root", .root),
+        ("left_shoulder", .leftShoulder), ("right_shoulder", .rightShoulder),
+        ("left_elbow", .leftElbow), ("right_elbow", .rightElbow),
+        ("left_wrist", .leftWrist), ("right_wrist", .rightWrist),
+        ("left_hip", .leftHip), ("right_hip", .rightHip),
+        ("left_knee", .leftKnee), ("right_knee", .rightKnee),
+        ("left_ankle", .leftAnkle), ("right_ankle", .rightAnkle)
+    ]
+
+    func detect(_ pixelBuffer: CVPixelBuffer, time: Double) throws -> PoseFrame {
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        let size = CGSize(width:CVPixelBufferGetWidth(pixelBuffer),height:CVPixelBufferGetHeight(pixelBuffer))
+        let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer)
+        if surface.count > 1 {
+            spatial.reset()
+            extremities=ExtremityTracker()
+            return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:surface.count,
+                             joints:[:], mask:surface.mask)
+        }
+        var people = request.results ?? []
+        var yScale = 1.0
+        // Tight, landscape desk framing can defeat the full-body detector even
+        // when both shoulders are visible. Retry only an empty result, extending
+        // the bottom edge for inference alone. Keep only head/shoulder points
+        // that project back into the real frame, never joints in the padding.
+        if people.isEmpty, CVPixelBufferGetWidth(pixelBuffer) > CVPixelBufferGetHeight(pixelBuffer) {
+            let image = CIImage(cvPixelBuffer: pixelBuffer)
+            let extra = floor(image.extent.height / 2)
+            let bounds = CGRect(x: 0, y: 0, width: image.extent.width, height: image.extent.height + extra)
+            let padded = image.transformed(by: .init(translationX: 0, y: extra))
+                .clampedToExtent().cropped(to: bounds)
+            let retry = VNImageRequestHandler(ciImage: padded, orientation: .up)
+            if (try? retry.perform([request])) != nil {
+                people = request.results ?? []
+                yScale = bounds.height / image.extent.height
+            }
+        }
+        var joints: [String: Landmark] = [:]
+        // Never select or mix identities when a second person enters.
+        if people.count == 1, let points = try? people[0].recognizedPoints(.all) {
+            for (name, key) in Self.names {
+                if yScale > 1 {
+                    switch key {
+                    case .nose, .leftEye, .rightEye, .leftEar, .rightEar, .neck, .leftShoulder, .rightShoulder: break
+                    default: continue
+                    }
+                }
+                guard let p = points[key], p.confidence > 0,
+                      (0...1).contains(p.location.x), (0...1).contains(p.location.y) else { continue }
+                let y = (1 - Double(p.location.y)) * yScale
+                guard y <= 1 else { continue }
+                joints[name] = Landmark(x: Double(p.location.x), y: y,
+                                        confidence: Double(p.confidence))
+            }
+        }
+        var ends=ExtremityPose()
+        if people.count>1 {
+            extremities=ExtremityTracker()
+        } else {
+            let pixels=SIMD2(Float(size.width),Float(size.height))
+            let hands=handDetector.detect(handler,size:pixels)
+            ends=extremities.update(hands,joints:&joints,mask:surface.mask,size:pixels,time:time)
+            if people.isEmpty {joints.removeAll()}
+        }
+        return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:people.count,
+                         joints:joints, mask:surface.mask, face:people.count > 1 ? nil:surface.face,
+                         head:people.count > 1 ? nil:surface.head,extremities:ends,
+                         spatial:spatial.update(pixelBuffer,joints:joints,people:people.count,time:time))
+    }
+}
+
+enum CameraState: Equatable {
+    case off, authorizing, starting, live, denied, unavailable, interrupted, failed(String)
+}
+
+/// Public methods and callbacks run on main. Blocking AVFoundation calls run
+/// serially, including teardown of an old session before the next one starts.
+final class MirrorCamera {
+    var onFrame: ((PoseFrame) -> Void)?
+    var onState: ((CameraState) -> Void)?
+
+    private let sessionQueue = DispatchQueue(label: "mirror.capture.session", qos: .userInitiated)
+    private var run: CaptureRun?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var watchdog: DispatchSourceTimer?
+    private var lastDelivery: Double?
+
+    func start() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard run == nil else { return }
+        let candidate = CaptureRun(owner: self)
+        run = candidate
+        observe(candidate)
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            begin(candidate)
+        case .notDetermined:
+            onState?(.authorizing)
+            guard run === candidate else { return }
+            AVCaptureDevice.requestAccess(for: .video) { [weak self, weak candidate] granted in
+                DispatchQueue.main.async {
+                    guard let self, let candidate, self.run === candidate else { return }
+                    if granted { self.begin(candidate) }
+                    else { self.finish(candidate, .denied) }
+                }
+            }
+        default:
+            finish(candidate, .denied)
+        }
+    }
+
+    func stop() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let run { finish(run, .off) }
+        else { onState?(.off) }
+    }
+
+    private func observe(_ candidate: CaptureRun) {
+        func add(_ center: NotificationCenter, _ name: Notification.Name,
+                 _ object: AnyObject?, _ state: CameraState) {
+            let token = center.addObserver(forName: name, object: object, queue: .main) {
+                [weak self, weak candidate] _ in
+                guard let candidate else { return }
+                self?.finish(candidate, state)
+            }
+            observers.append((center, token))
+        }
+        add(.default, AVCaptureSession.runtimeErrorNotification, candidate.session, .failed("Camera"))
+        add(.default, AVCaptureSession.wasInterruptedNotification, candidate.session, .interrupted)
+        let workspace = NSWorkspace.shared.notificationCenter
+        add(workspace, NSWorkspace.willSleepNotification, nil, .interrupted)
+        add(workspace, NSWorkspace.sessionDidResignActiveNotification, nil, .interrupted)
+    }
+
+    private func begin(_ candidate: CaptureRun) {
+        onState?(.starting)
+        guard run === candidate else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self, weak candidate] in
+            guard let self, let candidate, self.run === candidate else { return }
+            let age = ProcessInfo.processInfo.systemUptime - (self.lastDelivery ?? started)
+            if age > (self.lastDelivery == nil ? 10 : 3) {
+                self.finish(candidate, .interrupted)
+            }
+        }
+        watchdog = timer
+        timer.resume()
+        sessionQueue.async { candidate.startSession() }
+    }
+
+    fileprivate func receive(_ frame: PoseFrame, from candidate: CaptureRun) {
+        guard run === candidate else { return }
+        let first = lastDelivery == nil
+        lastDelivery = ProcessInfo.processInfo.systemUptime
+        if first { onState?(.live) }
+        if run === candidate { onFrame?(frame) }
+    }
+
+    fileprivate func finish(_ candidate: CaptureRun, _ state: CameraState) {
+        guard run === candidate else { return }
+        tearDown()
+        onState?(state)
+    }
+
+    private func tearDown() {
+        guard let candidate = run else { return }
+        run = nil
+        candidate.cancel()
+        watchdog?.cancel()
+        watchdog = nil
+        lastDelivery = nil
+        for (center, token) in observers { center.removeObserver(token) }
+        observers.removeAll()
+        sessionQueue.async { candidate.stopSession() }
+    }
+
+    deinit { tearDown() }
+}
+
+/// Each start has its own delegate, session and Vision request. Any late
+/// permission, AVFoundation or frame callback carries its original run identity.
+private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let session = AVCaptureSession()
+    private weak var owner: MirrorCamera?
+    private let output = AVCaptureVideoDataOutput()
+    private let frames = DispatchQueue(label: "mirror.capture.vision", qos: .userInitiated)
+    private let detector = PoseDetector(prewarm:true)
+    private let deliverySlot = DispatchSemaphore(value: 1)
+    private let cancelLock = NSLock()
+    private var cancelled = false
+    private var visionFailures = 0 // frames queue only
+
+    init(owner: MirrorCamera) { self.owner = owner }
+
+    func cancel() { cancelLock.withLock { cancelled = true } }
+    private var isCancelled: Bool { cancelLock.withLock { cancelled } }
+
+    private func fail(_ state: CameraState) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.owner?.finish(self, state)
+        }
+    }
+
+    func startSession() {
+        guard !isCancelled else { return }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified)
+        guard let device = discovery.devices.first(where: { $0.isConnected }) else {
+            fail(.unavailable)
+            return
+        }
+        guard !isCancelled, let input = try? AVCaptureDeviceInput(device: device) else {
+            fail(.failed("Camera"))
+            return
+        }
+        guard configure(input) else {
+            fail(.failed("Camera"))
+            return
+        }
+        guard !isCancelled else { return }
+        session.startRunning()
+        if !session.isRunning { fail(.failed("Camera")) }
+    }
+
+    private func configure(_ input: AVCaptureDeviceInput) -> Bool {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canAddInput(input) else { return false }
+        session.addInput(input)
+        if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+        guard session.canAddOutput(output) else { return false }
+        session.addOutput(output)
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        guard let connection = output.connection(with: .video) else { return false }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+        output.setSampleBufferDelegate(self, queue: frames)
+        return true
+    }
+
+    func stopSession() {
+        output.setSampleBufferDelegate(nil, queue: nil)
+        if session.isRunning { session.stopRunning() }
+        for input in session.inputs { session.removeInput(input) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        autoreleasepool {
+            // Never queue an unbounded stream of camera buffers behind a busy UI.
+            guard !isCancelled, let source = CMSampleBufferGetImageBuffer(sampleBuffer),
+                  deliverySlot.wait(timeout: .now()) == .success else { return }
+            let time = ProcessInfo.processInfo.systemUptime
+            guard let pixels = PoseFrame.cameraSurface(source) else {
+                deliverySlot.signal()
+                fail(.failed("Camera"))
+                return
+            }
+            let frame: PoseFrame
+            do {
+                frame = try detector.detect(pixels, time: time)
+                visionFailures = 0
+            } catch {
+                visionFailures += 1
+                if visionFailures >= 5 {
+                    deliverySlot.signal()
+                    fail(.failed("Vision"))
+                    return
+                }
+                // A missed inference must clear the overlay immediately.
+                frame = PoseFrame(pixelBuffer: pixels, time: time, personCount: 0, joints: [:])
+            }
+            DispatchQueue.main.async { [weak self, deliverySlot] in
+                defer { deliverySlot.signal() }
+                guard let self else { return }
+                self.owner?.receive(frame, from: self)
+            }
+        }
+    }
+}
+
+
+/// One Vision request per stream, always performed on the original unpadded
+/// camera buffer. Only the model warm-up runs in parallel, on a synthetic blank.
+private final class HandDetector {
+    typealias Key = VNHumanHandPoseObservation.JointName
+    static let keys: [Key] = [
+        .wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip,
+        .indexMCP, .indexPIP, .indexDIP, .indexTip,
+        .middleMCP, .middlePIP, .middleDIP, .middleTip,
+        .ringMCP, .ringPIP, .ringDIP, .ringTip,
+        .littleMCP, .littlePIP, .littleDIP, .littleTip
+    ]
+    private let request = VNDetectHumanHandPoseRequest()
+    private let warm: DispatchGroup
+    private static let warmOnce:DispatchGroup = {
+        let loadGroup=DispatchGroup()
+        DispatchQueue.global(qos:.userInitiated).async(group:loadGroup) {
+            let blank = CIImage(color:.black).cropped(to:CGRect(x:0,y:0,width:640,height:360))
+            let load = VNDetectHumanHandPoseRequest()
+            load.maximumHandCount = 2
+            try? VNImageRequestHandler(ciImage:blank,orientation:.up).perform([load])
+        }
+        return loadGroup
+    }()
+
+    init(prewarm: Bool) {
+        request.maximumHandCount = 2
+        warm = prewarm ? Self.warmOnce:DispatchGroup()
+    }
+
+    func detect(_ handler:VNImageRequestHandler, size:SIMD2<Float>) -> [HandSample] {
+        guard warm.wait(timeout:.now()) == .success,
+              (try? handler.perform([request])) != nil else {return []}
+        return (request.results ?? []).compactMap { hand in
+            guard let joints = try? hand.recognizedPoints(.all) else {return nil}
+            let points = Self.keys.map { key -> SIMD2<Float>? in
+                guard let p = joints[key], p.confidence >= (key == .wrist ? 0.30:0.24),
+                      (0...1).contains(p.location.x), (0...1).contains(p.location.y) else {return nil}
+                return SIMD2(Float(p.location.x),1-Float(p.location.y))*size
+            }
+            let side:Int? = hand.chirality == .right ? 0 : hand.chirality == .left ? 1:nil
+            return HandSample(points:points,side:side)
+        }
+    }
+}
+
+struct HandSample {
+    let points:[SIMD2<Float>?]
+    let side:Int?
+    let base:SIMD2<Float>
+    let palm:Float
+
+    init?(points:[SIMD2<Float>?], side:Int?) {
+        guard points.count == 21, let base=points[0],
+              points.compactMap({$0}).count >= 8 else {return nil}
+        let distances = [5,9,13,17].compactMap{points[$0]}.map{simd_distance($0,base)}.sorted()
+        guard distances.count>=2 else {return nil}
+        let palm = distances[distances.count/2]
+        guard palm.isFinite, palm>=5, distances.last! < palm*2.1 else {return nil}
+        self.points=points
+        self.side=side
+        self.base=base
+        self.palm=palm
+    }
+}
+
+/// Handedness is anatomical. Never order by screen x, which changes when
+/// arms cross. Match both hands to both wrists jointly. An unmatched detection
+/// is preferable to pulling a forearm across the frame.
+struct ExtremityTracker {
+    typealias P=SIMD2<Float>
+    private struct Hold {
+        let points:[P?] // relative to the current wrist
+        let at:P
+        let time:Double
+        let palm:Float
+        let seen:[Double]
+        let velocity:P
+        let suspect:Bool
+    }
+    private struct FootHold {
+        let direction:P
+        let time:Double
+        let span:Float
+        let toeLift:Float
+        var pending:P?
+    }
+    // Carry occluded finger joints in a moving wrist frame. Fitting the
+    // common MCP vectors cancels image translation, rotation and approach
+    // before the jitter filter examines individual finger movements.
+    private struct Transport {
+        var c:Float=1, s:Float=0
+        var valid=false
+        init(_ old:Hold,_ hand:HandSample) {
+            var dot:Float=0,cross:Float=0,norm:Float=0
+            var pairs=[(P,P)]()
+            for j in [5,9,13,17] {
+                guard let a=old.points[j],let p=hand.points[j] else {continue}
+                let b=p-hand.base
+                pairs.append((a,b))
+                norm+=simd_length_squared(a)
+                dot+=simd_dot(a,b); cross+=a.x*b.y-a.y*b.x
+            }
+            guard pairs.count>=2,norm>1 else {return}
+            c=dot/norm; s=cross/norm
+            let k=hypot(c,s)
+            guard (0.66...1.54).contains(k),c>0.50*k else {return}
+            var error:Float=0
+            for (a,b) in pairs {error+=simd_distance(apply(a),b)}
+            valid=error<Float(pairs.count)*hand.palm*0.24
+        }
+        func apply(_ point:P)->P {P(c*point.x-s*point.y,s*point.x+c*point.y)}
+    }
+    private var lastHands:[Hold?] = [nil,nil]
+    private var lastFeet:[FootHold?] = [nil,nil]
+    private var lastSize=P.zero
+    private var lastTime:Double = -.infinity
+
+    mutating func update(_ hands:[HandSample], joints: inout [String:Landmark],
+                         mask:CVPixelBuffer?, size:P, time:Double) -> ExtremityPose {
+        if lastSize != size || time <= lastTime || time-lastTime > 0.45 {self=ExtremityTracker()}
+        lastTime=time
+        lastSize=size
+        var result=ExtremityPose()
+        func element(_ key:String)->P? {
+            guard let p=joints[key],p.confidence>=0.22 else {return nil}
+            return P(Float(p.x),Float(p.y))*size
+        }
+        let prefixes=["right_","left_"]
+        let wrists=prefixes.map{ prefix -> P? in
+            guard (joints[prefix+"wrist"]?.confidence ?? 0)>=0.33 else {return nil}
+            return element(prefix+"wrist")
+        }
+        let elbows=prefixes.map{element($0+"elbow")}
+        let ankles=prefixes.map{element($0+"ankle")}
+        let shoulders=prefixes.map{element($0+"shoulder")}
+        var span:Float=0
+        if let r=shoulders[0],let l=shoulders[1] {span=simd_distance(l,r)}
+        if let r=element("right_hip"),let l=element("left_hip"),
+           let a=shoulders[0],let b=shoulders[1] {
+            span=max(span,simd_distance((r+l)*0.5,(a+b)*0.5)*0.56)
+        }
+        for i in 0..<2 {
+            if let ankle=ankles[i],let knee=element(prefixes[i]+"knee") {
+                span=max(span,simd_distance(ankle,knee)*0.71)
+            }
+        }
+        span=max(span,min(size.x,size.y)*0.075)
+        func cost(_ hand:HandSample, _ i:Int) -> Float {
+            let mismatch = hand.side != nil && hand.side != i
+            let prior=lastHands[i]
+            let hasPrior=(time-(prior?.time ?? -.infinity)) < 0.24
+            let reach=max(span*0.21,hand.palm*0.98)
+            var score:Float
+            if let w=wrists[i] {
+                let d=simd_distance(w,hand.base)/reach
+                if d > 1.58 {return 100}
+                score=d + (mismatch ? 0.57:0)
+            } else if hasPrior,let prior {
+                let d=simd_distance(hand.base,prior.at)/reach
+                if d>1.6 || (mismatch && d>0.58) {return 100}
+                score=0.38+d*0.5+(mismatch ? 0.42:0)
+            } else {
+                guard hand.side==i else {return 100}
+                // A well-resolved close hand can enter without its elbow.
+                // Avoid applying the same evidence to an already assigned wrist.
+                if let other=wrists[1-i],simd_distance(other,hand.base)<0.48*reach {return 100}
+                score=0.92
+            }
+            if let e=elbows[i],simd_distance(hand.base,e)>max(span*1.42,hand.palm*4.75) {return 100}
+            if hasPrior,let prior {
+                score += min(0.19,0.15*simd_distance(prior.at,hand.base)/reach)
+            }
+            return score
+        }
+        var choice=[-1,-1], best:Float=2.94
+        for a in -1..<hands.count {
+            for b in -1..<hands.count where a<0 || a != b {
+                let score=(a<0 ? 1.47:cost(hands[a],0)) + (b<0 ? 1.47:cost(hands[b],1))
+                if score < best {choice=[a,b];best=score}
+            }
+        }
+        for i in 0..<2 {
+            let key=prefixes[i]+"wrist"
+            if choice[i]>=0 {
+                let hand=hands[choice[i]]
+                var points=hand.points
+                let old=lastHands[i]
+                let dt=time-(old?.time ?? -.infinity)
+                let compatible=dt<0.20 && old.map{
+                    simd_distance($0.at,hand.base)<1.68*hand.palm &&
+                    (0.58...1.72).contains($0.palm/hand.palm)
+                } == true
+                let move=old.map{Transport($0,hand)}
+                var seen=[Double](repeating:-.infinity,count:21)
+                let suspect:Bool
+                if let old,dt<0.105,!old.suspect {
+                    let radius=max(old.palm,hand.palm)
+                    let predicted=old.at+old.velocity*Float(dt)
+                    let residual=simd_distance(hand.base,predicted)
+                    let stableWrist=wrists[i].map{simd_distance($0,predicted)<old.palm*0.38} ?? false
+                    // One frame may put the palm on its opposite side, or
+                    // assign the near hand to a stationary far wrist. Wait
+                    // for confirmation. Do not veto a sustained fast turn.
+                    let reverse=compatible && (move?.c ?? 1)<0
+                    let otherHand=stableWrist && residual>radius*0.89
+                    let scaleJump=stableWrist && !(0.60...1.65).contains(old.palm/hand.palm)
+                    suspect=reverse || otherHand || scaleJump
+                } else {suspect=false}
+                if suspect,let old {
+                    let anchor=wrists[i] ?? old.at
+                    lastHands[i]=Hold(points:old.points,at:anchor,time:old.time,palm:old.palm,
+                                      seen:old.seen,velocity:.zero,suspect:true)
+                    result.hands[i]=ExtremityPose.Hand(points:old.points.map{$0.map{$0+anchor}})
+                    joints[key]=Landmark(x:Double(anchor.x/size.x),y:Double(anchor.y/size.y),confidence:0.63)
+                } else {
+                    for j in points.indices {
+                        var prior:P?
+                        if compatible,let old,let prev=old.points[j],time-old.seen[j]<0.17 {
+                            prior=move?.valid==true ? move?.apply(prev):prev
+                        }
+                        if let p=points[j],simd_distance(p,hand.base)<hand.palm*3.10 {
+                            var relative=p-hand.base
+                            if let prior,let old {
+                                let distance=simd_distance(relative,prior)/hand.palm
+                                // A single distal keypoint cannot jump through
+                                // the hand while the other joints stay put.
+                                if j>1,j%4 != 1,distance>0.85,time-old.seen[j]<0.060,
+                                   let a=points[j-1],simd_distance(a,relative)>hand.palm*0.72 {
+                                    points[j]=prior; seen[j]=old.seen[j];continue
+                                }
+                                let tau=Double(0.055-0.048*min(1,distance/0.20))
+                                relative=prior+(relative-prior)*Float(1-exp(-dt/tau))
+                            }
+                            points[j]=relative;seen[j]=time
+                        } else if let prior,let old {
+                            points[j]=prior;seen[j]=old.seen[j]
+                        } else {points[j]=nil}
+                    }
+                    let anchor=hand.base + ((wrists[i] ?? hand.base)-hand.base)*0.12
+                    var velocity=P.zero
+                    if compatible,let old,dt>0.002 {
+                        let measured=(anchor-old.at)/Float(dt)
+                        let bounded=measured*min(1,6*hand.palm/max(1,simd_length(measured)))
+                        velocity=old.velocity+(bounded-old.velocity)*Float(1-exp(-dt/0.036))
+                    }
+                    lastHands[i]=Hold(points:points,at:anchor,time:time,palm:hand.palm,seen:seen,
+                                      velocity:velocity,suspect:false)
+                    joints[key]=Landmark(x:Double(anchor.x/size.x),y:Double(anchor.y/size.y),confidence:0.85)
+                    result.hands[i]=ExtremityPose.Hand(points:points.map{$0.map{$0+anchor}})
+                }
+            } else if let old=lastHands[i],time-old.time<0.21 {
+                let dt=time-old.time
+                let projected=old.at+old.velocity*Float(0.072*(1-exp(-dt/0.072)))
+                if let anchor=wrists[i] ?? (dt<0.105 ? projected:nil),
+                   simd_distance(anchor,old.at)<max(2.1*old.palm,span*0.58) {
+                    let points=old.points.enumerated().map {j,p in
+                        time-old.seen[j]<0.22 ? p.map{$0+anchor}:nil
+                    }
+                    if wrists[i]==nil {
+                        joints[key]=Landmark(x:Double(anchor.x/size.x),y:Double(anchor.y/size.y),confidence:0.39)
+                    }
+                    result.hands[i]=ExtremityPose.Hand(points:points)
+                }
+            } else {lastHands[i]=nil}
+            guard let ankle=ankles[i] else {continue}
+            if let mask,let estimate=Self.foot(mask,ankle:ankle,other:ankles[1-i],size:size,span:span) {
+                var next=estimate.direction, lift=estimate.toeLift
+                var accept=true
+                if var old=lastFeet[i],time-old.time<0.22 {
+                    let dt=time-old.time
+                    let before=old.direction*min(1.30,max(0.77,span/old.span))
+                    let delta=simd_distance(before,next)/span
+                    let reversal=simd_dot(before,next)<0 || delta>0.42
+                    if dt<0.09,reversal,old.pending.map({simd_distance($0,next)>span*0.12}) ?? true {
+                        // A merged matte, other leg or mat edge may win the
+                        // longest ray on a single frame. Require a second vote.
+                        old.pending=next
+                        lastFeet[i]=old;accept=false
+                    } else {
+                        let gain=Float(1-exp(-dt/Double(0.087-0.061*min(1,delta/0.28))))
+                        next=before+(next-before)*gain
+                        lift=old.toeLift+(lift-old.toeLift)*Float(1-exp(-dt/0.059))
+                    }
+                }
+                if accept {lastFeet[i]=FootHold(direction:next,time:time,span:span,toeLift:lift)}
+            }
+            if let last=lastFeet[i],time-last.time<0.32 {
+                let distance=min(1.35,max(0.74,span/last.span))
+                result.feet[i]=ExtremityPose.Foot(direction:last.direction*distance,toeLift:last.toeLift)
+            }
+        }
+        return result
+    }
+
+    /// Estimate the farthest supported *patch* below the ankle. Average
+    /// neighboring silhouette rays so one stray matte pixel cannot turn a foot.
+    /// Rays pointing through the other ankle are discarded when the legs meet.
+    private static func foot(_ buffer:CVPixelBuffer, ankle:P, other:P?, size:P, span:Float)->ExtremityPose.Foot? {
+        guard CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_OneComponent8,
+              CVPixelBufferLockBaseAddress(buffer,.readOnly)==0 else {return nil}
+        defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
+        guard let base=CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to:UInt8.self) else {return nil}
+        let w=CVPixelBufferGetWidth(buffer),h=CVPixelBufferGetHeight(buffer)
+        let step=P(Float(w),Float(h))/size, stride=CVPixelBufferGetBytesPerRow(buffer)
+        func inside(_ p:P) -> Bool {
+            let q=p*step
+            guard q.x>=0,q.y>=0,q.x<Float(w),q.y<Float(h) else {return false}
+            return base[Int(q.y)*stride+Int(q.x)]>106
+        }
+        let seedOffsets:[P]=[.zero,P(0,0.05),P(-0.05,0.04),P(0.05,0.04),P(0,-0.03)]
+        guard let shift=seedOffsets.first(where:{inside(ankle+$0*span)}) else {return nil}
+        let start=ankle+shift*span
+        var rays=[P]()
+        for i in -21...21 {
+            let a=Float(i)*0.076
+            let unit=P(sin(a),cos(a))
+            var reach:Float=0
+            for j in 1...47 {
+                let t=Float(j)*0.019
+                let q=start+unit*(t*span)
+                if let other,simd_distance(q,other)<t*span*0.80 {break}
+                if !inside(q) {break}
+                reach=t
+            }
+            if reach<0.89 && reach>0.12 {rays.append(start+unit*(reach*span)-ankle)}
+        }
+        guard rays.count>=4 else {return nil}
+        let ranked=rays.sorted{simd_length_squared($0)>simd_length_squared($1)}
+        let lead=ranked[0]
+        let support=ranked.filter{simd_distance($0,lead)<0.22*span}.prefix(6)
+        guard support.count>=3 else {return nil}
+        let mean=support.reduce(.zero,+)/Float(support.count)
+        guard simd_length(mean)>span*0.15 else {return nil}
+        var direction=mean*0.92
+        if abs(mean.x)<mean.y*0.85 {
+            // A frontal shoe is foreshortened. Center its toe within the
+            // narrow terminal cross-section, avoiding its farther corner.
+            let center=ankle+direction
+            if inside(center) {
+                func side(_ s:Float)->Float {
+                    var a:Float=0
+                    for j in 1...24 {
+                        let b=span*s*Float(j)*0.016
+                        guard inside(center+P(b,0)) else {break}
+                        a=b
+                    }
+                    return a
+                }
+                let l=side(-1),r=side(1)
+                if r-l<span*0.54 {direction.x += (l+r)*0.42}
+            }
+        } else if simd_length(mean)<span*0.56,abs(mean.x)>span*0.18 {
+            // A side-on foot has a curved instep. A ray from the ankle can
+            // hit the instep before the toe. Continue along its terminal row.
+            let s:Float=mean.x<0 ? -1:1
+            let center=ankle+direction
+            var extra:Float=0
+            for j in 1...12 {
+                let b=span*s*Float(j)*0.018
+                guard inside(center+P(b,0)) else {break}
+                extra=b
+            }
+            if abs(extra)<span*0.20 {direction.x += extra*0.68}
+        }
+        // A floor shadow or mat sometimes joins the lateral silhouette.
+        // Limit lateral reach to a reference foot's anterior span.
+        if abs(direction.x)>abs(direction.y),simd_length(direction)>span*0.55 {
+            direction=simd_normalize(direction)*(span*0.55)
+        }
+        // Look for a flat supported toe pad at the end of a pitched,
+        // side-on foot. Estimate one common extension, with no independent
+        // toe motion claimed from a shoe. Heel-rise evidence: PMID 10199275.
+        var lift:Float=0
+        let forward=abs(direction.x)
+        if forward>0.23*span,direction.y>0.48*forward {
+            var heights=[Float]()
+            for t:Float in [0.69,0.76,0.83,0.90,0.97] {
+                let p=ankle+P(direction.x*t,direction.y)
+                var ground:Float?
+                for j in -10...15 {
+                    let point=p+P(0,Float(j)*span*0.013)
+                    if inside(point) {ground=point.y}
+                    else if ground != nil {break}
+                }
+                if let ground,ground<size.y-2 {heights.append(ground)}
+            }
+            if heights.count>=4,let lo=heights.min(),let hi=heights.max(),hi-lo<0.050*span {
+                let rise=atan2(direction.y,forward)-0.416
+                let evidence=min(1,max(0,(0.050-(hi-lo)/span)/0.031))
+                lift=min(0.65,max(0,rise))*evidence
+            }
+        }
+        return ExtremityPose.Foot(direction:direction,toeLift:lift)
+    }
+}

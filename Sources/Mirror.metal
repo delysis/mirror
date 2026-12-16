@@ -1,0 +1,527 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// X, posterior Y and superior Z, in mm. The atlas and all tracker coordinates
+// remain anatomical until the final, unconditional mirror operation.
+struct Vertex { short4 p, normal; };
+struct Bone { float4 baseX, zDepth, ink, side, depth; };
+struct View {
+    float4 dims, fit, controls, shoulders, midline;
+    float4 modes, leftArm, rightArm, lamp;
+    float4 beam, field, practice, axis;
+};
+struct Surface {
+    float4 pos [[position]];
+    float3 normal;
+    float front;
+    float group [[flat]];
+};
+
+// Height of each atlas segment's center. Blend the two neighboring
+// frames around the costovertebral joints, neck and abdominal wall.
+constant float spineLevels[24]={1472.750f,1454.847f,1438.088f,1422.000f,1405.985f,1389.957f,1373.900f,1357.080f,1338.253f,1317.622f,1295.872f,1272.215f,1246.432f,1220.090f,1194.555f,1168.435f,1141.217f,1113.767f,1085.060f,1055.380f,1023.705f,989.423f,957.055f,925.704f};
+Bone segment(Bone a, Bone b, float t) {
+    a.baseX=mix(a.baseX,b.baseX,t);
+    a.zDepth=mix(a.zDepth,b.zDepth,t);
+    a.side=mix(a.side,b.side,t);
+    a.depth=mix(a.depth,b.depth,t);
+    return a;
+}
+Bone spinalFrame(constant Bone *bones, float z) {
+    int lo=0, hi=23;
+    for (int n=0;n<5;n++) {
+        int m=(lo+hi)/2;
+        if(z<spineLevels[m]) lo=m;
+        else hi=m;
+    }
+    int a=min(lo,22);
+    float t=saturate((spineLevels[a]-z)/(spineLevels[a]-spineLevels[a+1]));
+    Bone local=segment(bones[106+a],bones[107+a],t);
+    return segment(local,bones[130],1.-smoothstep(870.,937.,z));
+}
+
+vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(0)]],
+                       constant Bone *bones [[buffer(1)]],constant View &v [[buffer(2)]],constant float4 *bands [[buffer(3)]]) {
+    Vertex a=mesh[id];
+    Bone b=bones[a.p.w];
+    float3 p=float3(a.p.xyz)*(1.0f/16);
+    int g=a.p.w;
+    bool cranial=g==1||g>=166;
+    if(cranial && b.side.z>0 && p.z>1518.) p.z=1518.+(p.z-1518.)*b.side.z;
+    if(g==0||(g>=2&&g<=9)||g==22||g==23||(g>=139&&g<=142)||(g>=157&&g<=158)||g==160||g==161||g==163||g==164) {
+        float h=clamp((1420.-p.z)*.04,0.,32.);
+        float2 factors=mix(bands[int(h)].xy,bands[min(32,int(h)+1)].xy,fract(h));
+        float w=(1.-.79*smoothstep(1190.,1320.,p.z))*(.18+.82*smoothstep(810.,950.,p.z));
+        p.xy=float2(0,-79)+(p.xy-float2(0,-79))*mix(float2(1),factors,w);
+    }
+    // Registered lower-rib excursion. The dorsal hinge stays on the spine.
+    // The diaphragm descends most at its dome and minimally at its rim.
+    float excursion=v.practice.z;
+    if(abs(excursion)>.001 && (g==0||g==3||g==4||g==22||g==7||g==8||g==141||g==142)) {
+        float rib=smoothstep(936.,1090.,p.z)*(1.-smoothstep(1160.,1320.,p.z));
+        float ventral=1.-smoothstep(-163.,-58.,p.y);
+        float flank=smoothstep(12.,87.,abs(p.x));
+        float dome=(1.-smoothstep(48.,132.,abs(p.x)))*smoothstep(1010.,1125.,p.z);
+        if(g==0||g==4||g==22||g==141||g==142) {
+            p.x*=1.+.033*excursion*rib*flank;
+            p.y-=5.*rib*ventral*excursion;
+        }
+        if(g==0) p.z+=excursion*rib*(ventral*3.4+flank*1.35);
+        if(g==22||g==3) p.z-=excursion*8.*(1.-smoothstep(1080.,1210.,p.z))*(1.-.48*flank);
+        if(g==4) p.z-=excursion*(2.+8.*dome);
+        if(g==7||g==8) p.z-=excursion*4.4;
+    }
+    // Regional muscle attachments follow two rigid transforms at insertions.
+    int side=(g-131)&1, other=-1;
+    float weight=0;
+    if(g==0) {
+        // Rib heads move with their vertebrae. The sternum and the
+        // sternoclavicular joint remain on the thorax frame.
+        float attach=smoothstep(-121.,-47.,p.y);
+        b=segment(b,spinalFrame(bones,p.z),attach);
+    } else if(g==133||g==134||g==9||g==164) {
+        other=p.z<1400. ? 0:1;
+        b=spinalFrame(bones,p.z);
+        weight=p.z<1400. ? 1.-smoothstep(1315.,1400.,p.z):smoothstep(1400.,1490.,p.z);
+    } else if(g==135||g==136) {
+        other=28+side;
+        weight=max(1.-smoothstep(97.,180.,abs(p.x)),.84*smoothstep(1260.,1340.,p.z));
+    } else if(g==137||g==138) {
+        other=10+side;
+        weight=smoothstep(131.,171.,abs(p.x))*smoothstep(1240.,1300.,p.z);
+    } else if(g==139||g==140) {
+        other=28+side; weight=smoothstep(87.,170.,abs(p.x));
+    } else if(g==141||g==142||g==157||g==158) {
+        b=spinalFrame(bones,p.z);
+        other=0;weight=smoothstep(1105.,1285.,p.z);
+    } else if(g==145||g==146) {
+        other=14+side;weight=1.-smoothstep(755.,850.,p.z);
+    } else if(g==149||g==150) {
+        other=16+side;weight=1.-smoothstep(730.,867.,p.z);
+    } else if(g==153||g==154) {
+        other=20+side;weight=1.-smoothstep(-20.,68.,p.z);
+    } else if(g>=167&&g<=169) {
+        other=25;weight=1.-smoothstep(1438.,1470.,p.z);
+    }
+    if(other>=0 && bones[other].zDepth.w>0) {
+        b=segment(b,bones[other],weight);
+    }
+    if(g==9) {
+        Bone blade=bones[p.x>0 ? 29:28];
+        if(blade.zDepth.w>0) b=segment(b,blade,smoothstep(26.,72.,abs(p.x))*(1.-smoothstep(1315.,1390.,p.z)));
+    } else if(g==133||g==134) {
+        Bone collar=bones[26+side];
+        if(collar.zDepth.w>0) b=segment(b,collar,smoothstep(12.,25.,abs(p.x))*(1.-smoothstep(1320.,1375.,p.z)));
+    }
+    float2 xy=b.baseX.xy+b.baseX.zw*p.x+b.side.xy*p.y+b.zDepth.xy*p.z;
+    float2 uv=(xy*v.fit.z+v.fit.xy)/v.dims.xy;
+    float front=dot(b.depth,float4(p,1));
+    float3 x=float3(b.baseX.zw,b.depth.x*v.modes.y);
+    float3 y=float3(b.side.xy,b.depth.y*v.modes.y);
+    float3 z=float3(b.zDepth.xy,b.depth.z*v.modes.y);
+    float3 n=float3(a.normal.xyz)*(1.0f/32767);
+    // Atlas axes change handedness when mapped to a top-left image.
+    float3 world=-(n.x*cross(y,z)+n.y*cross(z,x)+n.z*cross(x,y));
+    float4 clip=float4(uv*float2(2,-2)+float2(-1,1),saturate(0.5-front/1200),1);
+    // The dedicated back plate exposes the blades and spinal column through
+    // the rib cage without turning the person away from their reflection.
+    if(v.practice.w>0 && (g==28||g==29||(g>=106&&g<=129))) clip.z*=.19;
+    return {clip,world,front,float(a.p.w+1)};
+}
+fragment half4 storeSurface(Surface in [[stage_in]]) {
+    float3 n=normalize(in.normal+float3(0,0,0.0000001));
+    if(n.z<0) n=-n;
+    return half4(half2(n.xy),half(in.front),half(in.group));
+}
+vertex float4 canvas(uint id [[vertex_id]]) {
+    return float4(float2((id<<1)&2,id&2)*2-1,0,1);
+}
+constexpr sampler linearTap(coord::normalized,address::clamp_to_edge,filter::linear);
+constexpr sampler pixelTap(coord::pixel,address::clamp_to_edge,filter::nearest);
+constant float2 rays[8]={float2(1,0),float2(0,1),float2(-1,0),float2(0,-1),
+    float2(.707,.707),float2(-.707,.707),float2(-.707,-.707),float2(.707,-.707)};
+
+// The actual projected heart silhouette seeds the diffusion pyramid.
+kernel void heartLight(texture2d<half,access::read> heart [[texture(0)]],
+                       texture2d<half,access::write> output [[texture(1)]],uint2 p [[thread_position_in_grid]]) {
+    float sum=0;
+    for(uint y=0;y<4;y++) for(uint x=0;x<4;x++) {
+        uint2 q=p*4+uint2(x,y);
+        if(q.x<heart.get_width() && q.y<heart.get_height()) {
+            half4 piece=heart.read(q);
+            if(piece.w>0) sum+=1.;
+        }
+    }
+    output.write(half4(half(sum/16.)),p);
+}
+constexpr sampler glowTap(coord::normalized,address::clamp_to_zero,filter::linear,mip_filter::linear);
+float diffusion(texture2d<half> light,float2 uv,float radius) {
+    float lod=log2(max(1.,radius*.25));
+    float2 r=radius*.32/(4.*float2(light.get_width(),light.get_height()));
+    float val=float(light.sample(glowTap,uv,level(lod)).r)*.36;
+    for(int i=0;i<4;i++) val+=.16*float(light.sample(glowTap,uv+r*rays[i+4],level(lod)).r);
+    return val;
+}
+
+float3 spectral(int g,float3 albedo,float2 img,constant Bone *bones) {
+    float3 sky=float3(.19,.69,1.), lemon=float3(1.,.81,.20);
+    if(g==1||g==166) {
+        Bone h=bones[1];
+        float2 eyes=h.baseX.xy-161.*h.side.xy+1518.*h.zDepth.xy;
+        float height=dot(img-eyes,h.zDepth.xy)/max(.001,dot(h.zDepth.xy,h.zDepth.xy));
+        float3 crown=mix(float3(.40,.39,1.),float3(.85,.48,1.),smoothstep(10.,88.,height));
+        crown=mix(crown,float3(.99,.94,1),smoothstep(85.,124.,height));
+        return mix(albedo,crown,(g==166 ? 1.:.73)*smoothstep(-43.,6.,height));
+    }
+    if(g==24||g==3||(g>=106&&g<=112)||g==133||g==134) return mix(albedo,sky,g==3 ? .89:.74);
+    if(g==22) return float3(.20,.96,.60);
+    if(g==4||g==7||g==8||g==160||g==163) return mix(albedo,lemon,g==8 ? .68:.94);
+    if(g==162) return float3(1.,.43,.08);
+    if(g==130) return float3(.99,.43,.25);
+    if(g==159) return float3(1.,.085,.055);
+    return albedo;
+}
+struct Plate {
+    float3 rgb;
+    float depth;
+    float opacity;
+    int id;
+};
+// Select the actual moving mesh groups, including left and right limbs.
+// Region indices are shared with Radiance.swift.
+bool targeted(int g,int zone) {
+    switch(zone) {
+        case 1:return g==20||g==21||(g>=68&&g<=105)||g==155||g==156;
+        case 2:return g==18||g==19||g==153||g==154;
+        case 3:return g==16||g==17||g==151||g==152;
+        case 4:return g==130||g==149||g==150;
+        case 5:return g==159||g==130||g==162;
+        case 6:return g==141||g==142||g==4||g==7||g==8;
+        case 7:return g==14||g==15||(g>=30&&g<=67)||(g>=145&&g<=148);
+        case 8:return g==10||g==11||g==143||g==144;
+        case 9:return (g>=26&&g<=29)||(g>=133&&g<=140)||g==9;
+        case 10:return g==25||g==131||g==132||g==165||g==169;
+        case 11:return g==1||g==167||g==168||g==170||g==171;
+        case 12:return g==0||g==3||g==4||g==22||g==139||g==140;
+        case 13:return g==1||g==166;
+        case 14:return true;
+        case 15:return g==9||g==28||g==29||g==157||g==158||(g>=106&&g<=129);
+        default:return false;
+    }
+}
+
+Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,constant View &v) {
+    float4 c=float4(layer.sample(pixelTap,p));
+    int id=int(c.w)-1;
+    if(id<0) return {float3(0),-1000,0,-1};
+    float4 material=bones[id].ink;
+    if(v.modes.z>0) material.rgb=spectral(id,material.rgb,(p-v.fit.xy)/v.fit.z,bones);
+    float3 n=float3(c.xy,sqrt(saturate(1-dot(c.xy,c.xy))));
+    // Two rings of depth samples darken the interstices and cast local
+    // shadows from the nearer portions of each anatomical surface.
+    float occ=0;
+    for(int i=0;i<8;i++) {
+        float radius=i<4 ? 3.2 : 10.;
+        float4 q=float4(layer.sample(pixelTap,p+rays[i]*max(1.2,scale*radius)));
+        float dz=q.z-c.z;
+        float over=dz*n.z+dot(n.xy,rays[i])*radius;
+        occ+=q.w>0 ? smoothstep(0.6,1.45*radius,over)*(1-smoothstep(20.,66.,dz)) : 0;
+    }
+    float ao=clamp(1.-occ*0.125,0.45,1.);
+    float light=saturate(dot(n,float3(.46,-.59,.66)));
+    float fill=saturate(dot(n,float3(-.56,.24,.58)));
+    float rim=powr(saturate(1.-n.z),2.6);
+    float3 tint=mix(float3(.23,.30,.335),float3(1.09,1.08,1.055),.93*light);
+    float depth=clamp(.87+.00135*c.z,.54,1.07);
+    float3 rgb=material.rgb*(tint+.14*fill)*ao*depth;
+    rgb+=rim*float3(.28,.39,.41)*(.4+.60*ao);
+    rgb+=float3(.14,.135,.115)*powr(saturate(dot(n,float3(.27,-.32,.908))),18.)*ao;
+    if(v.lamp.w>0) {
+        float3 source=float3((v.lamp.xy-p)/scale,v.lamp.z-c.z);
+        float3 incidence=normalize(source+float3(.001));
+        float cosTheta=dot(-incidence,v.beam.xyz);
+        float align=max(cosTheta,-cosTheta*v.field.x);
+        float cone=smoothstep(.52-.46*v.field.y,.975,align);
+        float strength=1./(1.+dot(source,source)/44000.);
+        float lambert=.29+.71*saturate(dot(n,incidence));
+        float gain=mix(1.,.30+cone*1.93,v.beam.w);
+        float3 gold=float3(1.,.68,.26);
+        float transmit=.35+.65*abs(dot(n,incidence));
+        rgb+=v.lamp.w*strength*gain*(lambert+.21*rim)*gold*(.16+.67*ao);
+        if(targeted(id,15) && v.beam.z<0) {
+            float rear=-v.beam.z*v.beam.w;
+            rgb+=rear*strength*v.lamp.w*float3(.82,.56,.24)*(.46+rim);
+            material.w=mix(material.w,.89,rear);
+        }
+        rgb+=v.lamp.w*cone*v.beam.w*transmit*float3(.56,.40,.18)/(1.+dot(source,source)/164000.);
+    }
+    if(v.practice.y>0 && targeted(id,int(v.practice.x))) {
+        float gain=v.practice.y;
+        rgb+=float3(1.,.66,.22)*gain*(.32+.42*rim+.21*ao);
+        material.w=mix(material.w,.95,.72*gain);
+    }
+    return {rgb,c.z,material.w,id};
+}
+
+float marker(float2 p,float2 center,float r) {
+    float d=distance(p,center)/r;
+    return max(1-smoothstep(.15,.32,d),1-smoothstep(.075,.19,abs(d-1.)));
+}
+float armCover(float2 p,float4 endpoints,float scale) {
+    float2 a=endpoints.xy,d=endpoints.zw-a;
+    if(dot(d,d)<4) return 0;
+    float t=clamp(dot(p-a,d)/dot(d,d),0.,1.+min(.75,scale*118./length(d)));
+    float radius=scale*mix(41.,30.,saturate(t));
+    return 1.-smoothstep(.48*radius,1.09*radius,length(p-(a+t*d)));
+}
+
+fragment float4 composite(float4 position [[position]],
+                   texture2d<float> camera [[texture(0)]],
+                   texture2d<half> boneLayer [[texture(1)]],
+                   texture2d<half> softLayer [[texture(2)]],
+                   texture2d<half> lungLayer [[texture(3)]],
+                   texture2d<half> muscleLayer [[texture(4)]],
+                   texture2d<half> heartLayer [[texture(5)]],
+                   texture2d<float> matte [[texture(6)]],
+                   texture2d<half> bloom [[texture(7)]],
+                   constant View &v [[buffer(0)]],constant Bone *bones [[buffer(1)]]) {
+    float2 p=float2(v.dims.x-position.x,position.y);
+    float2 img=(p-v.fit.xy)/v.fit.z;
+    float2 uv=img/v.dims.zw;
+    float2 d=(p-v.dims.xy*.5)/v.dims.y;
+    float3 night=float3(.015,.029,.039)+float3(.035,.064,.076)*exp(-3.9*dot(d,d));
+    if(any(uv<0)||any(uv>1)) return float4(.015,.029,.039,1);
+    bool live=camera.get_width()>1;
+    bool hasMask=matte.get_width()>1;
+    int mode=int(v.modes.x);
+    float3 raw=live ? camera.sample(linearTap,uv).rgb:night;
+    float3 photo=raw*v.controls.y;
+    float mm=max(.12,v.modes.y*v.fit.z);
+    float mask=hasMask ? matte.sample(linearTap,uv).r:1.;
+    if(hasMask) {
+        float2 pitch=1./float2(matte.get_width(),matte.get_height());
+        float extra=0;
+        for(int i=0;i<8;i++) extra+=matte.sample(linearTap,uv+pitch*rays[i]*(i<4 ? 1.1:1.66)).r;
+        mask=.31*mask+.08625*extra;
+    }
+    float inside=smoothstep(.045,.95,mask);
+    float shell=0,inner=1,shade=0;
+    if(live && hasMask) {
+        float tight=1,wide=0;
+        float2 grad=0;
+        for(int i=0;i<8;i++) {
+            float2 offset=rays[i]*v.modes.y/v.dims.zw;
+            float q=matte.sample(linearTap,uv+offset*6.5).r;
+            float w=(matte.sample(linearTap,uv+offset*17.).r+matte.sample(linearTap,uv+offset*33.).r+
+                     matte.sample(linearTap,uv+offset*53.).r)/3.;
+            tight=min(tight,q); wide+=w;
+            grad+=rays[i]*(.42*q+.58*w);
+        }
+        inner=smoothstep(.3,.94,mask)*mix(.29,1.,smoothstep(.03,.98,tight));
+        shell=inside*(.40*(1.-tight)+.60*(1.-wide*.125));
+        shade=dot(grad,float2(-.17,.22));
+    }
+    // The fitted shell sits in front of the interior. Its edge remains
+    // opaque. A grazing highlight and broad scattering wrap the silhouette.
+    float lum=dot(raw,float3(.26,.63,.11));
+    float3 cool=float3(.43,.70,.73);
+    float3 glass=float3(.038,.083,.109)+cool*(.030+.103*shade+.12*shell);
+    float3 skin=mode==2 ? glass : glass+(.60*photo+.18*lum)*float3(.65,.77,.79);
+    if(mode==1) skin=photo;
+    float3 room=mode==1 ? photo:night;
+    if(!hasMask && mode!=2) {room=photo;skin=photo;}
+    if(!live) {skin=night;room=night;}
+    float3 rgb=mix(room,skin,inside);
+    if(live && v.controls.x<=0 && mode!=2) rgb=raw;
+    if(v.controls.x>0 && inside>0) {
+        Plate b=develop(boneLayer,p,mm,bones,v);
+        Plate o=develop(softLayer,p,mm,bones,v);
+        Plate l=develop(lungLayer,p,mm,bones,v);
+        Plate m=develop(muscleLayer,p,mm,bones,v);
+        Plate h=develop(heartLayer,p,mm,bones,v);
+        bool arm=(b.id>=10 && b.id<=15)||(b.id>=30 && b.id<=67);
+        float cover=live ? max(armCover(img,v.leftArm,v.modes.y),armCover(img,v.rightArm,v.modes.y)):0.;
+        float transmission=saturate(v.controls.x*inner*(1.-.76*cover));
+        float3 ground=live ? mix(skin,glass,mode==1 ? .43:.58) : night;
+        float tissue=max(o.opacity,l.opacity);
+        float3 structure=ground;
+        // Transparent lung lobes and the diaphragm enclose the airways.
+        // The ribs anterior to the heart preserve their own highlights.
+        if(b.opacity>0) structure=mix(structure,b.rgb,b.opacity);
+        if(o.opacity>0) {
+            float occlusion=b.depth>o.depth ? .68:1.;
+            structure=mix(structure,o.rgb,o.opacity*occlusion);
+        }
+        if(l.opacity>0) {
+            float occlusion=max(o.depth,b.depth)>l.depth ? .38:1.;
+            structure=mix(structure,l.rgb,l.opacity*occlusion);
+        }
+        if(b.depth>o.depth && b.opacity>0 && tissue>0) {
+            structure=mix(structure,b.rgb,b.opacity*.39);
+        }
+        if(m.opacity>0) {
+            float w=m.opacity*(m.depth<b.depth ? .57:1.);
+            if(v.practice.w>0 && (b.id==28||b.id==29||(b.id>=106&&b.id<=129))) w*=.33;
+            if(v.lamp.w>0) m.rgb=mix(m.rgb,float3(.45,.64,.66)*length(m.rgb),.47);
+            structure=mix(structure,m.rgb,w);
+        }
+        if(o.id==5 && v.lamp.w>0) {
+            float value=length(o.rgb)*.69;
+            structure=mix(structure,float3(1,.44,.105)*value,.72);
+        }
+        if(h.opacity>0) {
+            float front=b.depth>h.depth ? b.opacity:0.;
+            if(v.lamp.w>0) {
+                float value=clamp(dot(h.rgb,float3(.50,.35,.15))/(1.+v.beam.w*max(0.,v.beam.z)*.88),0.,1.);
+                float3 ember=mix(float3(.80,.105,.016),float3(1.11,.65,.14),smoothstep(.21,.96,value));
+                float3 travel=float3((p-v.lamp.xy)/mm,h.depth-v.lamp.z);
+                float density=exp(-dot(travel,travel)/3500.);
+                float3 lit=mix(ember,float3(1.13,1.08,.82),saturate(.62*density+.77*smoothstep(.70,1.35,value*1.32)));
+                lit=mix(h.rgb,lit,smoothstep(0.,.75,v.lamp.w));
+                structure=mix(structure,lit,.99-.19*front);
+            } else {
+                structure=mix(structure,h.rgb,h.opacity*(1.-.61*front));
+            }
+        }
+        float visible=max(max(tissue,b.opacity),max(h.opacity,m.opacity));
+        float3 innerLight=structure;
+        if(visible>0) {
+            // Scatter over a small radius in physical space, not fixed display pixels.
+            float3 scatter=0; float weight=0;
+            for(int i=0;i<8;i++) {
+                float2 q=p+rays[i]*clamp(mm*(i<4 ? 1.2:2.8),1.,9.);
+                float4 j=float4(boneLayer.sample(pixelTap,q));
+                if(j.w>0 && abs(j.z-b.depth)<32.) {
+                    scatter+=bones[int(j.w)-1].ink.rgb*(.43+.24*sqrt(saturate(1.-dot(j.xy,j.xy))));
+                    weight+=1;
+                }
+            }
+            if(weight>0) innerLight=mix(structure,scatter/weight,.095*b.opacity);
+            float skinFilm=live ? (mode==2 ? .055:mode==1 ? .27:.18) : 0;
+            float3 film=mode==2 ? glass : photo;
+            float3 interior=mix(innerLight,film,skinFilm);
+            if(live && mode!=2) interior*=.94+.17*lum;
+            if(live && mode==2) interior+=float3(.016,.038,.044)*clamp(shade+shell,0.,1.);
+            if(arm) transmission=v.controls.x*inner*(1.-.25*cover);
+            rgb=mix(rgb,interior,transmission);
+        }
+        if(live && hasMask) rgb+=shell*float3(.105,.18,.20)*(mode==1 ? .30:1.)*v.controls.x;
+    }
+    if(v.lamp.w>0 && v.controls.x>0) {
+        float2 dir=(p-v.lamp.xy)/mm;
+        float radius=length(dir);
+        float2 uvB=p/(4.*float2(bloom.get_width(),bloom.get_height()));
+        float edge=diffusion(bloom,uvB,12.*mm);
+        float glow=diffusion(bloom,uvB,48.*mm);
+        float fog=diffusion(bloom,uvB,125.*mm);
+        float strength=v.controls.x*v.lamp.w;
+        float core=exp(-radius*radius/3800.);
+        float aura=exp(-radius*radius/42900.);
+        float angle=atan2(dir.y,dir.x);
+        float rays1=powr(.5+.5*cos(angle*34.+1.31*sin(angle*7.)),8.);
+        float rays2=powr(.5+.5*cos(angle*78.+2.*sin(angle*13.)),9.);
+        float beams=(.163*rays1+.078*rays2)*exp(-radius/182.)*smoothstep(32.,69.,radius);
+        float3 gold=float3(1.,.65,.18);
+        float3 jade=v.modes.z>0 ? float3(.035,.89,.43):float3(.83,.39,.14);
+        // Integrate the light along its projected axis. Its 3D incidence
+        // above distinguishes light leaving the chest from a rearward ray.
+        float span=length(v.beam.xy);
+        float2 ray=v.beam.xy/max(.001,span);
+        float t=dot(dir,ray);
+        float along=max(t,-t*v.field.x);
+        float side=length(dir-t*ray);
+        float fanning=v.field.y;
+        float width=14.+max(0.,along)*(.104+.52*fanning);
+        float veil=exp(-side*side/(width*width))*smoothstep(0.,40.,along);
+        veil*=exp(-max(along,0.)/(465.*max(.15,span)))*smoothstep(.07,.42,span);
+        float spread=exp(-radius*radius/11950.)*(.60+.36*v.beam.z);
+        float amount=mix(spread,veil,smoothstep(.02,.45,span))*v.beam.w;
+        float3 radiance=gold*(edge*.135+glow*.29+core*.27+beams*.72+amount*.50)+jade*(fog*.39+aura*.19);
+        if(v.field.x>0) {
+            float2 tip=(p.y<v.lamp.y ? v.axis.xy:v.axis.zw);
+            float2 l=(tip-v.lamp.xy)/mm;
+            float part=saturate(dot(dir,l)/max(1.,dot(l,l)));
+            float dist=length(dir-l*part);
+            float column=exp(-dist*dist/1100.);
+            radiance+=float3(.87,.88,.60)*v.field.x*column*.29;
+        }
+        if(v.field.z>0) {
+            float open=v.field.z;
+            float2 vertical=(v.axis.xy-v.axis.zw)/mm;
+            float scale=clamp(length(vertical),480.,1150.);
+            float2 up=vertical/max(.5,length(vertical));
+            float2 at=dir+up*(scale*.47);
+            float u=dot(at,float2(up.y,-up.x)),y=dot(at,up)/scale;
+            float distance=abs(u)/scale;
+            float loop=length(float2((distance-.222*open)/(.027+.219*open),y/(.60+.386*open)));
+            float envelope=exp(-7.*(loop-1.)*(loop-1.));
+            float silk=exp(-49.*(loop-1.)*(loop-1.));
+            float inner=length(float2((distance-.162*open)/(.029+.168*open),y/(.56+.373*open)));
+            float returnLight=exp(-70.*(inner-1.)*(inner-1.));
+            float threads=powr(.5+.5*cos(79.*loop+3.*y),4.);
+            radiance+=open*(jade*.24*envelope+float3(.67,.89,.73)*silk*(.082+.039*threads)
+                         +float3(.75,.80,.49)*.075*returnLight);
+        }
+        // Attenuate toward the edge of the real silhouette, but allow the
+        // optical bloom to scatter into the space immediately around it.
+        float insideWeight=live ? .51+.49*inside:1.;
+        rgb+=radiance*strength*insideWeight*(1.-.77*saturate(rgb));
+        float3 shoulder=max(rgb-.71,0.);
+        rgb=min(rgb,.71)+.29*(1.-exp(-shoulder/.29));
+    }
+    if(v.controls.z>0) {
+        float r=v.controls.w*7./v.fit.z;
+        float a=max(marker(img,v.shoulders.xy,r),marker(img,v.midline.zw,r*.72));
+        float b=max(marker(img,v.shoulders.zw,r),marker(img,v.midline.xy,r*.72));
+        rgb=mix(rgb,float3(1,.76,.25),a);
+        rgb=mix(rgb,float3(.14,1,.85),b);
+    }
+    return float4(saturate(rgb),1);
+}
+
+// Registration view. Render a small bounding quad per residual/segment,
+// keeping the full-resolution composite free of per-landmark loops.
+struct CheckLine {
+    float4 position [[position]];
+    float2 local;
+    float2 info [[flat]];
+};
+vertex CheckLine checkVertex(uint i [[vertex_id]],uint item [[instance_id]],
+                             constant View &v [[buffer(0)]],constant float4 *pairs [[buffer(1)]]) {
+    float4 a=pairs[2*item];
+    float type=pairs[2*item+1].x;
+    float2 start=a.xy*v.fit.z+v.fit.xy;
+    float2 delta=(a.zw-a.xy)*v.fit.z;
+    float span=length(delta);
+    float2 axis=span>.001 ? delta/span:float2(1,0);
+    // Keep nearby eye, nose and mouth marks distinct in a full-body view.
+    float density=clamp(v.modes.y*v.fit.z*1.70,1.,max(1.,v.controls.w));
+    float radius=(type==0 ? 3.5:9.)*density;
+    float2 local=float2((i&1)!=0 ? span+radius:-radius,(i&2)!=0 ? radius:-radius);
+    float2 point=start+local.x*axis+local.y*float2(-axis.y,axis.x);
+    float2 ndc=1.-2.*point/v.dims.xy;
+    return {float4(ndc,0,1),local/density,float2(span/density,type)};
+}
+fragment float4 checkInk(CheckLine in [[stage_in]]) {
+    float2 p=in.local;
+    float len=in.info.x;
+    float r=distance(p,float2(clamp(p.x,0.,len),0.));
+    float d=length(p-float2(len,0));
+    float3 aqua=float3(.29,1.,.85), honey=float3(1.,.72,.23);
+    if(in.info.y==0) {
+        return float4(d<1.6 ? aqua:mix(aqua,float3(.02,.07,.08),smoothstep(.4,1.4,r)),
+                      max(.8*(1.-smoothstep(.65,1.65,r)),1.-smoothstep(1.2,2.15,d)));
+    }
+    if(in.info.y==2) {
+        float cross=min(abs(p.x),abs(p.y));
+        float l=length(p);
+        float edge=min(max(cross-.74,l-5.),abs(l-5.)-.55);
+        return float4(mix(float3(.015,.055,.07),aqua,1.-smoothstep(0.,.8,edge)),1.-smoothstep(.45,1.6,edge));
+    }
+    float ring=abs(length(p)-5.);
+    float edge=min(ring-0.87,d-2.12);
+    float a=max(1.-smoothstep(.05,1.5,edge),.70*(1.-smoothstep(.45,1.45,r)));
+    float3 base=mix(float3(.04,.075,.09),honey,.72*(1.-smoothstep(.15,.67,r)));
+    base=mix(base,honey,1.-smoothstep(.46,1.4,ring));
+    return float4(mix(base,aqua,1.-smoothstep(1.6,2.55,d)),a);
+}

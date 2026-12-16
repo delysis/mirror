@@ -1,0 +1,402 @@
+import AppKit
+import MetalKit
+import SwiftUI
+
+/// A single pixel transform for the GPU, camera image and pointer gestures.
+/// Close-ups share the same crop for light, surfaces, guides and input.
+struct Framing {
+    let k:Float
+    let offset:V2
+    init(view:V2, source:V2, focus:V2?, portrait:Float?=nil) {
+        let fit=min(view.x/source.x,view.y/source.y)
+        guard let focus else {
+            k=fit
+            offset=(view-source*fit)*0.5
+            return
+        }
+        k=portrait.map{max(fit,min(view.y/($0*1.48),view.x/($0*1.15)))} ?? fit*1.90
+        var off=view*0.5-focus*k
+        let room=view-source*k
+        for i in 0...1 {
+            off[i]=room[i]>=0 ? room[i]*0.5:clipped(off[i],room[i],0)
+        }
+        offset=off
+    }
+}
+
+enum Look:Int,CaseIterable {
+    case glass=0, room, cast
+    var label:String {switch self {case .glass:"Glass";case .room:"Room";case .cast:"Cast"}}
+    var symbol:String {switch self {case .glass:"circle.lefthalf.filled";case .room:"person.and.background.dotted";case .cast:"person.fill"}}
+}
+struct Exposure {
+    var frame: PoseFrame?
+    var rig: Rig?
+    var plate: Plate = .torso
+    var look:Look = .glass
+    var guides = false
+    var idle = true
+    var opacity: Float = 0.92
+    var light: Float = 0.83
+    var density: Float = 2
+    var focus: V2?
+
+    var spectrum=true
+    var power:Float=1
+    var scanning=false
+    var pinned=false
+    var illumination=Illumination()
+    var excursion:Float=0
+
+    /// Each even row is a pair of endpoints in unmirrored camera pixels.
+    /// Odd rows distinguish linked spine segments from measured residuals.
+    func checks(_ rig:Rig) -> [V4] {
+        var strokes=[V4]()
+        let b=rig.transforms
+        func line(_ a:V2,_ z:V2,_ kind:Float) {
+            strokes.append(V4(a.x,a.y,z.x,z.y));strokes.append(V4(kind,0,0,0))
+        }
+        func fit(_ obs:V2?,_ at:V2) {if let obs {line(obs,at,1)}}
+        let last=plate == .head ? 7:24
+        for i in 0..<last where b[106+i].active {
+            let joint=Rig.discs[i],next=Rig.discs[i+1],m=b[106+i]
+            line(m.point(joint.x,joint.z,y:joint.y),m.point(next.x,next.z,y:next.y),0)
+        }
+        if let f=frame {
+            if let face=f.face,b[1].active,plate.showsLimbs || plate == .head {
+                fit(face.leftEye,b[1].point(29.76,1517.74,y:-161.16))
+                fit(face.rightEye,b[1].point(-31.08,1517.74,y:-161.16))
+                fit(face.anchors?.nose,b[1].point(-0.66,1487.74,y:-200.16))
+                fit(face.anchors?.upperLip,b[1].point(-0.66,1456.74,y:-188.16))
+                fit(face.chin,b[25].point(-0.66,1415.74,y:-177.16))
+            }
+            if plate != .head {
+                let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:f.joints)
+                for i in 0...1 {
+                    let name=i==0 ? "right_":"left_"
+                    let side:Float=i==0 ? -1:1
+                    fit(map.joint(name+"shoulder"),rig.guides[i])
+                    if plate == .back {
+                        let collar=b[26+i],blade=b[28+i]
+                        let sc=Rig.sternoclavicular[i],ac=Rig.acromioclavicular[i]
+                        line(collar.point(sc.x,sc.z,y:sc.y),collar.point(ac.x,ac.z,y:ac.y),0)
+                        // Medial and inferior extrema measured on each mesh.
+                        let medial=i==0 ? blade.point(-57.0625,1298,y:-10.9375):blade.point(57.0625,1300.0625,y:-11.4375)
+                        let tip=blade.point(i==0 ? -94.4375:94.625,1183.9375,y:-5.25)
+                        line(medial,medial,2);line(tip,tip,2)
+                    }
+                    fit(map.joint(name+"hip"),b[130].point(87*side,811,y:-80))
+                    if b[16+i].active {fit(map.joint(name+"knee"),b[16+i].point(73*side,374,y:-82))}
+                    if b[18+i].active {fit(map.joint(name+"ankle"),b[18+i].point(74*side,-3,y:-74))}
+                }
+            }
+        }
+        return strokes
+    }
+
+    func framing(_ size:V2,_ src:V2) -> Framing {
+        if !scanning,plate == .head,let head=rig?.transforms[1],head.active {
+            // Include the depth component, so nodding cannot shrink the
+            // inferred skull and make the close-up zoom in on an open jaw.
+            let dz=head.depth.z*(rig?.scale ?? 1)
+            let length=sqrt(simd_length_squared(head.dz)+dz*dz)
+            return Framing(view:size,source:src,focus:head.point(0,1510,y:-97),
+                           portrait:max(12,length*215))
+        }
+        return Framing(view:size,source:src,focus:scanning ? nil:focus)
+    }
+
+    func setup(_ size: V2) -> (Rig?, V2) {
+        if let f = frame {return (rig,V2(Float(f.width),Float(f.height)))}
+        if !idle {return (nil,size)}
+        let full=plate.showsLimbs && (plate != .radiant || illumination.guided)
+        let height: Float = plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
+        let k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
+        let center: Float = plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
+        let p=Projection(origin:size*0.5 - V2(0,(1315-center)*k),right:V2(k,0),down:V2(0,k))
+        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
+    }
+}
+
+struct MirrorError: LocalizedError {
+    let errorDescription: String?
+    init(_ message:String) {errorDescription=message}
+}
+private struct Uniforms {
+    var dims, fit, controls, shoulders, midline: V4
+    var modes,leftArm,rightArm,lamp: V4
+    var beam,field,practice,axis:V4
+}
+
+private struct Atlas {
+    let vertices,indices:MTLBuffer
+    let parts:[Range<Int>]
+    init(_ gpu:MTLDevice,_ url:URL) throws {
+        let data=try Data(contentsOf:url,options:.mappedIfSafe)
+        let invalid=MirrorError("Invalid anatomical mesh.")
+        guard data.count>=8, MemoryLayout<Bone>.stride==80 else {throw invalid}
+        let result=try data.withUnsafeBytes { (raw:UnsafeRawBufferPointer) -> (MTLBuffer,MTLBuffer,[Range<Int>]) in
+            let nv=Int(raw.loadUnaligned(as:UInt32.self))
+            let ni=Int(raw.loadUnaligned(fromByteOffset:4,as:UInt32.self))
+            let offset=8+16*nv
+            guard nv>0,ni>0,ni%3==0,offset+ni*4==raw.count,let ptr=raw.baseAddress else {throw invalid}
+            var starts=[Int]()
+            for i in 0..<ni {
+                let index=Int(raw.loadUnaligned(fromByteOffset:offset+i*4,as:UInt32.self))
+                guard index<nv else {throw invalid}
+                let id=Int(raw.loadUnaligned(fromByteOffset:8+16*index+6,as:UInt16.self))
+                if id==starts.count && i%3==0 && id<Rig.count {starts.append(i)}
+                guard id==starts.count-1 else {throw invalid}
+            }
+            guard starts.count==Rig.count,
+                  let v=gpu.makeBuffer(bytes:ptr.advanced(by:8),length:nv*16,options:.storageModeShared),
+                  let ix=gpu.makeBuffer(bytes:ptr.advanced(by:offset),length:ni*4,options:.storageModeShared)
+            else {throw invalid}
+            starts.append(ni)
+            return (v,ix,(0..<Rig.count).map{starts[$0]..<starts[$0+1]})
+        }
+        vertices=result.0;indices=result.1;parts=result.2
+    }
+}
+
+final class Renderer {
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let plot, compose, guideInk: MTLRenderPipelineState
+    private let reduce:MTLComputePipelineState
+    private var emission:MTLTexture?
+    private static let passes:[[Int]] = [
+        [0,1]+Array(10...21)+Array(24...130),
+        [3,5,6,7,8]+Array(160...166), [4,22],
+        [9]+Array(131...159)+Array(167...171), [2,23]]
+    private let depthState: MTLDepthStencilState
+    private let mesh:Atlas
+    private let empty: MTLTexture
+    private var cache: CVMetalTextureCache!
+    private var layers=[MTLTexture]()
+    private var depth:MTLTexture?
+    private let slots=DispatchSemaphore(value:3)
+    init(resources:URL) throws {
+        guard let gpu=MTLCreateSystemDefaultDevice(),let commands=gpu.makeCommandQueue()
+        else {throw MirrorError("Metal is unavailable.")}
+        device=gpu;queue=commands
+        let lib=try gpu.makeLibrary(URL:resources.appendingPathComponent("Mirror.metallib"))
+        func pipeline(_ vs:String,_ fs:String,_ surface:Bool) throws -> MTLRenderPipelineState {
+            let p=MTLRenderPipelineDescriptor()
+            p.vertexFunction=lib.makeFunction(name:vs)
+            p.fragmentFunction=lib.makeFunction(name:fs)
+            p.colorAttachments[0].pixelFormat=surface ? .rgba16Float:.bgra8Unorm
+            if surface {p.depthAttachmentPixelFormat = .depth32Float}
+            if vs=="checkVertex",let c=p.colorAttachments[0] {
+                c.isBlendingEnabled=true
+                c.sourceRGBBlendFactor = .sourceAlpha
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .one
+                c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try gpu.makeRenderPipelineState(descriptor:p)
+        }
+        guideInk=try pipeline("checkVertex","checkInk",false)
+        plot=try pipeline("project","storeSurface",true)
+        compose=try pipeline("canvas","composite",false)
+        guard let bloom=lib.makeFunction(name:"heartLight") else {throw MirrorError("Light kernel missing.")}
+        reduce=try gpu.makeComputePipelineState(function:bloom)
+        let z=MTLDepthStencilDescriptor()
+        z.depthCompareFunction = .less
+        z.isDepthWriteEnabled=true
+        guard let state=gpu.makeDepthStencilState(descriptor:z) else {throw MirrorError("Depth buffer unavailable.")}
+        depthState=state
+        mesh=try Atlas(gpu,resources.appendingPathComponent("mesh.bin"))
+        let stub=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:1,height:1,mipmapped:false)
+        guard let blank=gpu.makeTexture(descriptor:stub) else {throw MirrorError("GPU allocation failed.")}
+        empty=blank
+        guard CVMetalTextureCacheCreate(nil,nil,gpu,nil,&cache)==kCVReturnSuccess else {throw MirrorError("Camera texture cache failed.")}
+    }
+    private func resize(_ width:Int,_ height:Int) throws {
+        guard depth?.width != width || depth?.height != height else {return}
+        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba16Float,width:width,height:height,mipmapped:false)
+        d.storageMode = .private
+        d.usage=[.renderTarget,.shaderRead]
+        let targets=Self.passes.compactMap{ _ in device.makeTexture(descriptor:d)}
+        d.pixelFormat = .depth32Float
+        d.storageMode = .memoryless
+        d.usage = [.renderTarget]
+        let small=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r16Float,width:(width+3)/4,height:(height+3)/4,mipmapped:true)
+        small.storageMode = .private
+        small.usage=[.shaderRead,.shaderWrite]
+        guard targets.count==Self.passes.count,let bloom=device.makeTexture(descriptor:small),let z=device.makeTexture(descriptor:d) else {throw MirrorError("Insufficient GPU memory.")}
+        depth=z;layers=targets;emission=bloom
+    }
+    func render(_ e:Exposure,to target:MTLTexture,present:CAMetalDrawable?=nil,wait:Bool=false) throws {
+        if !wait && slots.wait(timeout:.now()) != .success {return}
+        var submitted=false
+        defer {if !submitted && !wait {slots.signal()}}
+        try resize(target.width,target.height)
+        guard let cb=queue.makeCommandBuffer() else {throw MirrorError("No render target.")}
+        var references=[CVMetalTexture]()
+        func texture(_ buffer:CVPixelBuffer?,_ format:MTLPixelFormat) throws -> MTLTexture {
+            guard let buffer else {return empty}
+            var ref:CVMetalTexture?
+            let status=CVMetalTextureCacheCreateTextureFromImage(nil,cache,buffer,nil,format,
+                CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer),0,&ref)
+            if status==kCVReturnSuccess,let ref,let t=CVMetalTextureGetTexture(ref) {
+                references.append(ref)
+                return t
+            }
+            // Some Vision backends return a mask without an IOSurface.
+            let w=CVPixelBufferGetWidth(buffer),h=CVPixelBufferGetHeight(buffer)
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:w,height:h,mipmapped:false)
+            d.storageMode = .shared
+            guard let t=device.makeTexture(descriptor:d),CVPixelBufferLockBaseAddress(buffer,.readOnly)==0
+                else {throw MirrorError("Camera texture unavailable.")}
+            defer {CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
+            guard let ptr=CVPixelBufferGetBaseAddress(buffer) else {throw MirrorError("Camera texture unavailable.")}
+            t.replace(region:MTLRegionMake2D(0,0,w,h),mipmapLevel:0,withBytes:ptr,bytesPerRow:CVPixelBufferGetBytesPerRow(buffer))
+            return t
+        }
+        let photo=try texture(e.frame?.pixelBuffer,.bgra8Unorm)
+        let mask=try texture(e.frame?.mask,.r8Unorm)
+        let size=V2(Float(target.width),Float(target.height))
+        let (rig,src)=e.setup(size)
+        let layout=e.framing(size,src)
+        let bones=rig?.transforms ?? Array(repeating:Bone(),count:Rig.count)
+        guard let emission,let constants=bones.withUnsafeBytes({device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared)}) else {throw MirrorError("Pose buffer unavailable.")}
+        let heart=bones[2]
+        let light=e.illumination
+        var lamp=rig.map{light.position($0,layout)} ?? V4.zero
+        let power:Float=e.plate == .radiant && heart.active && !e.scanning ? e.power*light.strength:0
+        lamp.w=power
+        let crown=layout.offset+layout.k*bones[1].point(0,1632,y:-86)
+        let root=layout.offset+layout.k*bones[130].point(0,746,y:-82)
+        let ray=rig.map{light.direction($0)} ?? V4.zero
+        var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,1),
+                       controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
+                       modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
+                       leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
+                       lamp:lamp,beam:ray,
+                       field:V4(light.opposite,light.lens,light.surround,light.guided ? 1:0),
+                       practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
+                       axis:V4(crown.x,crown.y,root.x,root.y))
+        if e.pinned,let markers=rig?.guides,markers.count==4 {
+            u.controls.z=1
+            u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)
+            u.midline=V4(markers[2].x,markers[2].y,markers[3].x,markers[3].y)
+        }
+        func encoder(_ dest:MTLTexture,_ clear:Bool) throws -> MTLRenderCommandEncoder {
+            let pass=MTLRenderPassDescriptor()
+            let c=pass.colorAttachments[0]!
+            c.texture=dest
+            c.loadAction=clear ? .clear:.dontCare
+            c.clearColor=MTLClearColorMake(0,0,0,0)
+            c.storeAction = .store
+            if clear {
+                pass.depthAttachment.texture=depth
+                pass.depthAttachment.loadAction = .clear
+                pass.depthAttachment.clearDepth=1
+                pass.depthAttachment.storeAction = .dontCare
+            }
+            guard let encoder=cb.makeRenderCommandEncoder(descriptor:pass) else {throw MirrorError("Could not encode the frame.")}
+            return encoder
+        }
+        for (i,groups) in Self.passes.enumerated() {
+            let a=try encoder(layers[i],true)
+            if let rig,e.opacity>0 {
+                a.setRenderPipelineState(plot)
+                a.setDepthStencilState(depthState)
+                a.setVertexBuffer(mesh.vertices,offset:0,index:0)
+                a.setVertexBuffer(constants,offset:0,index:1)
+                rig.bands.withUnsafeBytes{a.setVertexBytes($0.baseAddress!,length:$0.count,index:3)}
+                a.setVertexBytes(&u,length:MemoryLayout<Uniforms>.stride,index:2)
+                for group in groups where bones[group].active && bones[group].ink.w>0 {
+                    let range=mesh.parts[group]
+                    a.drawIndexedPrimitives(type:.triangle,indexCount:range.count,indexType:.uint32,
+                                             indexBuffer:mesh.indices,indexBufferOffset:range.lowerBound*4)
+                }
+            }
+            a.endEncoding()
+        }
+        if power>0 && e.opacity>0 {
+            guard let c=cb.makeComputeCommandEncoder() else {throw MirrorError("Light pass unavailable.")}
+            c.setComputePipelineState(reduce)
+            c.setTexture(layers[4],index:0)
+            c.setTexture(emission,index:1)
+            c.dispatchThreads(MTLSize(width:emission.width,height:emission.height,depth:1),
+                              threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
+            c.endEncoding()
+            guard let blit=cb.makeBlitCommandEncoder() else {throw MirrorError("Scattering pass unavailable.")}
+            blit.generateMipmaps(for:emission)
+            blit.endEncoding()
+        }
+        let b=try encoder(target,false)
+        b.setRenderPipelineState(compose)
+        b.setFragmentTexture(photo,index:0)
+        for i in layers.indices {b.setFragmentTexture(layers[i],index:1+i)}
+        b.setFragmentTexture(mask,index:6)
+        b.setFragmentTexture(emission,index:7)
+        b.setFragmentBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
+        b.setFragmentBuffer(constants,offset:0,index:1)
+        b.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+        if e.guides,!e.pinned,let rig {
+            let lines=e.checks(rig)
+            if !lines.isEmpty {
+                b.setRenderPipelineState(guideInk)
+                b.setVertexBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
+                lines.withUnsafeBytes { b.setVertexBytes($0.baseAddress!,length:$0.count,index:1) }
+                b.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:lines.count/2)
+            }
+        }
+        b.endEncoding()
+        if let present {cb.present(present)}
+        cb.addCompletedHandler { [slots,references,frame=e.frame] _ in
+            withExtendedLifetime((references,frame)) {}
+            if !wait {slots.signal()}
+        }
+        submitted=true
+        cb.commit()
+        if wait {
+            cb.waitUntilCompleted()
+            if let error=cb.error {throw error}
+        }
+    }
+}
+
+struct MirrorSurface: NSViewRepresentable {
+    let renderer:Renderer
+    let exposure:Exposure
+    let onFailure:(String)->Void
+    final class Driver:NSObject, MTKViewDelegate {
+        var snapshot: MirrorSurface
+        var failed=false
+        init(_ s:MirrorSurface) {snapshot=s}
+        func mtkView(_ view:MTKView, drawableSizeWillChange size:CGSize) {view.needsDisplay=true}
+        func draw(in view:MTKView) {
+            guard let drawable=view.currentDrawable else {return}
+            var e=snapshot.exposure
+            e.density=Float(view.window?.backingScaleFactor ?? 2)
+            do {
+                try snapshot.renderer.render(e,to:drawable.texture,present:drawable)
+                failed=false
+            } catch {
+                if !failed {
+                    failed=true
+                    let callback=snapshot.onFailure
+                    DispatchQueue.main.async { callback(error.localizedDescription) }
+                }
+            }
+        }
+    }
+    func makeCoordinator()->Driver {Driver(self)}
+    func makeNSView(context: Context)->MTKView {
+        let v=MTKView(frame:.zero,device:renderer.device)
+        v.isPaused=true
+        v.enableSetNeedsDisplay=true
+        v.autoResizeDrawable=true
+        v.colorPixelFormat = .bgra8Unorm
+        v.delegate=context.coordinator
+        return v
+    }
+    func updateNSView(_ v:MTKView,context:Context) {
+        context.coordinator.snapshot=self
+        v.needsDisplay=true
+    }
+}

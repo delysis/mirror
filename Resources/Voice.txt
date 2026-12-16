@@ -1,0 +1,20 @@
+NARRATION
+
+Mirror's stock practice cues were generated with Kyutai Pocket TTS
+using the Alba prompt from FluidInference's English v2.1 distribution.
+The synthetic phrases were paced, levelled and converted to 24 kHz PCM.
+
+Reference performer  ·  Alba MacKenna
+https://huggingface.co/kyutai/tts-voices#alba-mackenna
+
+Pocket TTS  ·  Kyutai
+https://huggingface.co/kyutai/pocket-tts
+
+Alba prompt  ·  FluidInference
+https://huggingface.co/FluidInference/pocket-tts-coreml
+
+The sources above are licensed under Creative Commons Attribution 4.0
+International. https://creativecommons.org/licenses/by/4.0/
+
+The Breastplate recitation adapts a passage from Cecil Frances Alexander's
+English hymn, St Patrick’s Breastplate.

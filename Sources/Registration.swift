@@ -1,0 +1,129 @@
+import CoreGraphics
+import Foundation
+import simd
+
+/// Image-space basis for a frontal reference atlas. The input buffer is unmirrored,
+/// x increases to camera-right (the wearer's left), and y increases toward the floor.
+/// Mirroring belongs to the composited view, never the pose or the atlas alone.
+struct TorsoFit {
+    let origin: CGPoint
+    let horizontal: CGPoint
+    let down: CGPoint
+    /// Only the shoulders constrain this frame. Vertical scale is an estimate.
+    let partial: Bool
+
+    func project(x: Double, z: Double) -> CGPoint {
+        CGPoint(x: origin.x + x * horizontal.x + (1315 - z) * down.x,
+                y: origin.y + x * horizontal.y + (1315 - z) * down.y)
+    }
+}
+
+/// One tracker per video stream. No frame retention or extrapolation across a lost subject.
+struct Registration {
+    private typealias V = SIMD2<Double>
+    private struct Sample {
+        let time: Double
+        let width: Int
+        let height: Int
+        var center: V
+        var across: V            // Full right-to-left shoulder vector in image pixels.
+        var torso: V             // Hip midpoint in a shoulder-relative coordinate system.
+        var partial: Bool
+    }
+
+    private var last: Sample?
+
+    mutating func reset() { last = nil }
+
+    mutating func update(joints: [String: Landmark], people: Int, width: Int, height: Int,
+                         time: Double) -> TorsoFit? {
+        guard people == 1, width > 0, height > 0, time.isFinite,
+              var s = Self.measure(joints: joints, width: width, height: height, time: time)
+        else {
+            reset()
+            return nil
+        }
+
+        if let p = last, p.width == width, p.height == height {
+            let dt = time - p.time
+            guard dt > 0 else { return nil }
+            let span = simd_length(p.across)
+            let shift = simd_length(s.center - p.center) / span
+            let stretch = simd_length(s.across - p.across) / span
+            if dt < 0.35, shift < 0.48, stretch < 0.42 {
+                // Dampen small landmark jitter while keeping quick, deliberate movement
+                // close to the matching camera frame. Gains are independent of frame rate.
+                let move = min(1, shift / 0.045)
+                let turn = min(1, stretch / 0.075)
+                let a = 1 - exp(-dt / (0.067 - 0.056 * move))
+                let b = 1 - exp(-dt / (0.085 - 0.070 * turn))
+                s.center = p.center + a * (s.center - p.center)
+                s.across = p.across + b * (s.across - p.across)
+                // When the desk hides the hips, gradually relax the last measured
+                // proportions towards the shoulder-only prior, not a stale screen position.
+                let tau = s.partial ? 0.85 : (p.partial ? 0.24 : 0.12)
+                s.torso = p.torso + (1 - exp(-dt / tau)) * (s.torso - p.torso)
+            }
+        }
+        last = s
+        let normal = V(-s.across.y, s.across.x)
+        let horizontal = s.across / 320.0
+        let down = (s.torso.x * s.across + s.torso.y * normal) / 503.0
+        return TorsoFit(origin: CGPoint(x: s.center.x, y: s.center.y),
+                        horizontal: CGPoint(x: horizontal.x, y: horizontal.y),
+                        down: CGPoint(x: down.x, y: down.y), partial: s.partial)
+    }
+
+    private static func measure(joints: [String: Landmark], width: Int, height: Int,
+                                time: Double) -> Sample? {
+        // Bounds and confidence gates below are engineering heuristics, not probabilities.
+        func pixel(_ name: String, minimum: Double = 0.25) -> V? {
+            guard let j = joints[name], (minimum...1).contains(j.confidence),
+                  (0...1).contains(j.x), (0...1).contains(j.y) else { return nil }
+            return V(j.x * Double(width), j.y * Double(height))
+        }
+        guard let right = pixel("right_shoulder"), let left = pixel("left_shoulder") else { return nil }
+        let center = (left + right) * 0.5
+        let across = left - right
+        let span = simd_length(across)
+        let shortSide = Double(min(width, height))
+        guard span >= max(26, 0.06 * shortSide), across.x > 0.64 * span else { return nil }
+        let u = across / span, v = V(-u.y, u.x)
+        func local(_ delta: V) -> V {
+            V(simd_dot(delta, u), simd_dot(delta, v)) / span
+        }
+
+        // A shoulder line can collapse in profile. Compare its scale with independent
+        // visible landmarks. Looking to one side alone should not turn off the mirror.
+        let nose = pixel("nose", minimum: 0.4)
+        if let nose {
+            let face = local(nose - center)
+            if abs(face.x) > 0.85 || face.y > 0.24 || face.y < -1.14 { return nil }
+        }
+        if let a = pixel("left_eye", minimum: 0.4), let b = pixel("right_eye", minimum: 0.4),
+           simd_distance(a, b) > 0.39 * span { return nil }
+
+        // Atlas anchors: shoulder centers (±160, 1315) mm, hip centers (±88, 812) mm.
+        // Use the hip midpoint for length and lateral lean. Do not pull the ribcage
+        // wider when the knees, clothing, or a chair alter the apparent pelvic width.
+        var torso = V(0, 503.0 / 320.0)
+        var partial = true
+        if let r = pixel("right_hip", minimum: 0.30), let l = pixel("left_hip", minimum: 0.30) {
+            let hips = local(l - r)
+            let delta = local((l + r) * 0.5 - center)
+            guard delta.y > 0, delta.y < 2.55, hips.x > 0.10 else { return nil }
+            if (0.23...1.08).contains(hips.x), abs(hips.y) < 0.46,
+               (0.73...2.25).contains(delta.y), abs(delta.x) < 0.68 * delta.y {
+                // Preserve a genuine tilt. Bound residual skew and foreshortening so a
+                // single poor hip localization cannot fold or flatten the projected chest.
+                let extent = min(2.03, max(1.01, delta.y))
+                let shear = min(0.42, max(-0.42, delta.x / delta.y))
+                torso = V(shear * extent, extent)
+                partial = false
+            }
+        }
+        if partial, nose == nil, span < shortSide * 0.21 { return nil }
+        return Sample(time: time, width: width, height: height, center: center, across: across,
+                      torso: torso, partial: partial)
+    }
+}

@@ -1,0 +1,1031 @@
+group	source	file	structure
+0	4.0 PART-OF	FJ3153	Xiphoid process
+0	4.0 PART-OF	FJ3178	Body of sternum
+0	4.0 PART-OF	FJ3225	Left tenth rib
+0	4.0 PART-OF	FJ3226	Left eleventh rib
+0	4.0 PART-OF	FJ3227	Left twelfth rib
+0	4.0 PART-OF	FJ3228	Left first rib
+0	4.0 PART-OF	FJ3229	Left second rib
+0	4.0 PART-OF	FJ3230	Left third rib
+0	4.0 PART-OF	FJ3231	Left fourth rib
+0	4.0 PART-OF	FJ3232	Left fifth rib
+0	4.0 PART-OF	FJ3233	Left sixth rib
+0	4.0 PART-OF	FJ3234	Left seventh rib
+0	4.0 PART-OF	FJ3235	Left eighth rib
+0	4.0 PART-OF	FJ3236	Left ninth rib
+0	4.0 PART-OF	FJ3239	Left first costal cartilage
+0	4.0 PART-OF	FJ3242	Left second costal cartilage
+0	4.0 PART-OF	FJ3245	Left third costal cartilage
+0	4.0 PART-OF	FJ3248	Left fourth costal cartilage
+0	4.0 PART-OF	FJ3251	Left fifth costal cartilage
+0	4.0 PART-OF	FJ3254	Left sixth costal cartilage
+0	4.0 PART-OF	FJ3255	Left seventh costal cartilage
+0	4.0 PART-OF	FJ3290	Manubrium
+0	4.0 PART-OF	FJ3330	Right tenth rib
+0	4.0 PART-OF	FJ3331	Right eleventh rib
+0	4.0 PART-OF	FJ3332	Right twelfth rib
+0	4.0 PART-OF	FJ3333	Right first costal cartilage
+0	4.0 PART-OF	FJ3334	Right first rib
+0	4.0 PART-OF	FJ3335	Right second costal cartilage
+0	4.0 PART-OF	FJ3336	Right second rib
+0	4.0 PART-OF	FJ3337	Right third costal cartilage
+0	4.0 PART-OF	FJ3338	Right third rib
+0	4.0 PART-OF	FJ3339	Right fourth costal cartilage
+0	4.0 PART-OF	FJ3340	Right fourth rib
+0	4.0 PART-OF	FJ3341	Right fifth costal cartilage
+0	4.0 PART-OF	FJ3342	Right fifth rib
+0	4.0 PART-OF	FJ3343	Right sixth costal cartilage
+0	4.0 PART-OF	FJ3344	Right sixth rib
+0	4.0 PART-OF	FJ3345	Right seventh costal cartilage
+0	4.0 PART-OF	FJ3346	Right seventh rib
+0	4.0 PART-OF	FJ3347	Right eighth rib
+0	4.0 PART-OF	FJ3348	Right ninth rib
+1	4.0 PART-OF	FJ3199	Ethmoid
+1	4.0 PART-OF	FJ3200	Frontal bone
+1	4.0 PART-OF	FJ3263	Left inferior nasal concha
+1	4.0 PART-OF	FJ3265	Left lacrimal bone
+1	4.0 PART-OF	FJ3269	Left maxilla
+1	4.0 PART-OF	FJ3272	Left nasal bone
+1	4.0 PART-OF	FJ3273	Left palatine bone
+1	4.0 PART-OF	FJ3274	Left parietal bone
+1	4.0 PART-OF	FJ3281	Left temporal bone
+1	4.0 PART-OF	FJ3287	Left zygomatic bone
+1	4.0 PART-OF	FJ3309	Occipital bone
+1	4.0 PART-OF	FJ3369	Right inferior nasal concha
+1	4.0 PART-OF	FJ3371	Right lacrimal bone
+1	4.0 PART-OF	FJ3375	Right maxilla
+1	4.0 PART-OF	FJ3378	Right nasal bone
+1	4.0 PART-OF	FJ3379	Right palatine bone
+1	4.0 PART-OF	FJ3380	Right parietal bone
+1	4.0 PART-OF	FJ3386	Right temporal bone
+1	4.0 PART-OF	FJ3392	Right zygomatic bone
+1	4.0 PART-OF	FJ3394	Sphenoid bone
+1	4.0 PART-OF	FJ3395	Vomer
+1	4.0 IS-A	FJ1261	Left upper first secondary molar tooth
+1	4.0 IS-A	FJ1262	Left upper first secondary premolar tooth
+1	4.0 IS-A	FJ1263	Left upper second secondary molar tooth
+1	4.0 IS-A	FJ1264	Left upper second secondary premolar tooth
+1	4.0 IS-A	FJ1265	Left upper central secondary incisor tooth
+1	4.0 IS-A	FJ1266	Left upper lateral secondary incisor tooth
+1	4.0 IS-A	FJ1267	Left upper secondary canine tooth
+1	4.0 IS-A	FJ1275	Right upper second secondary molar tooth
+1	4.0 IS-A	FJ1276	Right upper first secondary molar tooth
+1	4.0 IS-A	FJ1277	Right upper first secondary premolar tooth
+1	4.0 IS-A	FJ1278	Right upper second secondary premolar tooth
+1	4.0 IS-A	FJ1279	Right upper central secondary incisor tooth
+1	4.0 IS-A	FJ1280	Right upper lateral secondary incisor tooth
+1	4.0 IS-A	FJ1281	Right upper secondary canine tooth
+1	OpenEar Delta	R-Malleus	Right malleus
+1	OpenEar Delta	R-Incus	Right incus
+1	OpenEar Delta	R-Stapes	Right stapes
+1	OpenEar Delta	L-Malleus	Left malleus
+1	OpenEar Delta	L-Incus	Left incus
+1	OpenEar Delta	L-Stapes	Left stapes
+2	4.0 PART-OF	FJ2417	Left anterior cusp of pulmonary valve
+2	4.0 PART-OF	FJ2418	Anterolateral head of lateral papillary muscle of left ventricle
+2	4.0 PART-OF	FJ2419	Anterior papillary muscle of right ventricle
+2	4.0 PART-OF	FJ2420	Anterior leaflet of mitral valve
+2	4.0 PART-OF	FJ2421	Anterior leaflet of tricuspid valve
+2	4.0 PART-OF	FJ2422	Cavity of left ventricle
+2	4.0 PART-OF	FJ2423	Cavity of right ventricle
+2	4.0 PART-OF	FJ2424	Cavity of right atrium
+2	4.0 PART-OF	FJ2425	Cavity of left atrium
+2	4.0 PART-OF	FJ2426	Left posterior cusp of aortic valve
+2	4.0 PART-OF	FJ2427	Posterior cusp of pulmonary valve
+2	4.0 PART-OF	FJ2429	Lateral papillary muscle of left ventricle
+2	4.0 PART-OF	FJ2430	Posterior papillary muscle of right ventricle
+2	4.0 PART-OF	FJ2431	Right posterior cusp of aortic valve
+2	4.0 PART-OF	FJ2432	Posterior leaflet of mitral valve
+2	4.0 PART-OF	FJ2433	Posterior leaflet of tricuspid valve
+2	4.0 PART-OF	FJ2434	Right anterior cusp of pulmonary valve
+2	4.0 PART-OF	FJ2435	Anterior cusp of aortic valve
+2	4.0 PART-OF	FJ2436	Septal leaflet of tricuspid valve
+2	4.0 PART-OF	FJ2437	Septal papillary muscle of right ventricle
+2	4.0 PART-OF	FJ2438	Wall of left atrium
+2	4.0 PART-OF	FJ2439	Wall of right atrium
+2	4.0 PART-OF	FJ2631	Trunk of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2632	First right anterior branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2633	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2634	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2635	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2636	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2637	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2638	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2639	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2640	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2641	Third right anterior branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2642	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2643	Conus branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2644	Conus branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2645	First right anterior branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2646	Second right anterior branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2647	Third right anterior branch of anterior interventricular branch of left coronary artery
+2	4.0 PART-OF	FJ2648	Diagonal branch of anterior descending branch of left coronary artery
+2	4.0 PART-OF	FJ2649	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2650	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2651	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2652	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2653	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2654	Circumflex branch of left coronary artery
+2	4.0 PART-OF	FJ2655	Coronary sinus
+2	4.0 PART-OF	FJ2656	Great cardiac vein
+2	4.0 PART-OF	FJ2667	Marginal branch of right coronary artery
+2	4.0 PART-OF	FJ2668	Marginal branch of right coronary artery
+2	4.0 PART-OF	FJ2670	Right conus artery
+2	4.0 PART-OF	FJ2671	First anterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2672	Marginal branch of right coronary artery
+2	4.0 PART-OF	FJ2673	First anterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2674	Marginal branch of right coronary artery
+2	4.0 PART-OF	FJ2675	Marginal branch of right coronary artery
+2	4.0 PART-OF	FJ2676	Right conus artery
+2	4.0 PART-OF	FJ2677	First anterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2692	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2693	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2694	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2695	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2696	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2697	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2698	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2699	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2700	Posterior interventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2714	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2715	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2716	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2717	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2718	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2719	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2720	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2721	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2722	First posterior ventricular branch of right coronary artery
+2	4.0 PART-OF	FJ2723	Trunk of right coronary artery
+2	4.0 PART-OF	FJ2724	Small cardiac vein
+2	4.0 PART-OF	FJ2727	Right marginal vein
+2	4.0 PART-OF	FJ2728	Right marginal vein
+2	4.0 PART-OF	FJ2729	Right marginal vein
+2	4.0 PART-OF	FJ2731	Small cardiac vein
+2	4.0 PART-OF	FJ2737	Trunk of left coronary artery
+3	4.0 PART-OF	FJ2441	Inferior lingular bronchial tree
+3	4.0 PART-OF	FJ2442	Left medial basal segmental bronchial tree
+3	4.0 PART-OF	FJ2443	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2444	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2445	Left lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2446	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2447	Left posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2448	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2449	Lateral segmental bronchial tree
+3	4.0 PART-OF	FJ2450	Left main bronchus
+3	4.0 PART-OF	FJ2451	Medial segmental bronchial tree
+3	4.0 PART-OF	FJ2452	Right anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2453	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2454	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2455	Right lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2456	Right medial basal segmental bronchial tree
+3	4.0 PART-OF	FJ2457	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2458	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2459	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2460	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2461	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2462	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2463	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2464	Left apical segmental bronchial tree
+3	4.0 PART-OF	FJ2465	Left posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2466	Left posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2467	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2468	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2469	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2470	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2471	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2472	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2473	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2474	Left anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2475	Inferior lingular bronchial tree
+3	4.0 PART-OF	FJ2476	Superior lingular bronchial tree
+3	4.0 PART-OF	FJ2477	Superior lingular bronchial tree
+3	4.0 PART-OF	FJ2478	Superior lingular bronchial tree
+3	4.0 PART-OF	FJ2479	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2480	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2481	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2482	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2483	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2484	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2485	Left superior segmental bronchial tree
+3	4.0 PART-OF	FJ2486	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2487	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2488	Right medial basal segmental bronchial tree
+3	4.0 PART-OF	FJ2489	Right posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2490	Right lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2491	Right lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2492	Right lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2493	Right anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2494	Right anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2495	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2496	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2497	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2498	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2499	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2500	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2501	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2502	Right superior segmental bronchial tree
+3	4.0 PART-OF	FJ2503	Lateral segmental bronchial tree
+3	4.0 PART-OF	FJ2504	Lateral segmental bronchial tree
+3	4.0 PART-OF	FJ2505	Lateral segmental bronchial tree
+3	4.0 PART-OF	FJ2506	Medial segmental bronchial tree
+3	4.0 PART-OF	FJ2507	Medial segmental bronchial tree
+3	4.0 PART-OF	FJ2508	Medial segmental bronchial tree
+3	4.0 PART-OF	FJ2509	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2510	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2511	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2512	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2513	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2514	Right anterior segmental bronchial tree
+3	4.0 PART-OF	FJ2515	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2516	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2517	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2518	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2519	Right posterior segmental bronchial tree
+3	4.0 PART-OF	FJ2520	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2521	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2522	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2523	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2524	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2525	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2526	Right apical segmental bronchial tree
+3	4.0 PART-OF	FJ2527	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2528	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2529	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2530	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2531	Left posterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2532	Left lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2533	Left lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2534	Left lateral basal segmental bronchial tree
+3	4.0 PART-OF	FJ2535	Left anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2536	Left anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2537	Left medial basal segmental bronchial tree
+3	4.0 PART-OF	FJ2538	Left anterior basal segmental bronchial tree
+3	4.0 PART-OF	FJ2539	Right main bronchus proper
+3	4.0 PART-OF	FJ2540	Superior lingular bronchial tree
+3	4.0 PART-OF	FJ2541	Trachea
+3	4.0 PART-OF	FJ2881	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2882	Left lateral basal segmental artery
+3	4.0 PART-OF	FJ2883	Left anterior basal segmental artery
+3	4.0 PART-OF	FJ2884	Left medial basal segmental artery
+3	4.0 PART-OF	FJ2885	Left medial basal segmental artery
+3	4.0 PART-OF	FJ2886	Left anterior basal segmental artery
+3	4.0 PART-OF	FJ2887	Left anterior basal segmental artery
+3	4.0 PART-OF	FJ2888	Left superior segmental artery
+3	4.0 PART-OF	FJ2889	Left superior segmental artery
+3	4.0 PART-OF	FJ2890	Left superior segmental artery
+3	4.0 PART-OF	FJ2891	Left superior segmental artery
+3	4.0 PART-OF	FJ2892	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2893	Left superior segmental artery
+3	4.0 PART-OF	FJ2894	Left superior segmental artery
+3	4.0 PART-OF	FJ2895	Left superior segmental artery
+3	4.0 PART-OF	FJ2896	Inferior lingular artery
+3	4.0 PART-OF	FJ2897	Inferior lingular artery
+3	4.0 PART-OF	FJ2898	Superior lingular artery
+3	4.0 PART-OF	FJ2899	Superior lingular artery
+3	4.0 PART-OF	FJ2900	Superior lingular artery
+3	4.0 PART-OF	FJ2901	Superior lingular artery
+3	4.0 PART-OF	FJ2902	Left anterior segmental artery
+3	4.0 PART-OF	FJ2903	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2904	Left anterior segmental artery
+3	4.0 PART-OF	FJ2905	Left anterior segmental artery
+3	4.0 PART-OF	FJ2906	Left anterior segmental artery
+3	4.0 PART-OF	FJ2907	Left anterior segmental artery
+3	4.0 PART-OF	FJ2908	Left anterior segmental artery
+3	4.0 PART-OF	FJ2909	Left anterior segmental artery
+3	4.0 PART-OF	FJ2910	Left anterior segmental artery
+3	4.0 PART-OF	FJ2911	Left posterior segmental artery
+3	4.0 PART-OF	FJ2912	Left posterior segmental artery
+3	4.0 PART-OF	FJ2913	Left posterior segmental artery
+3	4.0 PART-OF	FJ2914	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2915	Left apical segmental artery
+3	4.0 PART-OF	FJ2916	Left apical segmental artery
+3	4.0 PART-OF	FJ2917	Left apical segmental artery
+3	4.0 PART-OF	FJ2918	Left apical segmental artery
+3	4.0 PART-OF	FJ2919	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2920	Left posterior basal segmental artery
+3	4.0 PART-OF	FJ2921	Left lateral basal segmental artery
+3	4.0 PART-OF	FJ2922	Left lateral basal segmental artery
+3	4.0 PART-OF	FJ2923	Left lateral basal segmental artery
+3	4.0 PART-OF	FJ2926	Left posterior segmental vein
+3	4.0 PART-OF	FJ2927	Left posterior segmental vein
+3	4.0 PART-OF	FJ2928	Left posterior segmental vein
+3	4.0 PART-OF	FJ2929	Left posterior segmental vein
+3	4.0 PART-OF	FJ2930	Left anterior segmental vein
+3	4.0 PART-OF	FJ2931	Left anterior segmental vein
+3	4.0 PART-OF	FJ2932	Left anterior segmental vein
+3	4.0 PART-OF	FJ2934	Inferior lingular vein
+3	4.0 PART-OF	FJ2935	Inferior lingular vein
+3	4.0 PART-OF	FJ2936	Left apical segmental vein
+3	4.0 PART-OF	FJ2937	Superior lingular vein
+3	4.0 PART-OF	FJ2938	Superior lingular vein
+3	4.0 PART-OF	FJ2939	Left posterior segmental vein
+3	4.0 PART-OF	FJ2940	Left posterior segmental vein
+3	4.0 PART-OF	FJ2941	Left posterior segmental vein
+3	4.0 PART-OF	FJ2942	Left posterior segmental vein
+3	4.0 PART-OF	FJ2943	Left posterior segmental vein
+3	4.0 PART-OF	FJ2945	Left posterior basal segmental vein
+3	4.0 PART-OF	FJ2946	Left posterior basal segmental vein
+3	4.0 PART-OF	FJ2947	Left apical segmental vein
+3	4.0 PART-OF	FJ2948	Left posterior basal segmental vein
+3	4.0 PART-OF	FJ2949	Left posterior basal segmental vein
+3	4.0 PART-OF	FJ2951	Left lateral basal segmental vein
+3	4.0 PART-OF	FJ2952	Left lateral basal segmental vein
+3	4.0 PART-OF	FJ2953	Left lateral basal segmental vein
+3	4.0 PART-OF	FJ2954	Left lateral basal segmental vein
+3	4.0 PART-OF	FJ2956	Left anterior basal segmental vein
+3	4.0 PART-OF	FJ2957	Left anterior basal segmental vein
+3	4.0 PART-OF	FJ2958	Left apical segmental vein
+3	4.0 PART-OF	FJ2959	Left anterior basal segmental vein
+3	4.0 PART-OF	FJ2960	Left anterior basal segmental vein
+3	4.0 PART-OF	FJ2961	Left apical segmental vein
+3	4.0 PART-OF	FJ2962	Left apical segmental vein
+3	4.0 PART-OF	FJ2963	Left apical segmental vein
+3	4.0 PART-OF	FJ2964	Left apical segmental vein
+3	4.0 PART-OF	FJ2965	Left posterior segmental vein
+3	4.0 PART-OF	FJ2967	Apical part of right apical segmental artery
+3	4.0 PART-OF	FJ2968	Apical part of right posterior segmental artery
+3	4.0 PART-OF	FJ2969	Apical part of right posterior segmental artery
+3	4.0 PART-OF	FJ2970	Posterior part of right posterior segmental artery
+3	4.0 PART-OF	FJ2971	Posterior part of right posterior segmental artery
+3	4.0 PART-OF	FJ2972	Posterior part of right posterior segmental artery
+3	4.0 PART-OF	FJ2973	Right upper lobar artery
+3	4.0 PART-OF	FJ2974	Posterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2975	Anterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2976	Anterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2977	Anterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2978	Anterior part of right apical segmental artery
+3	4.0 PART-OF	FJ2979	Anterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2980	Posterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2981	Posterior branch of right anterior segmental artery
+3	4.0 PART-OF	FJ2982	Anterior branch of lateral segmental artery
+3	4.0 PART-OF	FJ2983	Posterior branch of lateral segmental artery
+3	4.0 PART-OF	FJ2984	Posterior branch of lateral segmental artery
+3	4.0 PART-OF	FJ2985	Anterior branch of lateral segmental artery
+3	4.0 PART-OF	FJ2986	Superior branch of medial segmental artery
+3	4.0 PART-OF	FJ2987	Inferior branch of medial segmental artery
+3	4.0 PART-OF	FJ2988	Inferior branch of medial segmental artery
+3	4.0 PART-OF	FJ2989	Anterior part of right apical segmental artery
+3	4.0 PART-OF	FJ2990	Superior branch of medial segmental artery
+3	4.0 PART-OF	FJ2991	Lateral branch of right superior segmental artery
+3	4.0 PART-OF	FJ2992	Lateral branch of right superior segmental artery
+3	4.0 PART-OF	FJ2993	Lateral branch of right superior segmental artery
+3	4.0 PART-OF	FJ2994	Medial branch of right superior segmental artery
+3	4.0 PART-OF	FJ2995	Medial branch of right superior segmental artery
+3	4.0 PART-OF	FJ2996	Medial branch of right superior segmental artery
+3	4.0 PART-OF	FJ2997	Superior branch of right superior segmental artery
+3	4.0 PART-OF	FJ2998	Superior branch of right superior segmental artery
+3	4.0 PART-OF	FJ2999	Superior branch of right superior segmental artery
+3	4.0 PART-OF	FJ3000	Anterior part of right apical segmental artery
+3	4.0 PART-OF	FJ3001	Lateral branch of right anterior basal segmental artery
+3	4.0 PART-OF	FJ3002	Basal branch of right anterior basal segmental artery
+3	4.0 PART-OF	FJ3003	Basal branch of right anterior basal segmental artery
+3	4.0 PART-OF	FJ3004	Lateral branch of right lateral basal segmental artery
+3	4.0 PART-OF	FJ3005	Lateral branch of right lateral basal segmental artery
+3	4.0 PART-OF	FJ3006	Lateral branch of right lateral basal segmental artery
+3	4.0 PART-OF	FJ3007	Lateral branch of right lateral basal segmental artery
+3	4.0 PART-OF	FJ3008	Mediobasal branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3009	Accessory subsuperior branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3010	Accessory subsuperior branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3011	Anterior part of right apical segmental artery
+3	4.0 PART-OF	FJ3012	Mediobasal branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3013	Laterobasal branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3014	Laterobasal branch of right posterior basal segmental artery
+3	4.0 PART-OF	FJ3015	Apical part of right apical segmental artery
+3	4.0 PART-OF	FJ3016	Apical part of right apical segmental artery
+3	4.0 PART-OF	FJ3017	Apical part of right apical segmental artery
+3	4.0 PART-OF	FJ3018	Apical part of right posterior segmental artery
+3	4.0 PART-OF	FJ3021	Inferior part of right anterior segmental vein
+3	4.0 PART-OF	FJ3022	Right posterior segmental vein
+3	4.0 PART-OF	FJ3023	Right posterior segmental vein
+3	4.0 PART-OF	FJ3024	Right posterior segmental vein
+3	4.0 PART-OF	FJ3025	Right posterior segmental vein
+3	4.0 PART-OF	FJ3026	Right posterior segmental vein
+3	4.0 PART-OF	FJ3027	Superior part of right anterior segmental vein
+3	4.0 PART-OF	FJ3028	Right anterior segmental vein
+3	4.0 PART-OF	FJ3029	Right anterior segmental vein
+3	4.0 PART-OF	FJ3030	Superior part of medial segmental vein
+3	4.0 PART-OF	FJ3031	Trunk of right apical segmental vein
+3	4.0 PART-OF	FJ3032	Inferior part of medial segmental vein
+3	4.0 PART-OF	FJ3033	Inferior part of medial segmental vein
+3	4.0 PART-OF	FJ3034	Anterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3035	Anterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3036	Anterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3037	Posterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3038	Posterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3039	Posterior part of lateral segmental vein
+3	4.0 PART-OF	FJ3041	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3042	Anterior part of right apical segmental vein
+3	4.0 PART-OF	FJ3043	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3044	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3045	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3046	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3047	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3048	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3049	Right anterior basal segmental vein
+3	4.0 PART-OF	FJ3050	Right superior segmental vein
+3	4.0 PART-OF	FJ3051	Right superior segmental vein
+3	4.0 PART-OF	FJ3052	Right superior segmental vein
+3	4.0 PART-OF	FJ3053	Anterior part of right apical segmental vein
+3	4.0 PART-OF	FJ3054	Right medial basal segmental vein
+3	4.0 PART-OF	FJ3055	Right medial basal segmental vein
+3	4.0 PART-OF	FJ3056	Right anterior basal segmental vein
+3	4.0 PART-OF	FJ3057	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3058	Right posterior basal segmental vein
+3	4.0 PART-OF	FJ3059	Right lateral basal segmental vein
+3	4.0 PART-OF	FJ3060	Right lateral basal segmental vein
+3	4.0 PART-OF	FJ3061	Right lateral basal segmental vein
+3	4.0 PART-OF	FJ3062	Right lateral basal segmental vein
+3	4.0 PART-OF	FJ3063	Right superior segmental vein
+3	4.0 PART-OF	FJ3064	Apical part of right apical segmental vein
+3	4.0 PART-OF	FJ3065	Right superior segmental vein
+3	4.0 PART-OF	FJ3066	Right superior segmental vein
+3	4.0 PART-OF	FJ3067	Apical part of right apical segmental vein
+3	4.0 PART-OF	FJ3068	Apical part of right apical segmental vein
+3	4.0 PART-OF	FJ3069	Right posterior segmental vein
+3	4.0 PART-OF	FJ3070	Right posterior segmental vein
+4	4.0 PART-OF	FJ3131	Diaphragm
+5	4.0 PART-OF	FJ2966	Pulmonary trunk
+5	4.0 PART-OF	FJ3411	Arch of aorta
+5	4.0 PART-OF	FJ3413	Ascending aorta
+5	4.0 PART-OF	FJ3645	Superior vena cava
+6	4.0 PART-OF	FJ3145	Left kidney
+6	4.0 PART-OF	FJ3147	Right kidney
+7	4.0 PART-OF	FJ2564	Stomach
+8	4.0 PART-OF	FJ2409	Hepatovenous segment VII
+8	4.0 PART-OF	FJ2816	Caudate lobe of liver
+8	4.0 PART-OF	FJ2818	Hepatovenous segment II
+8	4.0 PART-OF	FJ2819	Hepatovenous segment III
+8	4.0 PART-OF	FJ2820	Hepatovenous segment IV
+8	4.0 PART-OF	FJ2821	Hepatovenous segment V
+8	4.0 PART-OF	FJ2822	Hepatovenous segment VI
+8	4.0 PART-OF	FJ2823	Hepatovenous segment VIII
+8	4.0 PART-OF	FJ2824	Hepatovenous segment VIII
+9	4.0 PART-OF	FJ1532	Right levator scapulae
+9	4.0 PART-OF	FJ1532M	Left levator scapulae
+9	4.0 PART-OF	FJ1536	Right rhomboid major
+9	4.0 PART-OF	FJ1536M	Left rhomboid major
+9	4.0 PART-OF	FJ1537	Right rhomboid minor
+9	4.0 PART-OF	FJ1537M	Left rhomboid minor
+10	4.0 PART-OF	FJ3368	Right humerus
+11	4.0 PART-OF	FJ3262	Left humerus
+12	4.0 PART-OF	FJ3349	Right radius
+12	4.0 PART-OF	FJ3391	Right ulna
+13	4.0 PART-OF	FJ3277	Left radius
+13	4.0 PART-OF	FJ3286	Left ulna
+14	4.0 PART-OF	FJ3361	Right capitate
+14	4.0 PART-OF	FJ3367	Right hamate
+14	4.0 PART-OF	FJ3374	Right lunate
+14	4.0 PART-OF	FJ3382	Right pisiform
+14	4.0 PART-OF	FJ3383	Right scaphoid
+14	4.0 PART-OF	FJ3388	Right trapezium
+14	4.0 PART-OF	FJ3389	Right trapezoid
+14	4.0 PART-OF	FJ3390	Right triquetral
+15	4.0 PART-OF	FJ3257	Left capitate
+15	4.0 PART-OF	FJ3261	Left hamate
+15	4.0 PART-OF	FJ3268	Left lunate
+15	4.0 PART-OF	FJ3276	Left pisiform
+15	4.0 PART-OF	FJ3278	Left scaphoid
+15	4.0 PART-OF	FJ3283	Left trapezium
+15	4.0 PART-OF	FJ3284	Left trapezoid
+15	4.0 PART-OF	FJ3285	Left triquetral
+16	4.0 PART-OF	FJ3365	Right femur
+17	4.0 PART-OF	FJ3259	Left femur
+18	4.0 PART-OF	FJ3366	Right fibula
+18	4.0 PART-OF	FJ3381	Right patella
+18	4.0 PART-OF	FJ3387	Right tibia
+19	4.0 PART-OF	FJ3260	Left fibula
+19	4.0 PART-OF	FJ3275	Left patella
+19	4.0 PART-OF	FJ3282	Left tibia
+20	4.0 PART-OF	FJ3308	Navicular bone of right foot
+20	4.0 PART-OF	FJ3360	Right calcaneus
+20	4.0 PART-OF	FJ3364	Right cuboid bone
+20	4.0 PART-OF	FJ3370	Right intermediate cuneiform bone
+20	4.0 PART-OF	FJ3373	Right lateral cuneiform bone
+20	4.0 PART-OF	FJ3377	Right medial cuneiform bone
+20	4.0 PART-OF	FJ3385	Right talus
+21	4.0 PART-OF	FJ3256	Left calcaneus
+21	4.0 PART-OF	FJ3258	Left cuboid bone
+21	4.0 PART-OF	FJ3264	Left intermediate cuneiform bone
+21	4.0 PART-OF	FJ3267	Left lateral cuneiform bone
+21	4.0 PART-OF	FJ3271	Left medial cuneiform bone
+21	4.0 PART-OF	FJ3280	Left talus
+21	4.0 PART-OF	FJ3307	Navicular bone of left foot
+22	3.0	FMA7333	Upper lobe of right lung
+22	3.0	FMA7337	Lower lobe of right lung
+22	3.0	FMA7383	Middle lobe of lung
+22	3.0	FMA7370	Upper lobe of left lung
+22	3.0	FMA7371	Lower lobe of left lung
+23	4.0 IS-A	FJ2428	Wall of ventricle
+24	4.0 PART-OF	FJ2772	Hyoid bone
+25	4.0 PART-OF	FJ3289	Mandible
+25	4.0 IS-A	FJ1254	Left lower first secondary molar tooth
+25	4.0 IS-A	FJ1255	Left lower first secondary premolar tooth
+25	4.0 IS-A	FJ1256	Left lower second secondary molar tooth
+25	4.0 IS-A	FJ1257	Left lower second secondary premolar tooth
+25	4.0 IS-A	FJ1258	Left lower central secondary incisor tooth
+25	4.0 IS-A	FJ1259	Left lower lateral secondary incisor tooth
+25	4.0 IS-A	FJ1260	Left lower secondary canine tooth
+25	4.0 IS-A	FJ1268	Right lower first secondary molar tooth
+25	4.0 IS-A	FJ1269	Right lower first secondary premolar tooth
+25	4.0 IS-A	FJ1270	Right lower second secondary molar tooth
+25	4.0 IS-A	FJ1271	Right lower second secondary premolar tooth
+25	4.0 IS-A	FJ1272	Right lower central secondary incisor tooth
+25	4.0 IS-A	FJ1273	Right lower lateral secondary incisor tooth
+25	4.0 IS-A	FJ1274	Right lower secondary canine tooth
+26	4.0 PART-OF	FJ3362	Right clavicle
+27	4.0 PART-OF	FJ3237	Left clavicle
+28	4.0 PART-OF	FJ3384	Right scapula
+29	4.0 PART-OF	FJ3279	Left scapula
+30	4.0 PART-OF	FJ3350	Right first metacarpal bone
+31	4.0 PART-OF	FJ3327	Proximal phalanx of right thumb
+32	4.0 PART-OF	FJ3198	Distal phalanx of right thumb
+33	4.0 PART-OF	FJ3352	Right second metacarpal bone
+34	4.0 PART-OF	FJ3322	Proximal phalanx of right index finger
+35	4.0 PART-OF	FJ3303	Middle phalanx of right index finger
+36	4.0 PART-OF	FJ3193	Distal phalanx of right index finger
+37	4.0 PART-OF	FJ3354	Right third metacarpal bone
+38	4.0 PART-OF	FJ3325	Proximal phalanx of right middle finger
+39	4.0 PART-OF	FJ3306	Middle phalanx of right middle finger
+40	4.0 PART-OF	FJ3196	Distal phalanx of right middle finger
+41	4.0 PART-OF	FJ3356	Right fourth metacarpal bone
+42	4.0 PART-OF	FJ3326	Proximal phalanx of right ring finger
+43	4.0 PART-OF	FJ3292	Middle phalanx of right ring finger
+44	4.0 PART-OF	FJ3197	Distal phalanx of right ring finger
+45	4.0 PART-OF	FJ3358	Right fifth metacarpal bone
+46	4.0 PART-OF	FJ3323	Proximal phalanx of right little finger
+47	4.0 PART-OF	FJ3304	Middle phalanx of right little finger
+48	4.0 PART-OF	FJ3194	Distal phalanx of right little finger
+49	4.0 PART-OF	FJ3240	Left first metacarpal bone
+50	4.0 PART-OF	FJ3318	Proximal phalanx of left thumb
+51	4.0 PART-OF	FJ3188	Distal phalanx of left thumb
+52	4.0 PART-OF	FJ3243	Left second metacarpal bone
+53	4.0 PART-OF	FJ3313	Proximal phalanx of left index finger
+54	4.0 PART-OF	FJ3296	Middle phalanx of left index finger
+55	4.0 PART-OF	FJ3183	Distal phalanx of left index finger
+56	4.0 PART-OF	FJ3246	Left third metacarpal bone
+57	4.0 PART-OF	FJ3316	Proximal phalanx of left middle finger
+58	4.0 PART-OF	FJ3299	Middle phalanx of left middle finger
+59	4.0 PART-OF	FJ3186	Distal phalanx of left middle finger
+60	4.0 PART-OF	FJ3249	Left fourth metacarpal bone
+61	4.0 PART-OF	FJ3317	Proximal phalanx of left ring finger
+62	4.0 PART-OF	FJ3291	Middle phalanx of left ring finger
+63	4.0 PART-OF	FJ3187	Distal phalanx of left ring finger
+64	4.0 PART-OF	FJ3252	Left fifth metacarpal bone
+65	4.0 PART-OF	FJ3314	Proximal phalanx of left little finger
+66	4.0 PART-OF	FJ3297	Middle phalanx of left little finger
+67	4.0 PART-OF	FJ3184	Distal phalanx of left little finger
+68	4.0 PART-OF	FJ3351	Right first metatarsal bone
+69	4.0 PART-OF	FJ3310	Proximal phalanx of right big toe
+70	4.0 PART-OF	FJ3192	Distal phalanx of right big toe
+71	4.0 PART-OF	FJ3353	Right second metatarsal bone
+72	4.0 PART-OF	FJ3319	Proximal phalanx of right second toe
+73	4.0 PART-OF	FJ3300	Middle phalanx of right second toe
+74	4.0 PART-OF	FJ3189	Distal phalanx of right second toe
+75	4.0 PART-OF	FJ3355	Right third metatarsal bone
+76	4.0 PART-OF	FJ3320	Proximal phalanx of right third toe
+77	4.0 PART-OF	FJ3301	Middle phalanx of right third toe
+78	4.0 PART-OF	FJ3190	Distal phalanx of right third toe
+79	4.0 PART-OF	FJ3357	Right fourth metatarsal bone
+80	4.0 PART-OF	FJ3321	Proximal phalanx of right fourth toe
+81	4.0 PART-OF	FJ3302	Middle phalanx of right fourth toe
+82	4.0 PART-OF	FJ3191	Distal phalanx of right fourth toe
+83	4.0 PART-OF	FJ3359	Right fifth metatarsal bone
+84	4.0 PART-OF	FJ3324	Proximal phalanx of right little toe
+85	4.0 PART-OF	FJ3305	Middle phalanx of right little toe
+86	4.0 PART-OF	FJ3195	Distal phalanx of right little toe
+87	4.0 PART-OF	FJ3241	Left first metatarsal bone
+88	4.0 PART-OF	FJ3329	Proximal phalanx of left big toe
+89	4.0 PART-OF	FJ3182	Distal phalanx of left big toe
+90	4.0 PART-OF	FJ3244	Left second metatarsal bone
+91	4.0 PART-OF	FJ3328	Proximal phalanx of left second toe
+92	4.0 PART-OF	FJ3293	Middle phalanx of left second toe
+93	4.0 PART-OF	FJ3179	Distal phalanx of left second toe
+94	4.0 PART-OF	FJ3247	Left third metatarsal bone
+95	4.0 PART-OF	FJ3311	Proximal phalanx of left third toe
+96	4.0 PART-OF	FJ3294	Middle phalanx of left third toe
+97	4.0 PART-OF	FJ3180	Distal phalanx of left third toe
+98	4.0 PART-OF	FJ3250	Left fourth metatarsal bone
+99	4.0 PART-OF	FJ3312	Proximal phalanx of left fourth toe
+100	4.0 PART-OF	FJ3295	Middle phalanx of left fourth toe
+101	4.0 PART-OF	FJ3181	Distal phalanx of left fourth toe
+102	4.0 PART-OF	FJ3253	Left fifth metatarsal bone
+103	4.0 PART-OF	FJ3315	Proximal phalanx of left little toe
+104	4.0 PART-OF	FJ3298	Middle phalanx of left little toe
+105	4.0 PART-OF	FJ3185	Distal phalanx of left little toe
+106	4.0 PART-OF	FJ3176	Atlas
+107	4.0 PART-OF	FJ3177	Axis
+107	4.0 PART-OF	FJ3202	Intervertebral disk of axis
+108	4.0 PART-OF	FJ3161	Third cervical vertebra
+108	4.0 PART-OF	FJ3213	Intervertebral disk of third cervical vertebra
+109	4.0 PART-OF	FJ3164	Fourth cervical vertebra
+109	4.0 PART-OF	FJ3218	Intervertebral disk of fourth cervical vertebra
+110	4.0 PART-OF	FJ3167	Fifth cervical vertebra
+110	4.0 PART-OF	FJ3219	Intervertebral disk of fifth cervical vertebra
+111	4.0 PART-OF	FJ3170	Sixth cervical vertebra
+111	4.0 PART-OF	FJ3220	Intervertebral disk of sixth cervical vertebra
+112	4.0 PART-OF	FJ3172	Seventh cervical vertebra
+112	4.0 PART-OF	FJ3221	Intervertebral disk of seventh cervical vertebra
+113	4.0 PART-OF	FJ3158	First thoracic vertebra
+113	4.0 PART-OF	FJ3222	Intervertebral disk of first thoracic vertebra
+114	4.0 PART-OF	FJ3160	Second thoracic vertebra
+114	4.0 PART-OF	FJ3223	Intervertebral disk of second thoracic vertebra
+115	4.0 PART-OF	FJ3163	Third thoracic vertebra
+115	4.0 PART-OF	FJ3224	Intervertebral disk of third thoracic vertebra
+116	4.0 PART-OF	FJ3166	Fourth thoracic vertebra
+116	4.0 PART-OF	FJ3203	Intervertebral disk of fourth thoracic vertebra
+117	4.0 PART-OF	FJ3169	Fifth thoracic vertebra
+117	4.0 PART-OF	FJ3204	Intervertebral disk of fifth thoracic vertebra
+118	4.0 PART-OF	FJ3171	Sixth thoracic vertebra
+118	4.0 PART-OF	FJ3205	Intervertebral disk of sixth thoracic vertebra
+119	4.0 PART-OF	FJ3173	Seventh thoracic vertebra
+119	4.0 PART-OF	FJ3206	Intervertebral disk of seventh thoracic vertebra
+120	4.0 PART-OF	FJ3174	Eighth thoracic vertebra
+120	4.0 PART-OF	FJ3207	Intervertebral disk of eighth thoracic vertebra
+121	4.0 PART-OF	FJ3175	Ninth thoracic vertebra
+121	4.0 PART-OF	FJ3208	Intervertebral disk of ninth thoracic vertebra
+122	4.0 PART-OF	FJ3154	Tenth thoracic vertebra
+122	4.0 PART-OF	FJ3209	Intervertebral disk of tenth thoracic vertebra
+123	4.0 PART-OF	FJ3155	Eleventh thoracic vertebra
+123	4.0 PART-OF	FJ3210	Intervertebral disk of eleventh thoracic vertebra
+124	4.0 PART-OF	FJ3156	Twelfth thoracic vertebra
+124	4.0 PART-OF	FJ3211	Intervertebral disk
+125	4.0 PART-OF	FJ3157	First lumbar vertebra
+125	4.0 PART-OF	FJ3212	Intervertebral disk of first lumbar vertebra
+126	4.0 PART-OF	FJ3159	Second lumbar vertebra
+126	4.0 PART-OF	FJ3214	Intervertebral disk of second lumbar vertebra
+127	4.0 PART-OF	FJ3162	Third lumbar vertebra
+127	4.0 PART-OF	FJ3215	Intervertebral disk of third lumbar vertebra
+128	4.0 PART-OF	FJ3165	Fourth lumbar vertebra
+128	4.0 PART-OF	FJ3216	Intervertebral disk of fourth lumbar vertebra
+129	4.0 PART-OF	FJ3168	Fifth lumbar vertebra
+129	4.0 PART-OF	FJ3217	Intervertebral disk of fifth lumbar vertebra
+130	4.0 PART-OF	FJ3152	Right hip bone
+130	4.0 PART-OF	FJ3288	Left hip bone
+130	4.0 PART-OF	FJ3393	Sacrum
+131	3.0	FMA49001	superficial part of right masseter
+131	3.0	FMA49004	deep part of right masseter
+131	3.0	FMA49012	right medial pterygoid
+131	3.0	FMA49022	lower head of right lateral pterygoid
+131	3.0	FMA49024	upper head of right lateral pterygoid
+131	4.0 IS-A	FJ1556	Right digastric
+131	4.0 IS-A	FJ1579	Right digastric
+131	4.0 IS-A	FJ1580	Right geniohyoid
+131	4.0 IS-A	FJ1583	Right mylohyoid
+132	3.0	FMA49002	superficial part of left masseter
+132	3.0	FMA49005	deep part of left masseter
+132	3.0	FMA49013	left medial pterygoid
+132	3.0	FMA49023	lower head of left lateral pterygoid
+132	3.0	FMA49025	upper head of left lateral pterygoid
+132	4.0 IS-A	FJ1555	Left digastric
+132	4.0 IS-A	FJ1578	Left digastric
+132	4.0 IS-A	FJ1559	Left geniohyoid
+132	4.0 IS-A	FJ1562	Left mylohyoid
+133	4.0 IS-A	FJ1582	Right longus capitis
+133	4.0 IS-A	FJ1584	Right obliquus capitis inferior
+133	4.0 IS-A	FJ1585	Right obliquus capitis superior
+133	4.0 IS-A	FJ1586	Right omohyoid
+133	4.0 IS-A	FJ1588	Right rectus capitis anterior
+133	4.0 IS-A	FJ1589	Right rectus capitis posterior major
+133	4.0 IS-A	FJ1590	Right rectus capitis posterior minor
+133	4.0 IS-A	FJ1591	Right rectus capitis lateralis
+133	4.0 IS-A	FJ1592	Right scalenus anterior
+133	4.0 IS-A	FJ1593	Right scalenus medius
+133	4.0 IS-A	FJ1594	Right scalenus posterior
+133	4.0 IS-A	FJ1595	Right sternocleidomastoid
+133	4.0 IS-A	FJ1596	Right sternohyoid
+133	4.0 IS-A	FJ1597	Right sternothyroid
+133	4.0 IS-A	FJ1598	Right stylohyoid
+133	4.0 IS-A	FJ1599	Right thyrohyoid
+133	4.0 IS-A	FJ1533	Right longissimus capitis
+133	4.0 IS-A	FJ1534	Right longissimus cervicis
+133	4.0 IS-A	FJ1538	Right semispinalis capitis
+133	4.0 IS-A	FJ1539	Right semispinalis cervicis
+133	4.0 IS-A	FJ1545	Right splenius capitis
+133	4.0 IS-A	FJ1546	Right splenius cervicis
+134	4.0 IS-A	FJ1561	Left longus capitis
+134	4.0 IS-A	FJ1563	Left obliquus capitis inferior
+134	4.0 IS-A	FJ1564	Left obliquus capitis superior
+134	4.0 IS-A	FJ1565	Left omohyoid
+134	4.0 IS-A	FJ1566	Left rectus capitis anterior
+134	4.0 IS-A	FJ1567	Left rectus capitis posterior major
+134	4.0 IS-A	FJ1568	Left rectus capitis posterior minor
+134	4.0 IS-A	FJ1569	Left rectus capitis lateralis
+134	4.0 IS-A	FJ1570	Left scalenus anterior
+134	4.0 IS-A	FJ1571	Left scalenus medius
+134	4.0 IS-A	FJ1572	Left scalenus posterior
+134	4.0 IS-A	FJ1573	Left sternocleidomastoid
+134	4.0 IS-A	FJ1574	Left sternohyoid
+134	4.0 IS-A	FJ1575	Left sternothyroid
+134	4.0 IS-A	FJ1576	Left stylohyoid
+134	4.0 IS-A	FJ1577	Left thyrohyoid
+134	4.0 IS-A	FJ1533M	Left longissimus capitis
+134	4.0 IS-A	FJ1534M	Left longissimus cervicis
+134	4.0 IS-A	FJ1538M	Left semispinalis capitis
+134	4.0 IS-A	FJ1539M	Left semispinalis cervicis
+134	4.0 IS-A	FJ1545M	Left splenius capitis
+134	4.0 IS-A	FJ1546M	Left splenius cervicis
+135	4.0 IS-A	FJ1467	Acromial part of right deltoid
+135	4.0 IS-A	FJ1468	Clavicular part of right deltoid
+135	4.0 IS-A	FJ1513	Spinal part of right deltoid
+136	4.0 IS-A	FJ1467M	Acromial part of left deltoid
+136	4.0 IS-A	FJ1468M	Clavicular part of left deltoid
+136	4.0 IS-A	FJ1513M	Spinal part of left deltoid
+137	4.0 IS-A	FJ1500	Right infraspinatus muscle
+137	4.0 IS-A	FJ1504	Right subscapularis
+137	4.0 IS-A	FJ1506	Right supraspinatus
+137	4.0 IS-A	FJ1507	Right teres major
+137	4.0 IS-A	FJ1508	Right teres minor
+138	4.0 IS-A	FJ1500M	Left infraspinatus muscle
+138	4.0 IS-A	FJ1504M	Left subscapularis
+138	4.0 IS-A	FJ1506M	Left supraspinatus
+138	4.0 IS-A	FJ1507M	Left teres major
+138	4.0 IS-A	FJ1508M	Left teres minor
+139	4.0 PART-OF	FJ1446	Abdominal part of right pectoralis major
+139	4.0 IS-A	FJ1447	Clavicular part of right pectoralis major
+139	4.0 PART-OF	FJ1464	Sternocostal part of right pectoralis major
+139	4.0 PART-OF	FJ1456	Right pectoralis minor
+140	4.0 PART-OF	FJ1446M	Abdominal part of left pectoralis major
+140	4.0 IS-A	FJ1447M	Clavicular part of left pectoralis major
+140	4.0 PART-OF	FJ1464M	Sternocostal part of left pectoralis major
+140	4.0 PART-OF	FJ1456M	Left pectoralis minor
+141	4.0 PART-OF	FJ1431	Right psoas major
+141	3.0	FMA13377	right rectus abdominis
+141	3.0	FMA13336	right external oblique
+142	4.0 PART-OF	FJ1431M	Left psoas major
+142	3.0	FMA13378	left rectus abdominis
+142	3.0	FMA13337	left external oblique
+143	4.0 IS-A	FJ1477	Lateral head of right triceps brachii
+143	4.0 IS-A	FJ1478	Long head of right biceps brachii
+143	4.0 IS-A	FJ1479	Long head of right triceps brachii
+143	4.0 IS-A	FJ1480	Medial head of right triceps brachii
+143	4.0 IS-A	FJ1486	Right brachialis
+143	4.0 IS-A	FJ1488	Right coracobrachialis
+143	4.0 IS-A	FJ1512	Short head of right biceps brachii
+144	4.0 IS-A	FJ1477M	Lateral head of left triceps brachii
+144	4.0 IS-A	FJ1478M	Long head of left biceps brachii
+144	4.0 IS-A	FJ1479M	Long head of left triceps brachii
+144	4.0 IS-A	FJ1480M	Medial head of left triceps brachii
+144	4.0 PART-OF	FJ1486M	Left brachialis
+144	4.0 PART-OF	FJ1488M	Left coracobrachialis
+144	4.0 IS-A	FJ1512M	Short head of left biceps brachii
+145	4.0 IS-A	FJ1472	Right extensor carpi ulnaris
+145	4.0 IS-A	FJ1473	Humeral head of right flexor carpi ulnaris
+145	4.0 IS-A	FJ1474	Humeral head of right pronator teres
+145	4.0 PART-OF	FJ1485	Right anconeus
+145	4.0 IS-A	FJ1487	Right brachioradialis
+145	4.0 IS-A	FJ1489	Right extensor carpi radialis brevis
+145	4.0 IS-A	FJ1490	Right extensor carpi radialis longus
+145	4.0 IS-A	FJ1492	Right extensor digitorum
+145	4.0 IS-A	FJ1496	Right flexor carpi radialis
+145	4.0 IS-A	FJ1497	Right flexor digitorum profundus
+145	4.0 IS-A	FJ1498	Right flexor pollicis longus
+145	4.0 IS-A	FJ1499	Right flexor digitorum superficialis
+145	4.0 IS-A	FJ1502	Right palmaris longus
+145	4.0 IS-A	FJ1503	Right pronator quadratus
+145	4.0 IS-A	FJ1505	Right supinator
+145	4.0 IS-A	FJ1516	Ulnar head of right pronator teres
+145	4.0 IS-A	FJ1518	Ulnar head of right flexor carpi ulnaris
+146	4.0 IS-A	FJ1472M	Left extensor carpi ulnaris
+146	4.0 IS-A	FJ1473M	Humeral head of left flexor carpi ulnaris
+146	4.0 IS-A	FJ1474M	Humeral head of left pronator teres
+146	4.0 PART-OF	FJ1485M	Left anconeus
+146	4.0 IS-A	FJ1487M	Left brachioradialis
+146	4.0 IS-A	FJ1489M	Left extensor carpi radialis brevis
+146	4.0 IS-A	FJ1490M	Left extensor carpi radialis longus
+146	4.0 IS-A	FJ1492M	Left extensor digitorum
+146	4.0 IS-A	FJ1496M	Left flexor carpi radialis
+146	4.0 IS-A	FJ1497M	Left flexor digitorum profundus
+146	4.0 IS-A	FJ1498M	Left flexor pollicis longus
+146	4.0 IS-A	FJ1499M	Left flexor digitorum superficialis
+146	4.0 IS-A	FJ1502M	Left palmaris longus
+146	4.0 IS-A	FJ1503M	Left pronator quadratus
+146	4.0 IS-A	FJ1505M	Left supinator
+146	4.0 IS-A	FJ1516M	Ulnar head of left pronator teres
+146	4.0 IS-A	FJ1518M	Ulnar head of left flexor carpi ulnaris
+147	4.0 IS-A	FJ1466	Abductor digiti minimi of right hand
+147	4.0 IS-A	FJ1470	Flexor digiti minimi brevis of right hand
+147	4.0 IS-A	FJ1481	Oblique head of right adductor pollicis
+147	4.0 IS-A	FJ1482	Opponens digiti minimi of right hand
+147	4.0 IS-A	FJ1483	Right abductor pollicis brevis
+147	4.0 IS-A	FJ1501	Right opponens pollicis
+147	4.0 IS-A	FJ1509	Set of dorsal interossei of right hand
+147	4.0 IS-A	FJ1510	Set of lumbricals of right hand
+147	4.0 IS-A	FJ1511	Set of palmar interossei of right hand
+147	4.0 IS-A	FJ1514	Superficial head of right flexor pollicis brevis
+147	4.0 IS-A	FJ1515	Transverse head of right adductor pollicis
+148	4.0 IS-A	FJ1466M	Abductor digiti minimi of left hand
+148	4.0 IS-A	FJ1470M	Flexor digiti minimi brevis of left hand
+148	4.0 IS-A	FJ1481M	Oblique head of left adductor pollicis
+148	4.0 IS-A	FJ1482M	Opponens digiti minimi of left hand
+148	4.0 IS-A	FJ1483M	Left abductor pollicis brevis
+148	4.0 IS-A	FJ1501M	Left opponens pollicis
+148	4.0 IS-A	FJ1509M	Set of dorsal interossei of left hand
+148	4.0 IS-A	FJ1510M	Set of lumbricals of left hand
+148	4.0 IS-A	FJ1511M	Set of palmar interossei of left hand
+148	4.0 IS-A	FJ1514M	Superficial head of left flexor pollicis brevis
+148	4.0 IS-A	FJ1515M	Transverse head of left adductor pollicis
+149	4.0 IS-A	FJ1416	Right gemellus inferior
+149	4.0 IS-A	FJ1417	Right gemellus superior
+149	4.0 IS-A	FJ1418	Right gluteus maximus
+149	4.0 IS-A	FJ1419	Right gluteus medius
+149	4.0 IS-A	FJ1420	Right gluteus minimus
+149	4.0 IS-A	FJ1422	Right iliacus
+149	4.0 IS-A	FJ1425	Right obturator externus
+149	4.0 PART-OF	FJ1426	Right obturator internus
+149	4.0 PART-OF	FJ1428	Right piriformis
+149	4.0 IS-A	FJ1432	Right quadratus femoris
+150	4.0 IS-A	FJ1416M	Left gemellus inferior
+150	4.0 IS-A	FJ1417M	Left gemellus superior
+150	4.0 IS-A	FJ1418M	Left gluteus maximus
+150	4.0 IS-A	FJ1419M	Left gluteus medius
+150	4.0 IS-A	FJ1420M	Left gluteus minimus
+150	4.0 IS-A	FJ1422M	Left iliacus
+150	4.0 IS-A	FJ1425M	Left obturator externus
+150	4.0 PART-OF	FJ1426M	Left obturator internus
+150	4.0 PART-OF	FJ1428M	Left piriformis
+150	4.0 IS-A	FJ1432M	Left quadratus femoris
+151	4.0 IS-A	FJ1395	Long head of right biceps femoris
+151	4.0 IS-A	FJ1401	Right adductor brevis
+151	4.0 IS-A	FJ1402	Right adductor longus
+151	4.0 IS-A	FJ1403	Right adductor magnus
+151	4.0 IS-A	FJ1421	Right gracilis
+151	4.0 IS-A	FJ1427	Right pectineus
+151	4.0 IS-A	FJ1433	Right rectus femoris
+151	4.0 IS-A	FJ1434	Right sartorius
+151	4.0 IS-A	FJ1435	Right semimembranosus
+151	4.0 IS-A	FJ1436	Right semitendinosus
+151	4.0 IS-A	FJ1438	Right tensor fasciae latae
+151	4.0 IS-A	FJ1441	Right vastus intermedius
+151	4.0 IS-A	FJ1442	Right vastus lateralis
+151	4.0 IS-A	FJ1443	Right vastus medialis
+151	4.0 IS-A	FJ1444	Short head of right biceps femoris
+152	4.0 IS-A	FJ1395M	Long head of left biceps femoris
+152	4.0 IS-A	FJ1401M	Left adductor brevis
+152	4.0 IS-A	FJ1402M	Left adductor longus
+152	4.0 IS-A	FJ1403M	Left adductor magnus
+152	4.0 IS-A	FJ1421M	Left gracilis
+152	4.0 IS-A	FJ1427M	Left pectineus
+152	4.0 IS-A	FJ1433M	Left rectus femoris
+152	4.0 IS-A	FJ1434M	Left sartorius
+152	4.0 IS-A	FJ1435M	Left semimembranosus
+152	4.0 IS-A	FJ1436M	Left semitendinosus
+152	4.0 IS-A	FJ1438M	Left tensor fasciae latae
+152	4.0 IS-A	FJ1441M	Left vastus intermedius
+152	4.0 IS-A	FJ1442M	Left vastus lateralis
+152	4.0 IS-A	FJ1443M	Left vastus medialis
+152	4.0 IS-A	FJ1444M	Short head of left biceps femoris
+153	4.0 IS-A	FJ1394	Lateral head of right gastrocnemius
+153	4.0 IS-A	FJ1397	Medial head of right gastrocnemius
+153	4.0 IS-A	FJ1406	Right extensor digitorum longus
+153	4.0 IS-A	FJ1408	Right extensor hallucis longus
+153	4.0 IS-A	FJ1409	Right fibularis brevis
+153	4.0 IS-A	FJ1410	Right fibularis longus
+153	4.0 IS-A	FJ1414	Right flexor digitorum longus
+153	4.0 IS-A	FJ1415	Right flexor hallucis longus
+153	4.0 IS-A	FJ1429	Right plantaris
+153	4.0 IS-A	FJ1430	Right popliteus
+153	4.0 IS-A	FJ1437	Right soleus
+153	4.0 IS-A	FJ1439	Right tibialis anterior
+153	4.0 IS-A	FJ1440	Right tibialis posterior
+154	4.0 IS-A	FJ1394M	Lateral head of left gastrocnemius
+154	4.0 IS-A	FJ1397M	Medial head of left gastrocnemius
+154	4.0 IS-A	FJ1406M	Left extensor digitorum longus
+154	4.0 IS-A	FJ1408M	Left extensor hallucis longus
+154	4.0 IS-A	FJ1409M	Left fibularis brevis
+154	4.0 IS-A	FJ1410M	Left fibularis longus
+154	4.0 IS-A	FJ1414M	Left flexor digitorum longus
+154	4.0 IS-A	FJ1415M	Left flexor hallucis longus
+154	4.0 IS-A	FJ1429M	Left plantaris
+154	4.0 IS-A	FJ1430M	Left popliteus
+154	4.0 IS-A	FJ1437M	Left soleus
+154	4.0 IS-A	FJ1439M	Left tibialis anterior
+154	4.0 IS-A	FJ1440M	Left tibialis posterior
+155	4.0 IS-A	FJ1390	Abductor digiti minimi of right foot
+155	4.0 IS-A	FJ1391	Flexor digiti minimi brevis of right foot
+155	4.0 IS-A	FJ1393	Lateral head of right flexor hallucis brevis
+155	4.0 IS-A	FJ1396	Medial head of right flexor hallucis brevis
+155	4.0 IS-A	FJ1398	Oblique head of right adductor hallucis
+155	4.0 IS-A	FJ1400	Right abductor hallucis
+155	4.0 IS-A	FJ1407	Right extensor hallucis brevis
+155	4.0 IS-A	FJ1412	Right flexor accessorius
+155	4.0 IS-A	FJ1413	Right flexor digitorum brevis
+155	4.0 IS-A	FJ1445	Transverse head of right adductor hallucis
+156	4.0 IS-A	FJ1390M	Abductor digiti minimi of left foot
+156	4.0 IS-A	FJ1391M	Flexor digiti minimi brevis of left foot
+156	4.0 IS-A	FJ1393M	Lateral head of left flexor hallucis brevis
+156	4.0 IS-A	FJ1396M	Medial head of left flexor hallucis brevis
+156	4.0 IS-A	FJ1398M	Oblique head of left adductor hallucis
+156	4.0 IS-A	FJ1400M	Left abductor hallucis
+156	4.0 IS-A	FJ1407M	Left extensor hallucis brevis
+156	4.0 IS-A	FJ1412M	Left flexor accessorius
+156	4.0 IS-A	FJ1413M	Left flexor digitorum brevis
+156	4.0 IS-A	FJ1445M	Transverse head of left adductor hallucis
+157	4.0 IS-A	FJ1520	Ascending part of right trapezius
+157	4.0 IS-A	FJ1521	Descending part of right trapezius
+157	4.0 IS-A	FJ1526	Right iliocostalis cervicis
+157	4.0 IS-A	FJ1527	Right iliocostalis lumborum
+157	4.0 IS-A	FJ1528	Right iliocostalis thoracis
+157	4.0 IS-A	FJ1540	Right semispinalis thoracis
+157	4.0 IS-A	FJ1544	Right spinalis thoracis
+157	4.0 IS-A	FJ1554	Transverse part of right trapezius
+157	3.0	FMA13358	right latissimus dorsi
+158	4.0 IS-A	FJ1520M	Ascending part of left trapezius
+158	4.0 IS-A	FJ1521M	Descending part of left trapezius
+158	4.0 IS-A	FJ1526M	Left iliocostalis cervicis
+158	4.0 IS-A	FJ1527M	Left iliocostalis lumborum
+158	4.0 IS-A	FJ1528M	Left iliocostalis thoracis
+158	4.0 IS-A	FJ1540M	Left semispinalis thoracis
+158	4.0 IS-A	FJ1544M	Left spinalis thoracis
+158	4.0 IS-A	FJ1554M	Transverse part of left trapezius
+158	3.0	FMA13359	left latissimus dorsi
+159	3.0	FMA45854	right pubococcygeus
+159	3.0	FMA45856	right puborectalis
+159	3.0	FMA45858	right iliococcygeus
+159	3.0	FMA46443	right coccygeus
+159	3.0	FMA45855	left pubococcygeus
+159	3.0	FMA45857	left puborectalis
+159	3.0	FMA45859	left iliococcygeus
+159	3.0	FMA46444	left coccygeus
+160	4.0 PART-OF	FJ1895	Pancreas
+161	4.0 IS-A	FJ2561	Spleen
+162	4.0 PART-OF	FJ3149	Urinary bladder
+163	4.0 PART-OF	FJ2817	Gallbladder
+164	4.0 PART-OF	FJ2563	Esophagus
+165	4.0 PART-OF	FJ2761	Tongue
+166	4.0 PART-OF	FJ1732	Left angular gyrus
+166	4.0 PART-OF	FJ1733	Right angular gyrus
+166	4.0 PART-OF	FJ1739	Left cingulate gyrus
+166	4.0 PART-OF	FJ1740	Right cingulate gyrus
+166	4.0 PART-OF	FJ1744	Left inferior frontal gyrus
+166	4.0 PART-OF	FJ1745	Right inferior frontal gyrus
+166	4.0 PART-OF	FJ1746	Left inferior temporal gyrus
+166	4.0 PART-OF	FJ1747	Right inferior temporal gyrus
+166	4.0 PART-OF	FJ1748	Left insula
+166	4.0 PART-OF	FJ1749	Right insula
+166	4.0 PART-OF	FJ1758	White matter of left cerebral hemisphere
+166	4.0 PART-OF	FJ1762	Left inferior colliculus
+166	4.0 PART-OF	FJ1769	Medulla oblongata
+166	4.0 PART-OF	FJ1770	Midbrain
+166	4.0 PART-OF	FJ1775	Pons
+166	4.0 PART-OF	FJ1779	Left superior colliculus
+166	4.0 PART-OF	FJ1781	Cerebellum
+166	4.0 PART-OF	FJ1783	Left fusiform gyrus
+166	4.0 PART-OF	FJ1784	Right fusiform gyrus
+166	4.0 PART-OF	FJ1785	Left parahippocampal gyrus
+166	4.0 PART-OF	FJ1786	Right parahippocampal gyrus
+166	4.0 PART-OF	FJ1787	Left middle frontal gyrus
+166	4.0 PART-OF	FJ1788	Right middle frontal gyrus
+166	4.0 PART-OF	FJ1789	Left middle temporal gyrus
+166	4.0 PART-OF	FJ1790	Right middle temporal gyrus
+166	4.0 PART-OF	FJ1791	Left occipital lobe
+166	4.0 PART-OF	FJ1792	Right occipital lobe
+166	4.0 IS-A	FJ1793	Orbital gyrus
+166	4.0 IS-A	FJ1794	Orbital gyrus
+166	4.0 PART-OF	FJ1797	Left postcentral gyrus
+166	4.0 PART-OF	FJ1798	Right postcentral gyrus
+166	4.0 PART-OF	FJ1800	Left precentral gyrus
+166	4.0 PART-OF	FJ1801	Right precentral gyrus
+166	4.0 PART-OF	FJ1806	White matter of right cerebral hemisphere
+166	4.0 PART-OF	FJ1810	Right inferior colliculus
+166	4.0 PART-OF	FJ1817	Midbrain
+166	4.0 PART-OF	FJ1822	Pons
+166	4.0 PART-OF	FJ1826	Right superior colliculus
+166	4.0 PART-OF	FJ1830	Cerebellum
+166	4.0 PART-OF	FJ1831	Medulla oblongata
+166	4.0 PART-OF	FJ1833	Left superior frontal gyrus
+166	4.0 PART-OF	FJ1834	Right superior frontal gyrus
+166	4.0 PART-OF	FJ1835	Left superior parietal lobule
+166	4.0 PART-OF	FJ1836	Right superior parietal lobule
+166	4.0 IS-A	FJ1837	Anterior part of left superior temporal gyrus
+166	4.0 IS-A	FJ1838	Anterior part of right superior temporal gyrus
+166	4.0 IS-A	FJ1839	Posterior part of left superior temporal gyrus
+166	4.0 IS-A	FJ1840	Posterior part of right superior temporal gyrus
+166	4.0 PART-OF	FJ1841	Left supramarginal gyrus
+166	4.0 PART-OF	FJ1842	Right supramarginal gyrus
+167	3.0	FMA46782	orbital part of right orbicularis oculi
+167	3.0	FMA46785	palpebral part of right orbicularis oculi
+167	3.0	FMA46796	right corrugator supercilii
+167	3.0	FMA46812	right zygomaticus major
+167	3.0	FMA46814	right zygomaticus minor
+167	3.0	FMA46826	right mentalis
+167	3.0	FMA46829	right depressor anguli oris
+167	3.0	FMA46835	right buccinator
+167	3.0	FMA46839	right risorius
+167	3.0	FMA55606	right nasalis
+167	3.0	FMA55610	right procerus
+168	3.0	FMA46783	orbital part of left orbicularis oculi
+168	3.0	FMA46786	palpebral part of left orbicularis oculi
+168	3.0	FMA46797	left corrugator supercilii
+168	3.0	FMA46813	left zygomaticus major
+168	3.0	FMA46815	left zygomaticus minor
+168	3.0	FMA46827	left mentalis
+168	3.0	FMA46830	left depressor anguli oris
+168	3.0	FMA46836	left buccinator
+168	3.0	FMA46840	left risorius
+168	3.0	FMA55607	left nasalis
+168	3.0	FMA55611	left procerus
+169	3.0	FMA46841	orbicularis oris
+170	3.0	FMA49007	right temporalis
+171	3.0	FMA49008	left temporalis

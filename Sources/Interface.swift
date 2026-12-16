@@ -1,0 +1,509 @@
+import AppKit
+import SwiftUI
+
+private let boneWhite=Color(red:0.96,green:0.93,blue:0.84)
+private let patina=Color(red:0.47,green:0.88,blue:0.8)
+private let ember=Color(red:1,green:0.49,blue:0.37)
+private let midnight=Color(red:0.036,green:0.064,blue:0.078)
+private let seam=Color.white.opacity(0.11)
+
+private struct ToolStyle:ButtonStyle {
+    var active=false
+    var strong=false
+    var tint=patina
+    func makeBody(configuration:Configuration)->some View {
+        Content(configuration:configuration,active:active,strong:strong,tint:tint)
+    }
+    private struct Content:View {
+        let configuration:ButtonStyleConfiguration
+        let active,strong:Bool
+        let tint:Color
+        @State private var hover=false
+        @Environment(\.isEnabled) private var enabled
+        var body:some View {
+            configuration.label
+                .foregroundStyle(strong ? midnight : active ? tint : hover ? .white : boneWhite.opacity(0.82))
+                .background {
+                    RoundedRectangle(cornerRadius:9,style:.continuous)
+                        .fill(strong ? tint : active ? tint.opacity(hover ? 0.22:0.13):.white.opacity(hover ? 0.085:0))
+                }
+                .contentShape(Rectangle())
+                .opacity(enabled ? (configuration.isPressed ? 0.64:1):0.31)
+                .onHover {hover=$0}
+        }
+    }
+}
+private struct Tool:View {
+    let symbol:String
+    let tip:String
+    var active=false
+    var action:()->Void
+    init(_ symbol:String,_ tip:String,active:Bool=false,_ action:@escaping ()->Void) {
+        self.symbol=symbol;self.tip=tip;self.active=active;self.action=action
+    }
+    var body:some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.system(size:15,weight:.medium)).frame(width:34,height:32)
+        }
+        .buttonStyle(ToolStyle(active:active))
+        .help(tip).accessibilityLabel(tip)
+    }
+}
+
+private let brass=Color(red:1,green:0.78,blue:0.40)
+
+private struct GuideStrip:View {
+    let reading:GuideReading
+
+    // Internal positive yaw points toward +x in the camera buffer. Draw
+    // arrows in the same reflected coordinates as the anatomy.
+    private func angle(_ value:Float?)->String {
+        guard let value,value.isFinite else {return "—"}
+        let degrees=Int((value*180/Float.pi).rounded())
+        if degrees==0 {return "0°"}
+        return (degrees>0 ? "←":"→")+String(abs(degrees))+"°"
+    }
+    private func cell(_ name:String,_ value:String)->some View {
+        HStack(spacing:6) {
+            Text(name).font(.system(size:11,weight:.medium)).foregroundStyle(boneWhite.opacity(0.8))
+            Text(value).frame(width:43,alignment:.trailing)
+                .foregroundStyle(value=="—" ? boneWhite.opacity(0.52):patina)
+        }
+        .accessibilityElement(children:.combine)
+    }
+    var body:some View {
+        HStack(spacing:15) {
+            cell("Scale",reading.scale.map {String(format:"%.0f%%",$0*100)} ?? "—")
+            cell("Head",angle(reading.head))
+            cell("Chest",angle(reading.chest))
+            cell("Hips",angle(reading.hips))
+            if reading.holding {Text("Hold").foregroundStyle(brass)}
+        }
+        .font(.system(size:12,weight:.medium,design:.monospaced))
+        .fixedSize().padding(.horizontal,13).padding(.vertical,9)
+        .background(midnight.opacity(0.88),in:RoundedRectangle(cornerRadius:10))
+        .overlay {RoundedRectangle(cornerRadius:10).stroke(seam)}
+        .help("Scale from the first steady frontal pose • R to reset • Arrows follow the mirror • Dashes mark unavailable readings")
+        .padding(14)
+    }
+}
+
+private struct RadianceDial:View {
+    @ObservedObject var s:Session
+    @State private var starting:Double?
+    private var amount:Double {s.power/2.3}
+    private func adjust(_ value:Double) {
+        if s.plate != .radiant {s.plate = .radiant;s.visible=true}
+        s.power=min(2.3,max(0,value))
+    }
+    var body:some View {
+        ZStack {
+            Circle().trim(from:0,to:0.75).stroke(brass.opacity(0.22),style:StrokeStyle(lineWidth:2.4,lineCap:.round)).rotationEffect(.degrees(135))
+            Circle().trim(from:0,to:0.75*amount).stroke(brass,style:StrokeStyle(lineWidth:2.4,lineCap:.round)).rotationEffect(.degrees(135))
+            Circle().fill(boneWhite).frame(width:4.6,height:4.6).offset(y:-14).rotationEffect(.degrees(-135+270*amount))
+            Image(systemName:"sun.max.fill").font(.system(size:14)).foregroundStyle(brass)
+                .opacity(0.4+0.6*amount).shadow(color:brass.opacity(amount),radius:4)
+        }.frame(width:28,height:28).padding(5)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:2).onChanged { event in
+            if starting==nil {starting=s.power}
+            let delta=Double(event.translation.width-event.translation.height)
+            adjust((starting ?? s.power)+delta/77)
+        }.onEnded {_ in starting=nil})
+        .onTapGesture(count:2){adjust(1)}
+        .accessibilityElement().accessibilityLabel("Heart radiance")
+        .accessibilityValue("\(Int((s.power*100).rounded())) percent")
+        .accessibilityAdjustableAction{dir in adjust(s.power+(dir == .increment ? 0.1:-0.1))}
+        .help("Heart radiance • Drag up or right • Double-click to reset • [ ]")
+    }
+}
+
+private struct Lamplight:View {
+    @ObservedObject var s:Session
+    private func dial(_ title:String,_ value:Binding<Double>,_ limits:ClosedRange<Double>,_ units:String)->some View {
+        HStack(spacing:9) {
+            Text(title).font(.system(size:12,weight:.medium)).frame(width:46,alignment:.leading)
+            Slider(value:value,in:limits).controlSize(.small).accessibilityLabel(title)
+            let number=units=="%" ? 100*value.wrappedValue:value.wrappedValue
+            Text("\(Int(number.rounded()))\(units)").font(.system(size:11,design:.monospaced))
+                .frame(width:39,alignment:.trailing).foregroundStyle(boneWhite.opacity(0.8))
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:15) {
+            HStack {
+                Label("Radiance",systemImage:"sun.max.fill").font(.system(size:17,weight:.medium,design:.serif)).foregroundStyle(brass)
+                Spacer()
+                Button("Reset"){s.bearing = .all;s.power=1;s.depth=0.82;s.pan=0;s.pitch=0}.controlSize(.small)
+            }
+            dial("Glow",$s.power,0...2.3,"%")
+            dial("Depth",$s.depth,0...1,"%").help("Move the source deeper toward the back of the heart")
+            if s.practice==nil {
+                Divider()
+                HStack(spacing:5) {
+                    ForEach(Bearing.allCases,id:\.self) { a in
+                        Button {
+                            s.bearing=a;s.plate = .radiant;s.visible=true
+                        } label: {
+                            VStack(spacing:5) {
+                                Image(systemName:a.symbol).font(.system(size:14,weight:.medium))
+                                Text(a.rawValue).font(.system(size:10)).fixedSize()
+                            }.frame(width:40,height:46)
+                        }.buttonStyle(ToolStyle(active:s.bearing==a,tint:brass)).help(a.rawValue)
+                    }
+                }
+                if s.bearing == .free {
+                    dial("Turn",$s.pan,-180...180,"°")
+                    dial("Tilt",$s.pitch,-90...90,"°")
+                }
+            }
+        }.tint(brass).padding(18).frame(width:354).preferredColorScheme(.dark)
+            .onChange(of:s.power) {_,_ in s.plate = .radiant;s.visible=true}
+            .onChange(of:s.depth) {_,_ in s.plate = .radiant;s.visible=true}
+    }
+}
+
+private struct ScoreBar:View {
+    @ObservedObject var s:Session
+    let p:Practice
+    @State private var chapters=false
+    private var time:String {
+        let seconds=Int(ceil(p.remaining))
+        return String(format:"%d:%02d",seconds/60,seconds%60)
+    }
+    var body:some View {
+        VStack(spacing:0) {
+            GeometryReader { g in
+                ZStack(alignment:.leading) {
+                    Rectangle().fill(.white.opacity(0.10))
+                    Rectangle().fill(brass).frame(width:g.size.width*p.progress)
+                }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onEnded { x in
+                    let i=min(p.cues.count-1,max(0,Int(x.location.x/g.size.width*CGFloat(p.cues.count))))
+                    s.move(i-p.index)
+                })
+            }.frame(height:3).help("Jump to a cue")
+            HStack(spacing:10) {
+                Button {chapters.toggle()} label: {
+                    HStack(spacing:6) {
+                        Image(systemName:p.cue.chapter.symbol)
+                        Text(p.cue.chapter.rawValue).lineLimit(1).fixedSize()
+                        Image(systemName:"chevron.down").font(.system(size:9,weight:.bold))
+                    }.font(.system(size:12.5,weight:.medium)).frame(width:124,height:32)
+                }.buttonStyle(ToolStyle(active:true,tint:brass)).help("Camera Tech • Chapters")
+                .popover(isPresented:$chapters,arrowEdge:.top) {
+                    VStack(alignment:.leading,spacing:3) {
+                        ForEach(Chapter.allCases,id:\.self) { c in
+                            if c == .prayer {Divider()}
+                            Button {chapters=false;s.begin(c)} label: {
+                                Label(c.rawValue,systemImage:c.symbol).frame(width:142,height:32,alignment:.leading).padding(.horizontal,10)
+                            }.buttonStyle(ToolStyle(active:p.cue.chapter==c,tint:brass))
+                        }
+                    }.padding(9).frame(width:180).preferredColorScheme(.dark)
+                }
+                HStack(spacing:2) {
+                    Tool("backward.end.fill","Previous • ←"){s.move(-1)}.keyboardShortcut(.leftArrow,modifiers:[])
+                    Tool(p.complete ? "arrow.counterclockwise":p.paused ? "play.fill":"pause.fill",
+                         p.complete ? "Replay":p.paused ? "Resume • Space":"Pause • Space",active:true){s.play()}
+                         .keyboardShortcut(.space,modifiers:[])
+                    Tool("forward.end.fill","Next • →"){s.move(1)}.disabled(p.complete).keyboardShortcut(.rightArrow,modifiers:[])
+                }
+                Spacer(minLength:2)
+                if s.captions && !p.complete {
+                    Text(p.cue.text).font(.system(size:17,weight:.regular,design:.serif))
+                        .multilineTextAlignment(.center).lineSpacing(2).lineLimit(3).minimumScaleFactor(0.81)
+                        .foregroundStyle(boneWhite).frame(maxWidth:665)
+                } else {
+                    Text(p.complete ? "Stillness":p.cue.title).font(.system(size:16,design:.serif)).foregroundStyle(boneWhite)
+                }
+                Spacer(minLength:2)
+                Text(time).font(.system(size:11,design:.monospaced)).foregroundStyle(boneWhite.opacity(0.76)).frame(width:43)
+                HStack(spacing:2) {
+                    Tool(s.voice ? "speaker.wave.2.fill":"speaker.slash","Narration • N",active:s.voice){s.voice.toggle()}
+                        .keyboardShortcut("n",modifiers:[])
+                    Tool("captions.bubble","Captions",active:s.captions){s.captions.toggle()}.disabled(!s.voice)
+                    Tool("xmark","End practice • Esc"){s.finish()}
+                }
+            }.padding(.horizontal,20).frame(height:79).background(midnight)
+        }
+    }
+}
+
+private struct Adjustments: View {
+    @ObservedObject var s:Session
+    private func row(_ label:String,_ value:Binding<Double>,_ range:ClosedRange<Double>)->some View {
+        HStack(spacing:12) {
+            Text(label).font(.system(size:12,weight:.medium)).frame(width:53,alignment:.leading)
+            Slider(value:value,in:range).accessibilityLabel(label).controlSize(.small)
+            Text(String(format:"%.0f%%",value.wrappedValue*100))
+                .font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary).frame(width:43,alignment:.trailing)
+        }
+    }
+    var body:some View {
+        VStack(spacing:15) {
+            HStack {
+                Text("Registration").font(.system(size:17,weight:.medium,design:.serif))
+                Spacer()
+                Button("Reset"){s.reset()}.controlSize(.small).help("Reset the fit and return to tracking • R")
+            }
+            row("Scale",$s.sizeFactor,0.78...1.32)
+            row("Head",$s.headFactor,0.80...1.23)
+            HStack(spacing:12) {
+                Text("Blades").font(.system(size:12,weight:.medium)).frame(width:53,alignment:.leading)
+                Slider(value:$s.scapula,in:-15...20,step:1).controlSize(.small).accessibilityLabel("Scapular spacing")
+                Button {s.scapula=0} label: {
+                    Text(String(format:"%+.0f mm",s.scapula)).font(.system(size:10,design:.monospaced)).frame(width:43,alignment:.trailing)
+                }.buttonStyle(.plain).foregroundStyle(patina).help("Reset blade spacing")
+            }.help("Fine-tune both shoulder blades • Positive moves outward • Saved with this mirror")
+            row("Width",$s.trim.width,0.65...1.40)
+            row("Height",$s.trim.height,0.65...1.40)
+            row("Across",$s.trim.x,-0.55...0.55)
+            row("Down",$s.trim.y,-0.55...0.55)
+            Divider()
+            row("Light",$s.light,0.0...1.0)
+            row("Glow",$s.power,0.0...2.1)
+            HStack {
+                Button {s.calibrate(frontOnly:true)} label: {Label("Quick",systemImage:"person.crop.rectangle")}
+                    .disabled(!s.hasFrame || s.held || s.fixed != nil || s.progress != nil || s.practice != nil)
+                    .help("Front only • Keep your shoulders visible • Q")
+                Spacer()
+                if let shape=s.shape {
+                    Label(String(shape.frontViews),systemImage:"person.fill")
+                    Label(String(shape.sideViews),systemImage:"rotate.3d")
+                }
+            }.font(.system(size:12,design:.monospaced))
+            if s.calibrated {
+                HStack {
+                    Label("Calibrated",systemImage:"checkmark.circle.fill").foregroundStyle(patina)
+                    Spacer()
+                    Button("Forget"){s.forget()}.help("Clear the saved proportions on this Mac")
+                }
+            }
+        }
+        .tint(patina).padding(20).frame(width:315).preferredColorScheme(.dark)
+    }
+}
+
+struct MirrorInterface:View {
+    let renderer:Renderer
+    @ObservedObject var s:Session
+    @State private var tuning=false
+    @State private var source=false
+    @State private var quiet=false
+    @State private var glow=false
+    private var practiceTools:some View {
+        HStack(spacing:2) {
+            RadianceDial(s:s)
+            Button {glow.toggle()} label: {
+                Image(systemName:"chevron.down").font(.system(size:10,weight:.bold)).frame(width:18,height:32)
+            }.buttonStyle(ToolStyle(active:glow,tint:brass))
+                .help("Heart depth and direction • L").keyboardShortcut("l",modifiers:[])
+                .popover(isPresented:$glow,arrowEdge:.bottom){Lamplight(s:s)}
+            Button {if s.practice==nil {s.begin()} else {s.finish()}} label: {
+                HStack(spacing:6) {
+                    Image(systemName:"sparkles")
+                    Text("Practice").font(.system(size:12,weight:.medium))
+                }.frame(width:85,height:32)
+            }.buttonStyle(ToolStyle(active:s.practice != nil,tint:brass))
+                .disabled(s.progress != nil)
+                .help(s.practice==nil ? "Camera Tech • Guided relaxation and attention • T":"End practice • T")
+                .keyboardShortcut("t",modifiers:[])
+        }
+    }
+
+    private var header:some View {
+        HStack(spacing:7) {
+            Text("Transparency Mirror").font(.system(size:20,weight:.medium,design:.serif))
+                .foregroundStyle(boneWhite).lineLimit(1).fixedSize()
+            Tool("info.circle","Anatomy and narration credits") {source.toggle()}
+                .popover(isPresented:$source,arrowEdge:.bottom) {credits}
+            Spacer(minLength:4)
+            HStack(spacing:8) {
+                Circle().fill(s.running ? (s.activeFit == nil || s.held ? .orange : patina) : s.state == .off ? boneWhite.opacity(0.48):ember).frame(width:6,height:6)
+                Text(s.status.uppercased()).font(.system(size:10.5,weight:.medium,design:.monospaced))
+                    .tracking(1.5).foregroundStyle(boneWhite.opacity(0.88)).lineLimit(1).fixedSize()
+            }.help(s.statusHelp).padding(.trailing,11)
+            if s.state == .denied {
+                Tool("gearshape","Camera privacy settings"){s.cameraSettings()}
+            }
+            practiceTools
+            if s.practice == nil {
+            Tool(s.held ? "play.fill":"pause.fill",s.held ? "Resume • Space":"Freeze • Space",active:s.held){s.freeze()}
+                .keyboardShortcut(.space,modifiers:[]).disabled(!s.hasFrame)
+            Button {s.calibrate()} label: {
+                HStack(spacing:6) {
+                    if let f=s.progress {
+                        ZStack {
+                            Circle().stroke(patina.opacity(0.25),lineWidth:2)
+                            Circle().trim(from:0,to:f).stroke(patina,lineWidth:2).rotationEffect(.degrees(-90))
+                        }.frame(width:14,height:14)
+                    } else {
+                        Image(systemName:s.calibrationFailed ? "arrow.clockwise":s.calibrated ? "checkmark.circle":"person.crop.rectangle")
+                    }
+                    Text(s.progress != nil ? "Cancel" : s.calibrationFailed ? "Retry":s.calibrated ? "Rescan":"Scan")
+                        .font(.system(size:12,weight:.medium))
+                }.frame(width:78,height:32)
+            }.buttonStyle(ToolStyle(active:s.progress != nil || s.calibrated))
+                .help(s.progress != nil ? "Cancel calibration • K" : "Front, side, then front again • K   /   Front only • Q")
+                .keyboardShortcut("k",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil)
+            Button(""){s.calibrate(frontOnly:true)}.frame(width:0,height:0).opacity(0)
+                .keyboardShortcut("q",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil || s.progress != nil)
+                .accessibilityHidden(true)
+            Tool(s.fixed == nil ? "pin":"pin.fill","Pin the torso and drag either shoulder ring • P",active:s.fixed != nil){s.pin()}
+                .keyboardShortcut("p",modifiers:[]).disabled(!s.canPin)
+            }
+            Tool("scope",s.plate == .back ? "Crosses mark the inner edge and lower tip of each blade • G":"Gold rings show camera landmarks. Mint dots show the fitted model. • G",active:s.guides){s.guides.toggle()}
+                .keyboardShortcut("g",modifiers:[])
+            Tool("slider.horizontal.3","Registration and camera light • A",active:tuning){tuning.toggle()}
+                .keyboardShortcut("a",modifiers:[]).popover(isPresented:$tuning,arrowEdge:.bottom) {Adjustments(s:s)}
+            Button {s.startOrStop()} label: {
+                HStack(spacing:8) {
+                    Image(systemName:s.running ? "stop.fill":"video.fill").font(.system(size:13))
+                    Text(s.running ? "Stop":"Camera").font(.system(size:13,weight:.semibold))
+                }.frame(width:103,height:34)
+            }.buttonStyle(ToolStyle(strong:true,tint:s.running ? ember:boneWhite))
+                .padding(.leading,8).help(s.running ? "Stop capture • C":"Start the built-in camera • C")
+                .keyboardShortcut("c",modifiers:[])
+        }
+        .padding(.leading,90).padding(.trailing,18)
+        .frame(height:60).background(midnight)
+    }
+
+    private var credits:some View {
+        let text=["Anatomy","Voice"].compactMap { name in
+            Bundle.main.url(forResource:name,withExtension:"txt").flatMap{try? String(contentsOf:$0,encoding:.utf8)}
+        }.joined(separator:"\n\n")
+        return ScrollView {
+            Text(text).textSelection(.enabled).font(.system(size:13)).lineSpacing(3)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(24)
+        }.frame(width:435,height:395).preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var scanDisplay:some View {
+        if let scan=s.scanStatus {
+            let step:Int=scan.stage == .front ? 0:scan.stage == .side ? 1:2
+            let labels=scan.frontOnly ? ["Front"]:["Front","Side","Return"]
+            HStack(spacing:16) {
+                ForEach(labels.indices,id:\.self) { i in
+                    VStack(spacing:7) {
+                        HStack(spacing:5) {
+                            Image(systemName:i<step ? "checkmark":i==1 ? "rotate.3d":"person.fill")
+                            Text(labels[i]).fontWeight(.medium).fixedSize()
+                        }
+                        ZStack(alignment:.leading) {
+                            Capsule().fill(.white.opacity(0.15)).frame(width:84,height:3)
+                            Capsule().fill(patina).frame(width:84*(i<step ? 1:i==step ? scan.stageProgress:0),height:3)
+                        }
+                    }.foregroundStyle(i==step ? boneWhite:i<step ? patina:boneWhite.opacity(0.44))
+                }
+                Divider().frame(height:28)
+                Text(scan.quality == .capturing ? "Hold":scan.quality.rawValue.capitalized)
+                    .foregroundStyle(patina).fontWeight(.medium).frame(width:66)
+            }.font(.system(size:13)).fixedSize().padding(.horizontal,20).padding(.vertical,14)
+                .background(midnight.opacity(0.93),in:RoundedRectangle(cornerRadius:14))
+                .overlay {RoundedRectangle(cornerRadius:14).stroke(.white.opacity(0.10))}
+                .padding(.bottom,25).allowsHitTesting(false)
+        }
+    }
+
+    private var footer:some View {
+        HStack(spacing:5) {
+            ForEach(Array(Plate.allCases.enumerated()),id:\.offset) { i,plate in
+                Button {s.plate=plate;s.visible=true} label: {
+                    HStack(spacing:5) {
+                        if plate == .radiant {Image(systemName:"sun.max.fill").foregroundStyle(Color(red:1,green:0.77,blue:0.39))}
+                        Text(plate.rawValue)
+                    }.font(.system(size:12.5,weight:.medium))
+                        .lineLimit(1).fixedSize().padding(.horizontal,7).frame(height:32)
+                }
+                .buttonStyle(ToolStyle(active:plate==s.plate))
+                .help("\(plate.detailed) • \((i+1)%10)")
+                .keyboardShortcut(KeyEquivalent(Character(String((i+1)%10))),modifiers:[])
+            }
+            Spacer(minLength:8)
+            Button {
+                s.look=Look(rawValue:(s.look.rawValue+1)%Look.allCases.count) ?? .glass
+            } label: {
+                Label(s.look.label,systemImage:s.look.symbol)
+                    .font(.system(size:12,weight:.medium)).frame(width:76,height:32)
+            }.buttonStyle(ToolStyle(active:true)).disabled(!s.hasFrame)
+                .help("Glass, Room, Cast • B").keyboardShortcut("b",modifiers:[])
+            Tool("circle.hexagongrid.fill","Spectrum • S",active:s.spectrum){s.spectrum.toggle()}
+                .keyboardShortcut("s",modifiers:[])
+            Tool(s.focus == nil ? "plus.magnifyingglass":"minus.magnifyingglass","Close-up • Z",active:s.focus != nil){s.magnify()}
+                .keyboardShortcut("z",modifiers:[]).disabled(!s.hasFrame || s.plate == .head || s.progress != nil)
+            Tool(s.visible ? "eye":"eye.slash","Toggle anatomy • V",active:!s.visible){s.visible.toggle()}
+                .keyboardShortcut("v",modifiers:[])
+            Slider(value:$s.opacity,in:0...1,onEditingChanged:{if $0 {s.visible=true}})
+                .frame(minWidth:72,idealWidth:102,maxWidth:150)
+                .accessibilityLabel("Anatomy opacity").help("Anatomy opacity").tint(patina).controlSize(.small)
+            Tool("arrow.counterclockwise","Reset registration • R"){s.reset()}
+                .keyboardShortcut("r",modifiers:[]).padding(.leading,6)
+            Tool("viewfinder","Hide controls • H",active:quiet){quiet=true}
+                .keyboardShortcut("h",modifiers:[])
+        }
+        .padding(.horizontal,17).frame(height:62).background(midnight)
+    }
+
+    private var surface:some View {
+        GeometryReader { g in
+            stage
+            .frame(width:g.size.width,height:g.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:2).onChanged {s.drag(start:$0.startLocation,translation:$0.translation,in:g.size)}.onEnded {_ in s.endDrag()})
+            .onTapGesture(count:2){quiet.toggle()}
+            .overlay(alignment:.topTrailing) {quietTools}
+            .overlay(alignment:.bottom) {scanDisplay}
+            .overlay(alignment:.bottomLeading) {
+                if !quiet,let reading=s.guideReading {GuideStrip(reading:reading)}
+            }
+        }
+    }
+    @ViewBuilder private var stage:some View {
+        #if MIRROR_LAYOUT_TEST
+        if let img=NSImage(contentsOfFile:LayoutChecks.canvas) {
+            Image(nsImage:img).resizable()
+        } else {Color.black}
+        #else
+            MirrorSurface(renderer:renderer,exposure:s.exposure) { message in
+                s.stop()
+                s.error=message
+            }
+        #endif
+    }
+    @ViewBuilder private var quietTools:some View {
+                if quiet {
+                    HStack(spacing:5) {
+                        if s.running {
+                            Tool("stop.fill","Stop capture • C") {s.stop();quiet=false}.keyboardShortcut("c",modifiers:[])
+                        }
+                        Tool("viewfinder","Show controls • H") {quiet=false}.keyboardShortcut("h",modifiers:[])
+                    }.padding(3).background(midnight.opacity(0.74),in:RoundedRectangle(cornerRadius:11))
+                    .padding(12)
+                }
+    }
+    var body:some View {
+        VStack(spacing:0) {
+            if !quiet {header;seam.frame(height:1)}
+            surface
+            if let p=s.practice {ScoreBar(s:s,p:p)}
+            else if !quiet {seam.frame(height:1);footer}
+        }
+        .background(midnight).ignoresSafeArea()
+        .preferredColorScheme(.dark)
+        .onExitCommand {if s.practice != nil {s.finish();quiet=false} else if s.progress != nil {s.calibrate()} else if quiet {quiet=false} else if s.held {s.freeze()}}
+        .onKeyPress(keys:["[","]"]) { key in
+            s.plate = .radiant;s.visible=true
+            s.power=min(2.3,max(0,s.power+(key.characters=="[" ? -0.08:0.08)))
+            return .handled
+        }
+        .onKeyPress(keys: ["+", "=", "-"]) { key in
+            guard s.hasFrame else {return .ignored}
+            s.sizeFactor=min(1.32,max(0.78,s.sizeFactor+(key.characters=="-" ? -0.025:0.025)))
+            return .handled
+        }
+        .onChange(of:s.state) {_,value in if value != .live && value != .starting {quiet=false}}
+        .alert("Display",isPresented:Binding(get:{s.error != nil},set:{if !$0 {s.error=nil}})) {
+            Button("OK"){s.error=nil}
+        } message: {Text(s.error ?? "")}
+    }
+}

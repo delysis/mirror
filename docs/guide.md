@@ -1,0 +1,218 @@
+# Transparency Mirror 6
+
+Apple silicon  ·  macOS 14 or later  ·  Metal
+
+## The mirror
+
+Camera starts the live mirror. Your left stays on the left. Start looking
+straight ahead, then turn your head and shoulders separately. In Radiance
+the heart lights the other layers. Try opening your mouth in Head, rolling
+one shoulder in Bones, and spreading your fingers in Whole.
+
+## Practice
+
+Press T for Camera Tech. It works in the atlas and in the live mirror.
+Follow the three imagined cameras in the room. Let the light move through
+each squeeze and release. Then swivel the view from deep inside the heart.
+The two directions of the column open into a field around the body.
+
+The score runs for about 9 minutes and 15 seconds. Space pauses or resumes.
+The arrows step through the cues. Click the chapter at the left to enter
+at Room, Release, Heart, Opening or Stillness. Breastplate is a separate
+89-second recitation from St Patrick’s Breastplate.
+
+N toggles local playback of the Alba narration. The captions button hides the words during
+narration. Click a point on the gold progress line to return to a cue.
+Escape or T closes the score and restores your previous plate.
+
+## Radiance
+
+Drag the gold sun up or right for more light. Double-click it to reset.
+The chevron beside it opens the controls. Depth shifts the origin within
+the heart. The default position in the atlas is about 68 mm behind its
+front surface at that cross-section. The source follows the heart through
+turns, lean and changes to the scanned chest shape. Ahead, Crown, Back,
+Root and Axis follow the body. Aim lets you turn and tilt the beam freely.
+
+## Scan
+
+Wear something close-fitting, leave a little air between your arms and
+flanks, and step back far enough to see your feet. Keep the same distance
+from the camera throughout the scan.
+
+Press K or click Scan. Follow the three progress bars. Face forward and
+hold for about a second. Turn your whole body to either side and hold.
+Come back to the front. The checkmark appears when the profile is saved.
+A shirt with a visible seam or print gives the turn tracker more to follow.
+
+For a seated scan, face forward with both shoulders visible and press Q.
+The Quick button is also in Adjustments. The scanner uses the portions
+in view. Repeat with more of the body visible to add lower-body measurements.
+
+A completed scan replaces the previous profile. K or Escape cancels an
+unfinished scan. The profile consists of numbers stored on this Mac.
+Use A and Forget to clear it. Camera frames stay in memory. Version 6
+imports a valid v5 scan and saved controls once, then keeps its own settings.
+
+## Check the fit
+
+In Bones or Whole, press G. Gold rings mark the detected landmarks.
+Mint dots show where the model puts them. Each connecting line shows
+the error for that landmark in this frame. The mint path follows the
+fitted spine. Press Space to freeze the image and V to see the surface
+under the marks. Pin uses the shoulder handles instead.
+
+The first steady frontal pose sets the scale reference. The readout shows
+relative size and the direction of head, chest and hip turns. A dash marks
+an unavailable value. Space freezes the readings. Toggle G for a fresh
+reference.
+
+In Back, G draws the clavicles and places mint crosses on the medial
+border and lower tip of each shoulder blade. Adjust Blades under A while
+checking the position by touch. Positive values move them outward. The
+number is the model adjustment in millimeters. Click it to return to zero.
+It is saved alongside the scan. Forget clears both. R clears transient
+tracking and zoom while retaining the scan and blade spacing.
+
+For the jaw, choose Head and try opening your mouth as you turn slightly.
+For the spine, keep both hips in frame and turn your shoulders over
+a still pelvis. Then keep the chest steady and shift your weight from
+one foot to the other. Try a side bend and a shallow squat.
+
+## Registration
+
+The camera image, anatomy and markers share one reflection at display.
+The face fit separates skull rotation from jaw opening and forward travel.
+The shoulder fit can continue through a missing landmark. A separate
+Vision pass estimates depth while the shoulders and hips are in view.
+The live fit checks each result against current 2D measurements before
+using its rotations. The pelvis can turn independently of the rib cage.
+When depth is lost, a visible seam or pattern near the waist gives the
+tracker another way to tell the direction of rotation. A single view of
+two hip points alone can give the same width for either direction.
+Twenty-four vertebrae share joint centers from skull to sacrum. Their
+intermediate motion follows the fitted head, chest, waist and pelvis.
+
+The shoulders now have independent clavicle, scapula and upper-arm
+frames joined at the atlas pivots. The projected shoulder, arm elevation,
+reach and the depth of the elbow and wrist constrain each frame. The
+hand supplies forearm roll. A rising heel with a visible forefoot bends
+the toe group. The two forearm bones share a transform.
+
+The ribs, lungs and diaphragm respond to coherent changes across multiple
+lower chest sections. The detector rejects large changes of pose or scale,
+a merged arm and clipped sides. It measures relative silhouette change.
+The motion of internal structures is inferred.
+
+## References
+
+Progressive muscle relaxation, Northern Care Alliance NHS
+https://www.northerncarealliance.nhs.uk/patient-information/patient-leaflets/pain-service-relaxation-what-it-and-why-it-important
+Ludewig et al., Motion of the shoulder complex during multiplanar humeral elevation
+https://pmc.ncbi.nlm.nih.gov/articles/PMC2657311/
+Boussuges et al., Diaphragmatic motion studied by M-mode ultrasonography
+https://pubmed.ncbi.nlm.nih.gov/19017880/
+Apple Vision, Identifying 3D human body poses in images
+https://developer.apple.com/documentation/vision/identifying-3d-human-body-poses-in-images
+Aristidou and Lasenby, FABRIK, 2011
+https://doi.org/10.1016/j.gmod.2011.05.003
+
+## Controls
+
+```text
+T       Camera Tech
+N       Narration during practice
+L       Heart direction and depth
+[ / ]   Heart radiance
+C       Start or stop the camera
+K       Scan or cancel
+Q       Quick scan from the front
+1–5     Torso, Heart, Breath, Viscera, Back
+6–9     Bones, Whole, Head, Muscle
+0       Radiance
+S       Spectrum
+A       Fit, head size, camera light and heart glow
+B       Cycle Glass, Room and Cast
+G       Compare the fit with camera landmarks
+Z       Zoom around the current region. Head frames itself.
+V       Hide or restore anatomy
+Space   Freeze the image, or pause and resume practice
+H       Hide or restore controls. Double-click also works.
+P       Pin the torso. Drag the shoulder rings to change size or angle.
+R       Reset manual alignment, pin and zoom. Keep the scan.
+− / +   Change scale
+⌃⌘F     Full screen
+⌘Q      Quit
+```
+
+Glass keeps the surface of the body and removes the room. Room puts the
+mirror back into its surroundings. Cast uses only the silhouette. V gives
+a plain reflection in Glass and Room. In Cast it leaves the silhouette.
+The bottom slider adjusts how much anatomy shows through the surface.
+
+## Spectrum
+
+```text
+Red             Perineum and pelvic floor
+Orange          Bladder and pelvic bowl
+Yellow          Stomach, pancreas, gallbladder, liver and diaphragm
+Green           Heart field and lungs, with a white-gold center
+Blue            Hyoid, throat, cervical spine and airway
+Indigo          Brow and frontal brain
+Violet-white    Upper brain and crown
+```
+
+Pūrṇānanda, Ṣaṭcakranirūpaṇa, verses 4, 14, 19, 22, 28, 32 and 40
+https://www.shaktakrama.com/biblioteka/shat-chakra-nirupana/
+Ministry of Ayush, Common Yoga Protocol, 2026, page 24
+https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
+
+## Build
+
+With Xcode and its Metal toolchain installed, run from the repository root.
+
+    ./scripts/build.sh
+    open "build/Transparency Mirror 6.app"
+
+The offline build uses the bundled mesh. The app is signed locally with
+the camera entitlement. macOS may prompt for permission on first use.
+Resources/Anatomy.txt and Resources/Voice.txt contain credits. Atlas/README.md describes the
+mesh inventory and optional Rust rebuild from the original surface data.
+
+## Verification
+
+    ./scripts/test.sh
+    ./scripts/test.sh --render
+
+The first command checks the score audio and uses synthetic frames,
+saved landmark coordinates and a mock camera session. Python 3 prepares the camera lifecycle test.
+The second adds three checksum-verified public MediaPipe images and
+derived crops, exercises Vision and Metal, and renders all ten views and
+the SwiftUI layouts to build/tests. The camera stays off for both suites.
+Articulation.swift checks the masked laptop crop and the side-looking
+lunge, including jaw, ear, nose, cervical alignment, hip and thigh.
+TurnDirection.swift tests opposite head and trunk turns, frontal crossings,
+ambiguous input and the profile photograph in both directions.
+ScanChecks.swift exercises front and side sections, return, recovery,
+profile persistence, cancellation, replacement and erasure.
+
+ChainChecks.swift replays 240 synthetic frames at 30 Hz and a 241-pixel
+shoulder span. It checks all 25 spinal interfaces, bilateral hip and knee
+attachments, scale changes and motion during missing hip observations.
+It repeats the motion with 2D points alone, ideal synthetic depth, then
+noisy synthetic depth at 10 Hz, 100–167 ms late, with two interruptions.
+A separate test holds the pelvis still with delayed, intermittent depth
+in both turn directions. TurnDirection.swift also moves a simulated seam
+opposite the shoulders with no depth input and a translating subject.
+SpatialChecks.swift runs real Vision on public photos and mirrored copies.
+HoldChecks.swift tests shoulder loss, reacquisition and head independence.
+CraniumChecks.swift perturbs head and jaw pose across 420 combinations
+and checks registration on portraits and crops.
+
+DistanceChecks.swift combines jaw opening, head turning and shoulder
+occlusion, then changes distance through and beyond the original view.
+GirdleChecks.swift checks joint continuity and depth through arm motion.
+DistalChecks.swift covers hand, wrist and foot dropouts and reversals.
+PracticeChecks.swift exercises the score, chapters, direction, depth
+and chest changes. RenderChecks.swift tests these on Metal. The sample
+inputs are synthetic or drawn from the public photo fixtures above.

@@ -1,0 +1,74 @@
+private enum Probe {
+    static var status: AVAuthorizationStatus = .notDetermined
+    static var pending: [(Bool)->Void] = []
+    static var starts = 0
+    static var stops = 0
+    static func request(_ done: @escaping (Bool)->Void) { pending.append(done) }
+}
+extension MirrorCamera {
+    func flush() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+        sessionQueue.sync {}
+    }
+    var mockSession: AVCaptureSession? { run?.session }
+    var tokens: Int { observers.count }
+    func simulateFrame() {
+        var b: CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil,64,64,kCVPixelFormatType_32BGRA,nil,&b)==kCVReturnSuccess)
+        receive(PoseFrame(pixelBuffer:b!, time:1, personCount:0, joints:[:]),from:run!)
+    }
+}
+let camera = MirrorCamera()
+var logs = [CameraState]()
+var frames = 0
+camera.onState = { logs.append($0) }
+camera.onFrame = { _ in frames += 1 }
+camera.start()
+camera.start()
+precondition(logs == [.authorizing] && Probe.pending.count == 1 && camera.tokens == 4)
+camera.stop()
+camera.start()
+Probe.pending[0](true)
+camera.flush()
+precondition(logs == [.authorizing,.off,.authorizing] && Probe.starts == 0)
+Probe.pending[1](false)
+camera.flush()
+precondition(logs.last == .denied && camera.tokens == 0 && camera.mockSession == nil)
+Probe.status = .restricted
+camera.start()
+camera.flush()
+precondition(logs.last == .denied && camera.tokens == 0 && Probe.starts == 0)
+Probe.status = .authorized
+camera.start()
+camera.flush()
+precondition(logs.last == .starting && Probe.starts == 1)
+let old = camera.mockSession!
+camera.simulateFrame()
+camera.simulateFrame()
+precondition(frames == 2 && logs.filter { $0 == .live }.count == 1)
+NotificationCenter.default.post(name:AVCaptureSession.wasInterruptedNotification,object:old)
+camera.flush()
+precondition(logs.last == .interrupted && camera.tokens == 0)
+camera.start()
+camera.flush()
+NotificationCenter.default.post(name:AVCaptureSession.runtimeErrorNotification,object:old)
+camera.flush()
+precondition(logs.last == .starting && Probe.starts == 2)
+NotificationCenter.default.post(name:AVCaptureSession.runtimeErrorNotification,object:camera.mockSession!)
+camera.flush()
+precondition(logs.last == .failed("Camera") && camera.tokens == 0)
+camera.start()
+camera.flush()
+NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.willSleepNotification,object:nil)
+camera.flush()
+precondition(logs.last == .interrupted && camera.tokens == 0)
+camera.onState = { state in
+    logs.append(state)
+    if state == .live { camera.stop() }
+}
+camera.start()
+camera.flush()
+camera.simulateFrame()
+camera.flush()
+precondition(logs.last == .off && frames == 2 && camera.tokens == 0)
+print("PASS fake-permission queue, stale grant, denied/restricted, live only once, session fault, interrupt, sleep, retry, reentrant stop",Probe.starts,Probe.stops)

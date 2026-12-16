@@ -1,0 +1,26 @@
+THE ANATOMICAL MODEL
+
+BodyParts3D, © The Database Center for Life Science
+Licensed under Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+BodyParts3D 4.0  ·  PART-OF and IS-A
+https://dbarchive.biosciencedbc.jp/data/bodyparts3d/20130619/README_e.html
+
+BodyParts3D 3.0
+https://dbarchive.biosciencedbc.jp/data/bodyparts3d/20110915/README_e.html
+
+Reference section dimensions derived from BodyParts3D 4.0 skin FJ2810
+
+OpenEar color example from Visible Ear Simulator anatomy Delta  ·  2021
+Daniel Manuel Sieber, Steven Arild Wuyts Andersen,
+Mads Sølvsten Sørensen and Peter Trier Mikkelsen
+https://doi.org/10.5281/zenodo.4362584
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Adaptation  ·  Transparency Mirror
+
+1,030 anatomical surfaces   /   172 groups   /   2,724,466 triangles
+
+The model combines the 4.0 skeleton, teeth, organs and musculature with 3.0 lung lobes and selected muscles of the face, jaw, trunk and pelvic floor. Regional registration aligns both releases. The OpenEar malleus, incus and stapes are registered to the temporal canals and mirrored for the opposite ear. The pelvic group preserves the continuous sacrum and coccyx surface. Surface processing reconciles triangle winding, filters isolated artifacts and computes smooth normals. The articulated model groups the vertebrae, shoulder girdles, jaw, limbs and digits around anatomical joint centers.

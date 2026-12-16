@@ -1,0 +1,823 @@
+import Foundation
+import CoreVideo
+import simd
+
+struct TrackingFit {
+    /// Right is the recovered *frontal* basis. The renderer applies yaw once.
+    let projection:Projection
+    let joints:[String:Landmark]
+    let yaw:Float
+    let partial:Bool
+    let bridging:Bool
+    let opacity:Float
+    let face:FaceFit?
+    let head:HeadBox?
+}
+
+/// Temporal weak-perspective fit. Measure the magnitude of a turn with the
+/// shoulders against independent scale cues. Resolve its sign from the motion
+/// of the chest, the near side, and (as a fallback) the current facial pose.
+/// Head yaw alone must never drag the sternum through a turn.
+struct TurnTracker {
+    private struct Tracked {
+        var pose:TrackingFit
+        let size:V2
+        let time:Double
+        var seen:Double
+        var identified:Double
+        var fullTime:Double
+        var faceTime:Double
+        var headTime:Double
+        var limbTime:[String:Double]
+        var frontalSpan:Float
+        var aspect:Float?
+        var headRatio:Float?
+        var chinRatio:Float?
+        var orbitalRatio:Float?
+        var maxillaRatio:Float?
+        var pairedRatio:Float
+        var neckOffset:V2?
+        var shirtRatio:Float?
+        var capDepth:Float?
+        var turn:Polarity
+        var frontalGlance:Float
+        var texture:GarmentTexture?
+    }
+    private var previous:Tracked?
+    mutating func reset() {previous = nil}
+
+    private struct Frame {
+        let frame:PoseFrame
+        let size:V2
+        func point(_ key:String, _ minimum:Double = 0.28) -> V2? {
+            guard let j = frame.joints[key], j.confidence >= minimum,
+                  (0...1).contains(j.x), (0...1).contains(j.y) else {return nil}
+            return V2(Float(j.x),Float(j.y))*size
+        }
+        // Rigid, roll-independent baselines. Neither endpoint is on the
+        // moving mandible. Retain separate lengths so an obscured far eye or
+        // a moving upper lip can be rejected by the other measurements.
+        var orbits:Float? {
+            guard let face=frame.face,abs(face.yaw)<1.07,abs(face.pitch)<0.54 else {return nil}
+            let distance=simd_distance(face.leftEye,face.rightEye)
+            guard distance>7 else {return nil}
+            return distance/cos(face.yaw)
+        }
+        var maxilla:Float? {
+            guard let face=frame.face,let anchors=face.anchors,
+                  abs(face.yaw)<1.22,abs(face.pitch)<0.47 else {return nil}
+            let axis=face.leftEye-face.rightEye
+            guard simd_length(axis)>6 else {return nil}
+            let normal=perpendicular(unit(axis))
+            let d=simd_dot(anchors.upperLip-(face.leftEye+face.rightEye)*0.5,normal)
+            // Upper lip is anterior to the corneal plane. Projecting the
+            // rest vector along the observed vertical compensates a nod.
+            let height=d/(cos(face.pitch)+0.44*sin(face.pitch))
+            return height>8 && height.isFinite ? height:nil
+        }
+        func skullScale(_ history:Tracked,_ scannedEyes:Float?) -> Float? {
+            var distances=[Float]()
+            if let ratio=history.orbitalRatio ?? scannedEyes,ratio>0.085,let orbits {
+                distances.append(orbits/ratio)
+            }
+            if let ratio=history.maxillaRatio,ratio>0.09,let maxilla {
+                distances.append(maxilla/ratio)
+            }
+            guard let first=distances.first else {return nil}
+            if distances.count==1 {return first}
+            let other=distances[1]
+            // At a steep angle a small error in the eye line is amplified.
+            if abs(other-first)>0.14*first {return nil}
+            return abs(frame.face?.yaw ?? 0)>0.65 ? other*0.67+first*0.33:(other+first)*0.5
+        }
+        var chinHeight:Float? {
+            guard let face = frame.face, face.gape<8, abs(face.pitch)<0.5,
+                  abs(face.yaw)<0.7 else {return nil}
+            return simd_distance(face.chin,(face.leftEye+face.rightEye)*0.5)
+        }
+        func facing(_ u:V2, span:Float) -> Float {
+            if let a = frame.face?.yaw ?? frame.head?.yaw {return abs(a)>0.25 ? a:0}
+            guard let n = point("nose") else {return 0}
+            let l = point("left_ear"), r = point("right_ear")
+            if let l, let r {
+                let dx = simd_dot(n-(l+r)*0.5,u)/span
+                return abs(dx)>0.054 ? clipped(dx*5,-1.5,1.5):0
+            }
+            // A single ear is offset by half a head even when facing forward.
+            // Require a displaced nose relative to the eyes as well, or an
+            // occluded far eye. Missing an ear alone supplies no direction.
+            if let ear = l ?? r, let eye = point(l == nil ? "right_eye":"left_eye") {
+                let side:Float = l == nil ? 1:-1
+                let dx = simd_dot(n-ear,u)*side/span
+                let far = point(l == nil ? "left_eye":"right_eye")
+                let displaced = far.map {simd_dot(n-(eye+$0)*0.5,u)*side>0.026*span} ?? true
+                if displaced, dx>0.225, simd_dot(n-eye,u)*side>0.047*span {return side}
+            }
+            return 0
+        }
+        // Width loses its sign on projection. With positive yaw the anatomical
+        // right shoulder is nearer. Require a second same-side cue before
+        // treating a confidence difference as proof of the visible side.
+        func nearSide() -> Float {
+            func contrast(_ part:String) -> Double {
+                let r = frame.joints["right_"+part]?.confidence ?? 0
+                let l = frame.joints["left_"+part]?.confidence ?? 0
+                return r-l
+            }
+            let d = contrast("shoulder")
+            guard abs(d)>0.16 else {return 0}
+            let sign:Float = d>0 ? 1:-1
+            let confirmed = ["hip","elbow","wrist"].contains {contrast($0)*Double(sign)>0.14}
+            if confirmed {return sign}
+            return abs(d)>0.55 ? 0.6*sign:0
+        }
+    }
+
+    /// Positive = anterior anatomy moves towards larger *camera* x. The lock
+    /// lasts one excursion from front. It has no permanent handedness. A new
+    /// body cue can repair a wrong initial guess, but an independent head turn
+    /// cannot reverse an already established profile.
+    private struct Polarity {
+        var sign:Float = 0
+        private var candidate:Float = 0
+        private var since:Double = 0
+        private var fromBody = false
+        private var narrowest:Float = 1
+        mutating func resolve(time:Double, ratio:Float?, head:Float, near:Float,
+                              motion:Float) {
+            let width = ratio ?? narrowest
+            let deepening = width < narrowest-0.006
+            narrowest = min(narrowest,width)
+            let strongSide = abs(near)>0.9 || near*head>0
+            let body = motion != 0 ? motion : strongSide ? near:0
+            let evidence = body != 0 ? body : head != 0 ? head:near
+            let next:Float = evidence>0 ? 1:evidence<0 ? -1:0
+            if next == 0 || next == sign {
+                candidate = 0
+                if body != 0 {fromBody = true}
+                return
+            }
+            // A brief detection swap is common exactly at occlusion.
+            let reconsider = body != 0 && (!fromBody || body*head>0 || motion != 0)
+            let advancing = !fromBody && deepening && width>0.44 && abs(head)>0.34
+            guard sign == 0 || reconsider || advancing else {candidate=0;return}
+            if candidate != next {candidate=next;since=time}
+            let delay:Double = sign == 0 ? (body != 0 ? 0.025:0.050) : (fromBody ? 0.15:0.09)
+            if time-since >= delay {
+                sign=next
+                fromBody=body != 0
+                candidate=0
+            }
+        }
+    }
+
+    /// Sparse signed horizontal gradients at four levels of the chest or waist. A
+    /// seam or an asymmetric print travels with the anterior surface relative
+    /// to the joint midpoint, even when the eyes stay on the screen. Keep
+    /// only this transient descriptor from the last frontal view, never video.
+    struct GarmentTexture {
+        let rows:[[Float]]
+        static func sample(_ f:PoseFrame,center:V2,axis:V2,span:Float) -> GarmentTexture? {
+            let b=f.pixelBuffer
+            guard span>68, CVPixelBufferGetPixelFormatType(b)==kCVPixelFormatType_32BGRA,
+                  CVPixelBufferLockBaseAddress(b,.readOnly)==kCVReturnSuccess else {return nil}
+            defer {CVPixelBufferUnlockBaseAddress(b,.readOnly)}
+            guard let ptr=CVPixelBufferGetBaseAddress(b)?.assumingMemoryBound(to:UInt8.self) else {return nil}
+            let w=f.width, h=f.height, stride=CVPixelBufferGetBytesPerRow(b)
+            var rows=[[Float]]()
+            for level:Float in [0.085,0.16,0.24,0.33] {
+                let mid=center+perpendicular(axis)*(level*span)
+                var values=[Float]()
+                for x in -33...33 {
+                    let at=mid+axis*(Float(x)*span/80)
+                    let i=Int(at.x.rounded()),j=Int(at.y.rounded())
+                    guard i>=0,i<w,j>=1,j<h-1 else {break}
+                    let k=j*stride+4*i
+                    let y=Int(ptr[k])+2*Int(ptr[k+1])+Int(ptr[k+2])
+                    let neighbors=Int(ptr[k-stride+1])+Int(ptr[k+stride+1])
+                    values.append(Float(y+neighbors)/6)
+                }
+                guard values.count==67 else {rows.append([]);continue}
+                let gradient=(0..<65).map {values[$0+2]-values[$0]}
+                rows.append(gradient)
+            }
+            return rows.filter{!$0.isEmpty}.count >= 2 ? GarmentTexture(rows:rows):nil
+        }
+        var hasDetail:Bool {
+            var usable=0
+            for row in rows where !row.isEmpty {
+                var energy:Float=0
+                for i in 19...45 {energy += row[i]*row[i]}
+                if energy>1850 {usable+=1}
+            }
+            return usable>=2
+        }
+        func displacement(to current:GarmentTexture,compression:Float) -> Float {
+            var votes=[Int]()
+            // Search in body-relative coordinates and compensate for the
+            // shrinking projected width of the same patch. Reject flat rows,
+            // periodic patterns and equally good matches on opposite sides.
+            let indices=(-13...13).map{Int((Float($0)*compression).rounded())}
+            for (a,b) in zip(rows,current.rows) where !a.isEmpty && !b.isEmpty {
+                var energy:Float=0
+                for i in 19...45 {energy += a[i]*a[i]}
+                guard energy>1850 else {continue}
+                var peaks=[Float](repeating:0,count:3)
+                for dx in -17...17 {
+                    var cross:Float=0, norm:Float=0
+                    for i in 0...26 {
+                        let x=b[32+indices[i]+dx]
+                        norm += x*x
+                        cross += x*a[19+i]
+                    }
+                    guard norm>1300 else {continue}
+                    let score=cross/sqrt(norm*energy)
+                    let group=dx < -3 ? 0:dx > 3 ? 2:1
+                    if score>peaks[group] {peaks[group]=score}
+                }
+                guard max(peaks[0],peaks[2])>0.69, abs(peaks[2]-peaks[0])>0.18,
+                      max(peaks[0],peaks[2])>peaks[1]+0.055 else {continue}
+                votes.append(peaks[2]>peaks[0] ? 1:-1)
+            }
+            let total=votes.reduce(0,+)
+            return abs(total)>=2 ? (total>0 ? 1:-1):0
+        }
+    }
+
+    /// Measurements from connected runs across the predicted upper chest.
+    /// Pure background, a frame-filling mask, and detached slivers all fail.
+    private struct Chest {
+        let center:V2
+        let width:Float
+        // Distance from the shoulder midpoint to the top of the shirt.
+        // Positive means that the cap was above the initial sample line.
+        let level:Float?
+        let slope:Float?
+        func midpoint(_ axis:V2,_ span:Float,_ inset:Float) -> V2? {
+            guard let level else {return nil}
+            return center+perpendicular(axis)*(inset*span-level)
+        }
+        // Once the body and face detectors have both gone silent, a
+        // single foreground rectangle is insufficient. A live head shape,
+        // neck and chest still form three connected measurements in profile.
+        func supportsProfile(_ m:Silhouette?,at base:V2,across:V2) -> Bool {
+            guard let m else {return false}
+            let down=perpendicular(across), span=simd_length(across)
+            var seed=base, valid=0
+            for k:Float in [0.19,0.29,0.39,0.50,0.59] {
+                let row=seed-down*k
+                guard let a=m.edge(from:row,along:-across,limit:0.77),
+                      let b=m.edge(from:row,along:across,limit:0.77),
+                      (0.16...0.87).contains(a+b), abs(b-a)<0.38 else {return false}
+                seed+=across*((b-a)*0.5)
+                if (a+b)*span<width*0.91 {valid+=1}
+            }
+            return valid>=3
+        }
+        static func sample(_ m:Silhouette?, at o:V2, across:V2) -> Chest? {
+            guard let m else {return nil}
+            let normal = perpendicular(across)
+            func median(_ values:[Float])->Float {
+                let a=values.sorted()
+                return (a[a.count/2]+a[(a.count-1)/2])*0.5
+            }
+            var widths = [Float](), shifts = [Float]()
+            for t:Float in [0.015,0.070,0.13,0.20,0.265] {
+                let p = o + normal*t
+                guard let left = m.edge(from:p,along:-across,limit:1.22),
+                      let right = m.edge(from:p,along:across,limit:1.22),
+                      (0.38...1.91).contains(left+right) else {continue}
+                widths.append(left+right)
+                shifts.append((right-left)*0.5)
+            }
+            guard widths.count>=2 else {return nil}
+            let shift = clipped(median(shifts),-0.49,0.49)
+            let center = o+across*shift
+            let span = simd_length(across)
+            let breadth = median(widths)
+            // Four shafts on each side survive stray hairs, an ear or a
+            // single bad segmentation row. This measurement is independent
+            // of head movement and remains usable at a tight desk crop.
+            func cap(_ sign:Float) -> Float? {
+                var heights=[Float]()
+                for k:Float in [0.295,0.325,0.355,0.385] {
+                    let line = center + across*(sign*clipped(breadth*k,0.215,0.565))
+                    for level:Float in [0.115,0.045,0.225] {
+                        let seed=line+normal*level
+                        guard let t=m.edge(from:seed,along:-normal,limit:0.64) else {continue}
+                        if (-0.16...0.42).contains(t-level) {heights.append(t-level)}
+                        break
+                    }
+                }
+                guard heights.count>=2 else {return nil}
+                let value=median(heights)
+                return median(heights.map{abs($0-value)})<0.065 ? value:nil
+            }
+            var level:Float?,slope:Float?
+            if let right=cap(-1),let left=cap(1),abs(right-left)<0.31 {
+                level=(left+right)*span*0.5
+                slope=(right-left)/max(0.46,breadth*0.68)
+            }
+            return Chest(center:center,width:breadth*span,level:level,slope:slope)
+        }
+    }
+
+    /// If the hips are crossed, occluded or badly localized, the primary
+    /// whole-body solve can be rejected despite two good shoulders. Recover
+    /// their line directly. Respect profile foreshortening and reject swaps.
+    private static func recoverPair(_ data:Frame,prior:Tracked?,mask:Silhouette?) -> RefinedFit? {
+        guard data.frame.personCount==1,
+              let l=data.point("left_shoulder",0.36),let r=data.point("right_shoulder",0.36) else {return nil}
+        let mid=(l+r)*0.5,across=l-r,d=simd_length(across)
+        guard d>max(24,min(data.size.x,data.size.y)*0.075),across.x>0.66*d else {return nil}
+        let u=across/d, normal=perpendicular(u)
+        let neck=data.point("neck",0.38)
+        let outline=Chest.sample(mask,at:mid,across:across)
+        let supported = outline?.level != nil && (outline?.width ?? 0)>d*0.86
+        if let h=prior {
+            let p=h.pose.projection,s=simd_length(p.right)*320
+            guard simd_distance(mid,p.origin)<s*0.55,d>s*0.55,d<s*1.42,
+                  simd_dot(u,unit(p.right))>0.65 else {return nil}
+            guard supported || neck.map({simd_distance(mid,$0)<0.10*s})==true ||
+                    (data.frame.head != nil && abs(d/s-cos(h.pose.yaw))<0.14) else {return nil}
+        } else {
+            guard supported,let box=data.frame.head,abs(box.yaw)<0.72,
+                  (0.26...0.82).contains(box.size.y/d),
+                  abs(simd_dot(mid-box.center,u))<0.5*d,
+                  (0.30...1.05).contains(simd_dot(mid-box.center,normal)/d) else {return nil}
+        }
+        var origin=mid
+        if let measured=outline?.midpoint(u,d,prior?.capDepth ?? 0.17) {
+            origin+=normal*clipped(simd_dot(measured-mid,normal),-0.045*d,0.075*d)*0.76
+        }
+        let q=Projection(origin:origin,right:across/320,down:perpendicular(across)/320)
+        return RefinedFit(projection:q,joints:data.frame.joints,yaw:0)
+    }
+
+    private static func lerp(_ x:Float, _ y:Float, _ a:Float) -> Float {x+(y-x)*a}
+    private static func gain(_ dt:Double,_ tau:Double) -> Float {Float(1-exp(-dt/tau))}
+    private static func learn(_ old:Float?, _ value:Float, _ alpha:Float) -> Float {
+        guard let old else {return value}
+        return lerp(old,clipped(value,old*0.84,old*1.16),alpha)
+    }
+
+    mutating func update(_ f:PoseFrame, refined:RefinedFit?, partial:Bool,
+                         aspect:Float?, eyes:Float?) -> TrackingFit? {
+        guard f.personCount <= 1, f.time.isFinite, f.width>0, f.height>0 else {reset();return nil}
+        let size = V2(Float(f.width),Float(f.height))
+        if let old = previous {
+            if old.size != size || f.time-old.time > 0.85 {reset()}
+            else if f.time<=old.time {return old.pose}
+        }
+        let frame = Frame(frame:f,size:size)
+        let current = f.personCount == 1 ? refined:nil
+        if let old = previous, let candidate = current {
+            let radius = simd_length(old.pose.projection.right)*320
+            if simd_distance(old.pose.projection.origin,candidate.projection.origin)>radius*0.95 {
+                reset()
+            }
+        }
+        return Silhouette.read(f.mask,size:size) {mask in
+            let current=current ?? Self.recoverPair(frame,prior:previous,mask:mask)
+            guard let prior = previous else {
+                guard let current else {return nil}
+                let q = current.projection
+                let span = simd_length(q.right)*320
+                guard span>12, span.isFinite else {return nil}
+                let shirt = Chest.sample(mask,at:q.origin,across:q.right*320)
+                let u = unit(q.right), v = perpendicular(u)
+                let texture = GarmentTexture.sample(f,center:q.origin,axis:u,span:span)
+                let measured=frame.point("left_shoulder").flatMap {a in
+                    frame.point("right_shoulder").map {simd_distance(a,$0)}
+                } ?? span
+                let pose = TrackingFit(projection:q,joints:current.joints,yaw:0,partial:partial,
+                                       bridging:false,opacity:1,face:f.face,head:f.head)
+                let offset = f.head.map {head -> V2 in
+                    let delta = (q.origin-head.center)/span
+                    return V2(simd_dot(delta,u),simd_dot(delta,v))
+                }
+                previous = Tracked(pose:pose,size:size,time:f.time,seen:f.time,identified:f.time,
+                    fullTime:partial ? -.infinity:f.time,faceTime:f.face == nil ? -.infinity:f.time,
+                    headTime:f.head == nil ? -.infinity:f.time,limbTime:current.joints.mapValues{_ in f.time},
+                    frontalSpan:span,aspect:partial ? aspect:span/(simd_length(q.down)*503),headRatio:f.head.map{$0.size.y/span},
+                    chinRatio:frame.chinHeight.map{$0/span},orbitalRatio:eyes ?? frame.orbits.map{$0/span},
+                    maxillaRatio:frame.maxilla.map{$0/span},pairedRatio:clipped(span/max(1,measured),0.91,1.09),
+                    neckOffset:offset,shirtRatio:shirt.map{$0.width/span},
+                    capDepth:shirt?.level.map{clipped($0/span,0.09,0.24)},
+                    turn:Polarity(),frontalGlance:0,texture:texture)
+                return pose
+            }
+            return track(frame,prior:prior,refined:current,partial:partial,aspect:aspect,eyes:eyes,mask:mask)
+        }
+    }
+
+    private mutating func track(_ data:Frame,prior h:Tracked,refined:RefinedFit?,partial:Bool,
+                                aspect:Float?,eyes:Float?,mask:Silhouette?) -> TrackingFit? {
+        let f = data.frame, dt = f.time-h.time
+        let last = h.pose, p = last.projection, s = simd_length(p.right)*320
+        let u = unit(p.right), v = perpendicular(u)
+        let l = data.point("left_shoulder",0.22), r = data.point("right_shoulder",0.22)
+        let pair:V2? = l.flatMap {a in r.map {b in a-b}}
+        let center:V2? = l.flatMap {a in r.map {b in (a+b)*0.5}}
+        let headCenter = f.head.flatMap { box -> V2? in
+            guard let offset = h.neckOffset else {return nil}
+            // Move from facial features back toward the neck in a profile.
+            return box.center + s*(u*(offset.x-0.15*sin(box.yaw)) + v*offset.y)
+        }
+        let validHead = headCenter.map {simd_distance($0,p.origin) < 0.69*s} ?? false
+        let shoulder = l ?? r
+        let closeShoulder = shoulder.map {simd_distance($0,p.origin)<0.89*s} ?? false
+        let neck=data.point("neck",0.39).flatMap {simd_distance($0,p.origin)<0.51*s ? $0:nil}
+        // Use the last chest or a measured neck as seed. Seed from the
+        // face only after independent chest measurements failed.
+        let seed=refined?.projection.origin ?? center ?? neck ?? p.origin
+        var chest=Chest.sample(mask,at:seed,across:u*s)
+        if chest == nil, validHead,let headCenter {
+            chest=Chest.sample(mask,at:headCenter,across:u*s)
+        }
+        if let c=chest {
+            let ratio=c.width/(s*(h.shirtRatio ?? 1.355))
+            if !(0.405...1.57).contains(ratio) || simd_distance(c.center,p.origin)>0.64*s {chest=nil}
+        }
+        let nearPair = center.map {simd_distance($0,p.origin)<0.54*s} == true &&
+            (pair.map {simd_length($0)<1.40*s && simd_dot($0,u) > -0.16*s} == true)
+        let person = validHead || closeShoulder || nearPair || refined != nil
+        var caps = chest?.midpoint(u,s,h.capDepth ?? 0.17)
+        let connected = !person && f.time-h.identified>2.5 && abs(last.yaw)>0.64 &&
+            chest?.supportsProfile(mask,at:caps ?? p.origin,across:u*s)==true
+        let identified = person || connected ? f.time:h.identified
+        let torso = nearPair || (chest != nil && (person || f.time-identified<3.5))
+        // A residual face rectangle or isolated wrist/shoulder in a blank
+        // image must not keep a stale torso alive. A fresh moving outline
+        // still bridges an extended loss of the profile joints.
+        let alive = refined != nil || torso || (neck != nil && closeShoulder)
+        let seen = alive ? f.time:h.seen
+        let age = f.time-seen
+        if age>0.43 {reset();return nil}
+        let visibility = Float(clipped((0.43-age)/0.34,0,1))
+        let faceSign = data.facing(u,span:s)
+        var turn = h.turn, texture = h.texture, glance = h.frontalGlance
+        // If the wearer was already looking to one side while their shoulders
+        // were square, that stationary glance is not a new body direction.
+        let persistentGlance = abs(glance)>0.40 && glance*faceSign>0 && abs(faceSign)<abs(glance)+0.16
+        let headCue:Float = persistentGlance ? 0:faceSign
+        let observed = refined.map {simd_length($0.projection.right)*320}
+            ?? (nearPair ? pair.map {abs(simd_dot($0,u))}:nil)
+        let anchors = refined?.projection.origin ?? center ?? p.origin
+        var hipScale:Float?, hipAxis:V2?
+        if let a = data.point("left_hip",0.33), let b = data.point("right_hip",0.33),
+           let ratio = h.aspect ?? aspect {
+            let delta = (a+b)*0.5-anchors
+            let scale = simd_length(delta)*ratio
+            if simd_dot(delta,v)>0.62*s, (0.53*s...1.85*s).contains(scale) {
+                hipScale=scale
+                hipAxis=delta/503
+            }
+        }
+        var headScale:Float?
+        if let box = f.head, let ratio = h.headRatio, ratio>0.05, (f.face?.gape ?? 0)<9 {
+            // A profile face rectangle is often shorter than an upright one.
+            // Limit its influence, particularly when the head itself turned.
+            let x = box.size.y/ratio
+            if (0.56*s...1.7*s).contains(x) {
+                headScale = x
+            }
+        } else if let chin = data.chinHeight, let ratio = h.chinRatio, ratio>0.06 {
+            headScale = clipped(chin/ratio,s*0.77,s*1.23)
+        } else if let eyes, let face = f.face, abs(face.yaw)<0.22, eyes>0.10 {
+            headScale = clipped(simd_distance(face.leftEye,face.rightEye)/eyes,0.81*s,1.19*s)
+        }
+        // Use independent lengths to distinguish a change in camera
+        // distance from foreshortening. Do this before interpreting a
+        // narrower shoulder pair as rotation. All terms are absolute pixel
+        // measurements, never incremental resizings of the previous frame.
+        let skull=data.skullScale(h,eyes)
+        let rawSpan=pair.map{simd_length($0)*h.pairedRatio}
+        let garment=chest.flatMap{ c in h.shirtRatio.map{c.width/$0} }
+        let support=skull ?? (abs(faceSign)<0.28 ? headScale:nil)
+        func close(_ a:Float?,_ b:Float?,_ tolerance:Float) -> Bool {
+            guard let a,let b,a.isFinite,b.isFinite,a>0,b>0 else {return false}
+            return abs(a-b)<tolerance*max(a,b)
+        }
+        let supportedWidth=close(rawSpan,support,0.068) || close(rawSpan,hipScale,0.065)
+        let outlineWidth=close(rawSpan,garment,0.043)
+        let movingFace=abs(faceSign)>0.36 || (f.face?.gape ?? 0)>9
+        let reliableCaps=chest?.level != nil && abs(chest?.slope ?? 1)<0.27
+        let shirtSupported=reliableCaps && close(garment,support,0.083)
+        let nearSide=data.nearSide()
+        var distance:Float?, capWeight:Float=0
+        if let rawSpan,let observed,rawSpan>0, nearSide==0,
+           supportedWidth || (outlineWidth && support==nil && hipScale==nil && movingFace && f.head != nil && abs(faceSign)>0.72) {
+            // Follow unfiltered image scale during translation in depth.
+            // At rest let the registered span suppress subpixel jitter.
+            let weight=clipped((abs(rawSpan-s)/s-0.006)*24,0.12,0.90)
+            distance=Self.lerp(observed,rawSpan,weight)
+        }
+        if let garment,let c=chest,shirtSupported,movingFace,abs(last.yaw)<0.32,
+           let midpoint=c.midpoint(u,garment,h.capDepth ?? 0.17) {
+            let direction=unit(u+v*(c.slope ?? 0))
+            let expected=direction*(garment*0.5/h.pairedRatio)
+            let a=l.map{simd_distance($0,midpoint+expected)/garment}
+            let b=r.map{simd_distance($0,midpoint-expected)/garment}
+            // One cap and the opposite shoulder still agree. If one of
+            // Vision's two shoulders slides toward the face, prefer the
+            // measured sleeve caps to the corrupted pair. Let a genuine
+            // shrug through when the shoulder and its cap rise together.
+            let best=min(a ?? 1,b ?? 1),worst=max(a ?? 0,b ?? 0)
+            if best<0.072 && worst>0.037 {
+                capWeight=clipped((worst-0.037)/0.044,0,1)*0.94
+                distance=Self.lerp(distance ?? observed ?? garment,garment,capWeight)
+            } else if observed==nil && best<0.10 {
+                distance=garment
+            }
+        }
+        if observed==nil,shirtSupported,abs(last.yaw)<0.24,distance==nil {
+            distance=garment
+        }
+        // Anchor turns to the last *frontal* scale. Compounding a clipped
+        // per-frame scale estimate still collapses the model during a slow
+        // turn or when Vision shrinks a profile face rectangle.
+        let sideCue = abs(faceSign)>0.24 || abs(last.yaw)>0.31
+        let independent = hipScale ?? headScale
+        let reference:Float
+        if let hipScale {reference = hipScale}
+        else if sideCue {
+            reference = clipped(headScale ?? h.frontalSpan,h.frontalSpan*0.975,h.frontalSpan*1.035)
+        } else {reference = headScale ?? h.frontalSpan}
+        var targetSpan = reference, targetAngle = last.yaw
+        if observed==nil && hipScale==nil {
+            // The size of an opening mouth or a tilting head is not a
+            // measurement of thorax depth. Require a coherent scale change
+            // in both the shirt and face before changing the trunk.
+            targetSpan=s
+            if let c=chest,let garment=h.shirtRatio,let headScale,
+               abs(last.yaw)<0.28,abs(faceSign)<0.26 {
+                let width=c.width/garment
+                if abs(width-headScale)<0.09*s {
+                    targetSpan=clipped(width*0.66+headScale*0.34,0.87*s,1.14*s)
+                }
+            }
+        }
+        let outlineRatio = chest.flatMap {c in h.shirtRatio.map {c.width/($0*max(1,targetSpan))}}
+        let turning = sideCue || (outlineRatio ?? 1)<0.86
+        var foreshortened = false
+        if let distance {
+            targetSpan=distance
+            targetAngle=0
+            turn=Polarity()
+            if abs(last.yaw)>0.35 {glance=0}
+            let facing=close(rawSpan,hipScale ?? support ?? h.frontalSpan,0.022)
+            if facing {
+                glance=Self.lerp(glance,faceSign,Self.gain(dt,0.22))
+            }
+            if facing,let center,abs(last.yaw)<0.23,capWeight<0.2 {
+                texture=GarmentTexture.sample(f,center:center,axis:u,span:distance)
+            }
+        } else if let width = observed {
+            let ratio = clipped(width/max(1,reference),0,1)
+            let compressed = ratio<0.935 && (turning || hipScale != nil || ratio<0.89 && headScale != nil)
+            foreshortened = compressed
+            if compressed {
+                var motion:Float=0
+                if let texture, let center, (0.49...0.93).contains(ratio),
+                   let current=GarmentTexture.sample(f,center:center,axis:u,span:reference) {
+                    motion=texture.displacement(to:current,compression:ratio)
+                }
+                turn.resolve(time:f.time,ratio:ratio,head:headCue,near:data.nearSide(),motion:motion)
+                if turn.sign != 0 {
+                    let cosine = clipped(ratio + 0.055*ratio*ratio,0.055,1)
+                    targetAngle = turn.sign*acos(cosine)
+                } else {targetAngle=0}
+                if independent == nil || (hipScale == nil && turning) {
+                    targetSpan = reference
+                }
+            } else {
+                if ratio>0.95 {
+                    turn=Polarity()
+                    if ratio>0.978,let center,abs(last.yaw)<0.30 {
+                        glance=Self.lerp(glance,faceSign,Self.gain(dt,0.22))
+                        texture=GarmentTexture.sample(f,center:center,axis:u,span:width)
+                    }
+                }
+                targetAngle = 0
+                // A simultaneous change in face and shoulder scale is motion
+                // toward or away from the camera. Follow it without a turn.
+                targetSpan = width
+                if abs(last.yaw)>0.5, width<0.84*s {targetSpan = reference}
+            }
+        } else if alive {
+            let narrow = (outlineRatio ?? 1)<0.91
+            if narrow || abs(last.yaw)>0.30 {
+                turn.resolve(time:f.time,ratio:nil,head:headCue,near:data.nearSide(),motion:0)
+            } else if (outlineRatio ?? 0)>0.96 {turn=Polarity()}
+            let direction=turn.sign
+            if let ratio = outlineRatio, ratio<0.91, direction != 0 {
+                // Fallback ellipse with a finite side-on chest depth.
+                let c = sqrt(max(0,(ratio*ratio-0.29)/0.71))
+                let estimate = direction*acos(clipped(c,0.06,1))
+                targetAngle = Self.lerp(last.yaw,estimate,0.44)
+            } else if let ratio = outlineRatio, ratio>0.96, abs(faceSign)<0.23 {
+                targetAngle = 0
+            }
+            if let only = shoulder, direction != 0 {
+                if let chest {
+                    let x = abs(simd_dot(only-chest.center,u))*2/reference
+                    if x<0.80 && (abs(faceSign)>0.35 || abs(last.yaw)>0.35) {
+                        let single = direction*acos(clipped(x,0.07,1))
+                        targetAngle = Self.lerp(targetAngle,single,0.42)
+                    }
+                }
+            }
+        }
+        let da = clipped(targetAngle-last.yaw,-Float(dt)*6.4,Float(dt)*6.4)
+        let yaw = last.yaw + da*Self.gain(dt,abs(targetAngle-last.yaw)>0.3 ? 0.025:0.063)
+        let tau:Double=distance != nil && abs(targetSpan-s)>0.018*s ? 0.022:
+            (abs(targetSpan-s)>0.075*s ? 0.031:0.087)
+        let span = Self.lerp(s,clipped(targetSpan,0.76*s,1.28*s),Self.gain(dt,tau))
+        if distance != nil {caps=chest?.midpoint(u,span,h.capDepth ?? 0.17)}
+        var axis = u
+        if let q = refined?.projection, (observed ?? 0)>0.54*span {
+            let a = unit(q.right)
+            if simd_dot(a,u)>0.74 {
+                let capAxis=unit(u+v*(chest?.slope ?? 0))
+                let direction=unit(a+(capAxis-a)*capWeight)
+                axis=unit(u+(direction-u)*Self.gain(dt,0.055))
+            }
+        }
+        if refined==nil,let slope=chest?.slope,abs(yaw)<0.58,
+           abs(slope)<0.30, (outlineRatio ?? 0.0)>0.82 {
+            let turn=clipped(slope,-0.14,0.14)*Self.gain(dt,0.18)
+            axis=unit(u+v*turn)
+        }
+        let normal = perpendicular(axis)
+        var aim = p.origin
+        var recovered=false
+        if let q = refined?.projection {aim=q.origin}
+        else if let center, nearPair {aim=center}
+        else if let single = shoulder, closeShoulder {
+            let sign:Float = l == nil ? -1:1
+            let estimate=single-axis*(sign*0.5*span*cos(yaw))
+            if simd_distance(estimate,p.origin)<0.51*s {aim=estimate}
+            if let neck,simd_distance(neck,aim)<0.24*s {
+                aim += (neck-aim)*0.42
+            }
+        } else if let neck {aim=neck}
+        if refined == nil, let c=chest {
+            let lateral=simd_dot(c.center-aim,u)
+            let blend:Float = nearPair ? 0.28:closeShoulder ? 0.64:1
+            aim += u*(lateral*blend)
+            if let caps {
+                let height=simd_dot(caps-aim,v)
+                let consistent=abs(height)<0.19*s && abs(lateral)<0.26*s
+                let alpha:Float = nearPair ? 0.26:closeShoulder && consistent ? 0.57:1.0
+                aim += v*clipped(height,-0.22*s,0.22*s)*alpha
+                // A measured, compatible shoulder and two cap crossings
+                // constrain the torso even when the other joint is hidden.
+                recovered=closeShoulder && consistent && f.personCount==1
+            } else if shoulder==nil,neck==nil,let headCenter,validHead {
+                aim += v*clipped(simd_dot(headCenter-aim,v),-0.10*s,0.10*s)*0.20
+            }
+        }
+        if let caps,capWeight>0 {aim += (caps-aim)*capWeight}
+        let movement = simd_distance(aim,p.origin)/s
+        let alpha = Self.gain(dt,movement>0.069 ? 0.019:0.061)
+        let origin = p.origin + (aim-p.origin)*alpha
+        let k = span/s
+        var down = p.down*k
+        if partial {
+            // A disappearing pelvis should not instantaneously straighten a
+            // leaning spine. Transport its last direction with the shoulders.
+            down = (axis*simd_dot(p.down,u)+normal*simd_dot(p.down,v))*k
+        }
+        if let hipAxis, abs(yaw)>0.24 {
+            down += (hipAxis-down)*Self.gain(dt,0.105)
+        } else if let q = refined?.projection {
+            let basis = q.down
+            if !partial || !foreshortened && abs(yaw)<0.29 {
+                let length = simd_length(basis)
+                let target:V2
+                if partial {
+                    target = normal*clipped(length,0.83*span/320,1.20*span/320)
+                } else {
+                    target = basis
+                }
+                let tau = partial && f.time-h.fullTime<0.55 ? 0.80:0.105
+                down += (target-down)*Self.gain(dt,tau)
+            }
+        }
+        let q = Projection(origin:origin,right:axis*(span/320),down:down)
+        let shift = origin-p.origin
+        func move(_ point:V2) -> V2 {origin + (point-p.origin)*k}
+        var j = refined?.joints ?? f.joints
+        var times = h.limbTime
+        for side in ["left_","right_"] {
+            let sign:Float = side == "left_" ? 1:-1
+            let sh = (origin+axis*(sign*span*0.5*cos(yaw)))/data.size
+            let key = side+"shoulder"
+            j[key] = Landmark(x:Double(sh.x),y:Double(sh.y),confidence:f.joints[key]?.confidence ?? 0.45)
+            let ext = side+"elbow_extended"
+            if j[ext]==nil,abs(yaw)<0.72,let mask,let c=chest,
+               c.level != nil, j[side+"elbow"] == nil,j[side+"wrist"] == nil,
+               let end=mask.croppedArm(start:sh*data.size,across:axis*span,side:sign,size:data.size,priorSlope:nil) {
+                j[ext]=Landmark(x:Double(end.x/data.size.x),y:Double(end.y/data.size.y),confidence:0.37)
+            }
+            if abs(yaw)>0.74 {j[ext]=nil}
+            else if j[ext] != nil {times[ext]=f.time}
+            else if j[side+"elbow"] == nil, let old = last.joints[ext], let time = times[ext], f.time-time<0.16 {
+                let point = move(V2(Float(old.x),Float(old.y))*data.size)
+                if point.y>data.size.y+span*0.068 {
+                    j[ext] = Landmark(x:Double(point.x/data.size.x),y:Double(point.y/data.size.y),confidence:old.confidence)
+                }
+            }
+            for part in ["elbow","wrist","hip","knee","ankle"] {
+                let name = side+part
+                if j[ext] != nil && (part == "elbow" || part == "wrist") {continue}
+                if let observed = j[name], observed.confidence > 0.30 {times[name] = f.time;continue}
+                guard let old = last.joints[name],let time = times[name], f.time-time<0.21 else {continue}
+                let xy = move(V2(Float(old.x),Float(old.y))*data.size)
+                if mask?.inside(xy) == false {continue}
+                let point = xy/data.size
+                j[name] = Landmark(x:Double(point.x),y:Double(point.y),confidence:old.confidence)
+            }
+        }
+        // If Vision's dense fit drops but body eyes still follow a nod,
+        // transport the face on their common motion, not on the sternum.
+        var faceShift=shift
+        if f.face==nil, f.head==nil, let a=data.point("left_eye",0.42),let b=data.point("right_eye",0.42),
+           let l=last.joints["left_eye"],let r=last.joints["right_eye"] {
+            let dl=a-V2(Float(l.x),Float(l.y))*data.size
+            let dr=b-V2(Float(r.x),Float(r.y))*data.size
+            if simd_distance(dl,dr)<0.052*span,simd_length(dl+dr)<0.34*span {
+                faceShift=(dl+dr)*0.5
+            }
+        }
+        let face = Self.smoothFace(f.face,prior:last.face,age:f.time-h.faceTime,dt:dt,span:span,
+                                   shift:faceShift,box:f.head,previous:last.head)
+        var head = f.head
+        if head == nil, f.time-h.headTime<0.26, let box = last.head {
+            head = HeadBox(center:box.center+faceShift,size:box.size*k,yaw:box.yaw,pitch:box.pitch)
+        }
+        let pose = TrackingFit(projection:q,joints:j,yaw:yaw,partial:partial || refined == nil,
+                               bridging:refined == nil && !recovered,opacity:visibility,face:face,head:head)
+        var state = Tracked(pose:pose,size:data.size,time:f.time,seen:seen,identified:identified,
+                          fullTime:partial ? h.fullTime:f.time,
+                          faceTime:f.face == nil ? h.faceTime:f.time,headTime:f.head == nil ? h.headTime:f.time,
+                          limbTime:times,frontalSpan:h.frontalSpan,aspect:h.aspect,headRatio:h.headRatio,chinRatio:h.chinRatio,
+                          orbitalRatio:h.orbitalRatio,maxillaRatio:h.maxillaRatio,pairedRatio:h.pairedRatio,
+                          neckOffset:h.neckOffset,shirtRatio:h.shirtRatio,capDepth:h.capDepth,turn:turn,frontalGlance:glance,texture:texture)
+        if let distance {
+            // A slowly narrowing shoulder pair with steady facial dimensions
+            // is the beginning of a turn. Retain the independent upper bound.
+            let correcting=close(distance,support,0.10) ? support:hipScale
+            let reference=(correcting.map{max(distance,$0)} ?? distance)
+            state.frontalSpan=Self.lerp(h.frontalSpan,reference,Self.gain(dt,0.049))
+        }
+        if refined != nil, !foreshortened, abs(yaw)<0.23, abs(targetAngle)<0.24, capWeight<0.20 {
+            let rate = Self.gain(dt,1.4)
+            if distance==nil && (!sideCue || span > h.frontalSpan) {
+                let tau = independent == nil ? 0.68:0.16
+                state.frontalSpan = Self.lerp(h.frontalSpan,span,Self.gain(dt,tau))
+            }
+            if !partial {state.aspect = Self.learn(h.aspect,span/(simd_length(down)*503),rate)}
+            if let box = f.head, abs(box.yaw)<0.34, (f.face?.gape ?? 0)<9 {
+                state.headRatio = Self.learn(h.headRatio,box.size.y/span,rate)
+                let delta = (origin-box.center)/span, offset = V2(simd_dot(delta,axis),simd_dot(delta,normal))
+                state.neckOffset = h.neckOffset.map{$0+(offset-$0)*rate} ?? offset
+            }
+            if !movingFace,let rawSpan,close(rawSpan,span,0.045),close(span,s,0.01) {
+                if let d=data.orbits {state.orbitalRatio=Self.learn(h.orbitalRatio,d/span,rate)}
+                if let d=data.maxilla {state.maxillaRatio=Self.learn(h.maxillaRatio,d/span,rate)}
+                state.pairedRatio=clipped(Self.learn(h.pairedRatio,h.pairedRatio*span/rawSpan,rate),0.91,1.09)
+            }
+            if let chin = data.chinHeight {state.chinRatio = Self.learn(h.chinRatio,chin/span,rate)}
+            if let chest {
+                state.shirtRatio = Self.learn(h.shirtRatio,chest.width/span,rate)
+                if let level=chest.level,(0.07...0.27).contains(level/span) {
+                    state.capDepth=Self.learn(h.capDepth,level/span,rate)
+                }
+            }
+        }
+        previous = state
+        return pose
+    }
+    private static func smoothFace(_ face:FaceFit?,prior:FaceFit?,age:Double,dt:Double,span:Float,
+                                   shift:V2,box:HeadBox?,previous:HeadBox?) -> FaceFit? {
+        guard let old=prior,age<0.17 else {return face}
+        guard let f=face else {
+            if let box,let previous {
+                let move=box.center-previous.center
+                guard abs(box.yaw-old.yaw)<0.24,abs(box.pitch-old.pitch)<0.22,
+                      simd_length(move)<0.22*span,
+                      abs(box.size.y-previous.size.y)<0.12*span else {return nil}
+                return old.moved(by:move)
+            }
+            return old.moved(by:shift)
+        }
+        let movement=max(simd_distance(f.leftEye,old.leftEye),simd_distance(f.rightEye,old.rightEye))/span
+        let fast=movement>0.025 || abs(f.yaw-old.yaw)>0.08 || abs(f.pitch-old.pitch)>0.07
+        let a=gain(dt,fast ? 0.012:0.039)
+        var result=f.mixed(with:old,alpha:a)
+        result.gape=lerp(old.gape,f.gape,gain(dt,abs(f.gape-old.gape)>5 ? 0.013:0.026))
+        return result
+    }
+}
