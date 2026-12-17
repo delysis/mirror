@@ -16,6 +16,7 @@ struct Trunk {
     var depth: [Float?]
     var support: Float
     var levelObserved=false
+    var backBend:Float?
     var spatialLevel:Float?
     var pelvicRock:Float? = nil
     var pelvicDepth:Float? = nil
@@ -31,6 +32,7 @@ struct Motion {
     private var span:Float=0
     private var time:Double=0
     private var seen:Double = -.infinity
+    private var backSeen:Double = -.infinity
     private var frontal:Float?
     private var referenceLength:Float?
     private var lastDepth:Double = -.infinity
@@ -353,6 +355,14 @@ struct Motion {
                         hipRoll:hipRoll,hipYaw:pairedHip ?? clipped(hipYaw,-1.49,1.49),hipScale:size,
                         waist:waist,spineLength:fittedLength*width,depth:depth,support:confidence,
                         levelObserved:levelObserved,spatialLevel:spatialLevel)
+        // A missing cut is not evidence of a straight back. Carry the last
+        // local curve briefly through a crossing arm, then ease it out.
+        let current=source == nil || (liveLandmarks && source?.mask != nil)
+        let contour=Rig.backBend(map,current ? mask:nil,p.origin,center,width,heading,shape?.bands)
+        let last=old?.backBend ?? 0
+        if contour != nil {backSeen=t}
+        let target=contour ?? (t-backSeen<0.23 ? last:0)
+        state.backBend=last+(target-last)*gain(contour != nil ? 0.09:0.20)
         let posture=Bone.rotation(roll,heading,pitch)
         for i in 0...1 {
             let side=i==0 ? "right_":"left_",sign:Float=i==0 ? -1:1

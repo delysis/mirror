@@ -38,6 +38,37 @@ struct SharedBody {
         var origin:CameraPoint
         var headZoom:Float=1
         var faceTime:Double?
+        var optics:CameraOptics?
+        var opticalTime:Double?
+        var perspectiveWeight:Float=0
+        // Keep short detector gaps from alternating between two lens
+        // models. Change only the view, never the dimensions of the rig.
+        mutating func calibrate(_ f:PoseFrame,prior:Lens?,dt:Float) {
+            let size=V2(Float(f.width),Float(f.height))
+            let old=prior?.optics?.size==size ? prior:nil
+            if let o=f.optics,o.size==size,abs(o.focal.y/o.focal.x-1)<0.03,
+               (o.inferredAt ?? f.time)<=f.time {
+                optics=o
+                opticalTime=o.inferredAt ?? f.time
+            } else if let old {
+                optics=old.optics
+                opticalTime=old.opticalTime
+            }
+            guard let t=opticalTime else {return}
+            let target:Float=(0...0.32).contains(f.time-t) ? 1:0
+            let w=old?.perspectiveWeight ?? (prior==nil ? target:0)
+            perspectiveWeight=w+clipped(target-w,-dt*4,dt*6)
+            if perspectiveWeight==0 && target==0 {optics=nil;opticalTime=nil}
+        }
+        // Fade the inverse focal length and pixel aspect together. All
+        // consumers use the same principal point, chest anchor and age.
+        var calibrated:PairedProjection.Lens? {
+            guard let optics,perspectiveWeight>0.0001 else {return nil}
+            let fx=optics.focal.x/perspectiveWeight
+            let aspect=1+(optics.focal.y/optics.focal.x-1)*perspectiveWeight
+            return PairedProjection.Lens(anchor:V2(origin.x,origin.y),principal:optics.center,
+                                         focal:V2(fx,fx*aspect),scale:k)
+        }
         init(_ rig:Rig,angle:Float) {
             k=rig.scale
             reach=rig.reach
@@ -54,7 +85,17 @@ struct SharedBody {
         mutating func registerEyes(_ view:Rig,_ body:Rig) {
             guard view.transforms[1].active,body.transforms[1].active else {return}
             let model=body.transforms[1].camera(SharedBody.eye,1)
-            origin=view.transforms[1].camera(SharedBody.eye,k)-rotation.act(model)*k
+            let target=view.transforms[1].camera(SharedBody.eye,k)
+            let delta=rotation.act(model)*k
+            origin=target-delta
+            if let lens=calibrated {
+                // Invert project() at the eye depth. The observed midpoint
+                // is a pixel, while origin is on the affine chest plane.
+                let h=max(0.45,1+delta.z/lens.focal.x)
+                let pixel=lens.principal+(V2(target.x,target.y)-lens.principal)*h
+                origin.x=pixel.x-delta.x
+                origin.y=pixel.y-delta.y*lens.focal.y/lens.focal.x
+            }
         }
         // A close face and the shoulder plane are at different ranges.
         // Only accept a larger apparent eye span when the face rectangle
@@ -76,19 +117,23 @@ struct SharedBody {
             }
             // The pose detector can keep both eyes through a brief gap in
             // dense landmarks. Carry the last verified lens ratio only.
-            if frame.face==nil,let prior,let t=prior.faceTime,(0...0.36).contains(frame.time-t),
+            if frame.face==nil,let prior,let t=prior.faceTime,(0...2.0).contains(frame.time-t),
                let l=frame.joints["left_eye"],let r=frame.joints["right_eye"],
                min(l.confidence,r.confidence)>0.4,l.x>r.x {
-                headZoom=prior.headZoom
-                faceTime=t
-                return
+                let spacing=Float(l.x-r.x)*Float(frame.width)
+                let expected=60.84*breadth*prior.headZoom*k/Float(trim.width)
+                if frame.time-t<=0.36 || abs(spacing/expected-1)<0.075 {
+                    headZoom=prior.headZoom
+                    faceTime=t
+                    return
+                }
             }
             let previous=prior?.headZoom ?? 1
             headZoom=previous+(gain-previous)*(1-exp(-dt/0.09))
             // An arm lift can move the inferred sternum down in a chest
             // crop. Recenter this lens only by the vertical residual common
             // to the observed shoulder pair and the eyes, never one alone.
-            guard gain>1,let face=frame.face,trim.y==0 else {return}
+            guard calibrated==nil,gain>1,let face=frame.face,trim.y==0 else {return}
             let axes=BodyAxes(frame)
             guard axes.hip.middle==nil,axes.chest.quality>0.4,let center=axes.chest.middle else {return}
             func y(_ index:Int,_ p:CameraPoint)->Float {
@@ -102,39 +147,47 @@ struct SharedBody {
         }
         func project(_ body:Rig,_ plate:Plate)->Rig {
             var rig=body.converted(to:k,rotation:rotation,translation:origin)
-            if headZoom>1.001,rig.transforms[1].active {
+            if let lens=calibrated {
+                rig.perspective=V4(lens.principal.x,lens.principal.y,origin.z,1/lens.focal.x)
+                rig.verticalLens=V2(lens.anchor.y,lens.focal.y/lens.focal.x)
+            }
+            let zoom=1+(headZoom-1)*(1-perspectiveWeight)
+            if zoom>1.001,rig.transforms[1].active {
                 let top=Rig.discs[0]
                 let pivot=rig.transforms[1].point(top.x,top.z,y:top.y)
                 // Project the skull and hinged jaw together about C1.
                 // World dimensions and the other lens remain unchanged.
                 for i in [1,25] {
                     let b=rig.transforms[i]
-                    var projected=b.pivoted(pivot,0,.zero,headZoom)
+                    var projected=b.pivoted(pivot,0,.zero,zoom)
                     projected.side.z=b.side.z
                     rig.transforms[i]=projected
                 }
             }
             rig.finishSurfaces(plate)
             let bones=rig.transforms
-            func image(_ i:Int,_ p:CameraPoint)->V2 {bones[i].point(p.x,p.z,y:p.y)}
+            func image(_ i:Int,_ p:CameraPoint)->V2 {rig.pixel(bones[i],p.x,p.z,y:p.y)}
             rig.guides=[image(28,Rig.glenohumeral[0]),image(29,Rig.glenohumeral[1]),
                         image(0,SharedBody.chest),image(130,SharedBody.pelvis)]
             // Shared fingers have their scanned dimensions again. Reapply
             // the lens magnification at draw time, around the fused wrist.
             for i in 0...1 where reach[i].w>0 {
-                rig.reach[i]=reach[i]
-                rig.reach[i].z=reach[i].y
+                rig.reach[i]=reach[i]+(V4.one-reach[i])*perspectiveWeight
+                rig.reach[i].z=rig.reach[i].y
             }
             for i in 0...1 where bones[12+i].active {
                 let s:Float=i==0 ? -1:1
                 let p=bones[12+i].camera(CameraPoint(212*s,-69,1040),k)
                 let q=bones[12+i].camera(CameraPoint(252*s,-116,810),k)
                 let shoulder=bones[10+i].camera(Rig.glenohumeral[i],k)
-                if shoulder.z-q.z>60*k && reach[i].y>1 {
+                if shoulder.z-q.z>60*k && rig.reach[i].y>1 {
                     let t=clipped((shoulder.z-p.z)/(shoulder.z-q.z),0,1)
-                    rig.reach[i].x=1/(1-t*(1-1/reach[i].y))
+                    rig.reach[i].x=1/(1-t*(1-1/rig.reach[i].y))
                 }
-                if p.z<80*k {rig.arms[i]=V4(p.x,p.y,q.x,q.y)}
+                if p.z<80*k {
+                    let elbow=rig.projected(p),wrist=rig.projected(q)
+                    rig.arms[i]=V4(elbow.x,elbow.y,wrist.x,wrist.y)
+                }
             }
             return rig
         }
@@ -161,6 +214,66 @@ struct SharedBody {
     }
     private static func limited(_ delta:CameraPoint,_ length:Float)->CameraPoint {
         delta*min(1,length/max(0.001,simd_length(delta)))
+    }
+
+    // In profile the near shoulder projects higher just because it is
+    // closer. Subtract the effect of depth before interpreting the line
+    // as roll. A matching eye line in the other view disambiguates the
+    // labels. A head tilt alone cannot move the trunk.
+    private static func profileRoll(_ front:PoseFrame,_ other:PoseFrame,
+                                    _ lens:Lens,_ offset:Float,_ mac:inout Lens)->Float? {
+        guard let k=lens.calibrated,abs(cos(offset))<0.25,
+              abs(front.time-other.time)<0.09 else {return nil}
+        let shoulders=BodyAxes(other).chest
+        guard shoulders.quality>0.55,let d=shoulders.line,let a=shoulders.middle,
+              abs(d.x)<0.39*k.scale*320 else {return nil}
+        let parallax=(a.y-k.principal.y)/k.focal.y*sin(offset)
+        let height=d.y*k.focal.x/(320*k.scale*k.focal.y)
+        guard abs(height)<0.85 else {return nil}
+        let angle=asin(height/hypot(1,parallax))+atan(parallax)
+        guard abs(angle)<0.72 else {return nil}
+        if let face=front.face,abs(face.yaw)<0.30,abs(face.pitch)<0.34 {
+            let eyes=face.leftEye-face.rightEye
+            if eyes.x>12 && abs(angle-atan2(eyes.y,eyes.x))<0.14 {return angle}
+        }
+        // With one shoulder beyond the top of the front image, the
+        // visible shoulder and both hips independently constrain roll.
+        let axes=BodyAxes(front)
+        guard axes.chest.line==nil,axes.hip.quality>0.55,let hip=axes.hip.middle,
+              let width=axes.hip.line?.x,width>0.39*320*mac.k,
+              abs(d.x)<0.18*k.scale*320 else {return nil}
+        for sign:Float in [-1,1] {
+            let key=sign<0 ? "right_shoulder":"left_shoulder"
+            guard let j=front.joints[key],j.confidence>0.55 else {continue}
+            let p=V2(Float(j.x)*Float(front.width),Float(j.y)*Float(front.height))
+            let half=V2(cos(angle),sin(angle))*(sign*160*mac.k)
+            let center=p-half,up=center-hip
+            guard center.y-half.y<12,abs(atan2(up.x,-up.y)-angle)<0.15,
+                  (0.75...1.25).contains(simd_length(up)/(504*mac.k)) else {continue}
+            mac.origin.x=center.x
+            mac.origin.y=center.y
+            return angle
+        }
+        return nil
+    }
+
+    // Reconstruct the superior axis before limiting angular speed. In a
+    // deep hinge the front vertical baseline vanishes and can even reverse.
+    // The lateral camera still sees a signed, nearly full-length chord.
+    private static func hinge(front:BodyAxes?,side:BodyAxes,offset:Float,
+                              spans:V2,ratio:Float)->CameraPoint? {
+        guard let chord=side.profileChord(offset) else {return nil}
+        if let width=side.chest.line,abs(width.x)>0.63*spans.y {return nil}
+        let delta=chord.top-chord.bottom,span=simd_length(delta)
+        guard (0.55...1.45).contains(span/(spans.y*ratio)),abs(delta.x)>0.48*span else {return nil}
+        let ray=delta/span
+        var x:Float=0
+        if let f=front,let a=f.chest.middle,let b=f.hip.middle,
+           min(f.chest.quality,f.hip.quality)>0.37 {
+            x=clipped((a.x-b.x)/(spans.x*ratio),-0.60,0.60)
+        }
+        let z=(x*cos(offset)-ray.x)/sin(offset)
+        return simd_normalize(CameraPoint(x,ray.y,z))
     }
 
     // Shortest rotation on SO(3). The sign of a quaternion and the branch
@@ -245,9 +358,38 @@ struct SharedBody {
         model.limbs=primary.limbs
 
         let qa=frontBody ? Float(1):0, qb=sideBody ? Float(1):0
+        left.calibrate(front,prior:old==nil ? nil:previous?.mac,dt:dt)
+        right.calibrate(other,prior:old==nil ? nil:previous?.phone,dt:dt)
         let hip=Self.pelvis,eyes=Self.eye
         let priorChest=old?.transforms[0].orientation(1)
-        let observedChest=primary.transforms[0].orientation(1)
+        var observedChest=primary.transforms[0].orientation(1)
+        let hinge=sideBody && onlyPhone != false ? Self.hinge(
+            front:frontBody ? BodyAxes(front):nil,side:BodyAxes(other),offset:offset,
+            spans:V2(main.scale,side.scale)*320,ratio:shape?.torsoLength ?? 1.575):nil
+        let cropped=BodyAxes(front).chest.line==nil
+        let roll = cropped && sideBody && hinge==nil ?
+            Self.profileRoll(front,other,right,offset,&left):nil
+        // A bridging local fit can still have three fresh torso landmarks.
+        // Let the corroborated crop restore the lens, without promoting the
+        // old monocular pose to a new whole-body measurement.
+        let cropAnchor=roll != nil && BodyAxes(front).hip.quality>0.55 &&
+            (front.joints["left_shoulder"] != nil || front.joints["right_shoulder"] != nil)
+        let projection=(frontBody || cropAnchor) && sideBody && onlyPhone==nil ?
+            PairedProjection(front,other,offset:offset,mac:left.calibrated,phone:right.calibrated,
+                             supportedCrop:cropAnchor):nil
+        if let roll {
+            let up=observedChest.act(CameraPoint(0,0,1))
+            if up.y < -0.70 {
+                observedChest=simd_quatf(angle:roll-atan2(up.x,-up.y),axis:CameraPoint(0,0,1))*observedChest
+            }
+        }
+        if let hinge {
+            let up=observedChest.act(CameraPoint(0,0,1))
+            let weight=clipped((abs(hinge.z)-0.44)/0.26,0,1)
+            let swing=simd_quatf(from:up,to:hinge)
+            let identity=simd_quatf(angle:0,axis:CameraPoint(1,0,0))
+            observedChest=simd_slerp(identity,swing,weight)*observedChest
+        }
         var chestQ=observedChest
         if let priorChest {
             chestQ=priorChest
@@ -275,7 +417,21 @@ struct SharedBody {
         }
         let ha=hipWeight(front,qa),hb=hipWeight(other,qb)
         let pa=a.transforms[130].camera(hip,1),pb=b.transforms[130].camera(hip,1)
-        let measured=ha+hb>0 ? Self.locate(pa,pb,offset,ha,hb):primary.transforms[130].camera(hip,1)
+        var measured=ha+hb>0 ? Self.locate(pa,pb,offset,ha,hb):primary.transforms[130].camera(hip,1)
+        if roll != nil && ha==0 {
+            // Only the depth along the surviving camera ray is unknown.
+            let ray=CameraPoint(sin(offset),0,cos(offset))
+            let expected=chestQ.act(CameraPoint(0,0,-504*length))
+            measured+=ray*simd_dot(expected-measured,ray)
+        }
+        if let projection,let l=BodyAxes(front).hip.middle,let r=BodyAxes(other).hip.middle,
+           let stereo=projection.locate(l,r),abs(simd_length(stereo)/(504*length)-1)<0.16 {
+            measured+=(stereo-measured)*0.7
+        }
+        if let hinge {
+            let weight=clipped((abs(hinge.z)-0.5)/0.36,0,1)
+            measured+=(-hinge*(504*length)-measured)*weight
+        }
         let priorCenter=old.map { $0.transforms[0].orientation(1).inverse.act($0.transforms[130].camera(hip,1)) }
         let center=chestQ.act(Self.chord(chestQ.inverse.act(measured),rest:-504*length,
                               cone:0.93,lower:0.82,upper:1.07,prior:priorCenter,travel:1150*dt))
@@ -360,7 +516,16 @@ struct SharedBody {
             model.chain(7,24,neckBase,sacrum,chestQ,pelvisQ,1,1,correction)
         }
         model.transforms[24]=model.transforms[109]
-        model.mergeLimbs(a,b,offset:offset,front:front,side:other,previous:old,dt:max(0,Float(elapsed)))
+        // If one trunk drops out, its partner can still constrain a
+        // visible wrist on a single ray. Never triangulate with a held fit.
+        var single:(phone:Bool,lens:PairedProjection.Lens)?
+        if projection==nil,frontBody != sideBody,
+           let lens=sideBody ? right.calibrated:left.calibrated,
+           lens.supported(by:sideBody ? other:front,yaw:sideBody ? offset:0) {
+            single=(sideBody,lens)
+        }
+        model.mergeLimbs(a,b,offset:offset,front:front,side:other,previous:old,dt:max(0,Float(elapsed)),
+                         projection:projection,single:single)
         if frontBody && model.transforms[1].active {
             left.focus(front,body:model,breadth:breadth,trim:trim,prior:old==nil ? nil:previous?.mac,dt:dt)
         }

@@ -73,15 +73,15 @@ struct Exposure {
         let last=plate == .head ? 7:24
         for i in 0..<last where b[106+i].active {
             let joint=Rig.discs[i],next=Rig.discs[i+1],m=b[106+i]
-            line(m.point(joint.x,joint.z,y:joint.y),m.point(next.x,next.z,y:next.y),0)
+            line(rig.pixel(m,joint.x,joint.z,y:joint.y),rig.pixel(m,next.x,next.z,y:next.y),0)
         }
         if let f=frame {
             if let face=f.face,b[1].active,plate.showsLimbs || plate == .head {
-                fit(face.leftEye,b[1].point(29.76,1517.74,y:-161.16))
-                fit(face.rightEye,b[1].point(-31.08,1517.74,y:-161.16))
-                fit(face.anchors?.nose,b[1].point(-0.66,1487.74,y:-200.16))
-                fit(face.anchors?.upperLip,b[1].point(-0.66,1456.74,y:-188.16))
-                fit(face.chin,b[25].point(-0.66,1415.74,y:-177.16))
+                fit(face.leftEye,rig.pixel(b[1],29.76,1517.74,y:-161.16))
+                fit(face.rightEye,rig.pixel(b[1],-31.08,1517.74,y:-161.16))
+                fit(face.anchors?.nose,rig.pixel(b[1],-0.66,1487.74,y:-200.16))
+                fit(face.anchors?.upperLip,rig.pixel(b[1],-0.66,1456.74,y:-188.16))
+                fit(face.chin,rig.pixel(b[25],-0.66,1415.74,y:-177.16))
             }
             if plate != .head {
                 let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:f.joints)
@@ -90,13 +90,13 @@ struct Exposure {
                     // even when both hip sockets coincide in profile.
                     let hip=b[130]
                     if paired || showLevel {
-                        line(hip.point(-87,811,y:-80),hip.point(87,811,y:-80),0)
+                        line(rig.pixel(hip,-87,811,y:-80),rig.pixel(hip,87,811,y:-80),0)
                     }
-                    let from=hip.point(0,848,y:-154),to=hip.point(0,848,y:1)
+                    let from=rig.pixel(hip,0,848,y:-154),to=rig.pixel(hip,0,848,y:1)
                     if let travel=profileTravel,simd_length(from-to)>rig.scale*105 {
                         // Dashed neutral axis follows the shoulder frame,
                         // while the solid line belongs to the actual pelvis.
-                        let center=hip.point(0,811,y:-80)
+                        let center=rig.pixel(hip,0,811,y:-80)
                         let neutral=center-V2(travel,37*rig.scale)
                         let half=V2(0.5*simd_length(from-to),0)
                         line(neutral-half,neutral+half,3)
@@ -116,15 +116,15 @@ struct Exposure {
                     if plate == .back {
                         let collar=b[26+i],blade=b[28+i]
                         let sc=Rig.sternoclavicular[i],ac=Rig.acromioclavicular[i]
-                        line(collar.point(sc.x,sc.z,y:sc.y),collar.point(ac.x,ac.z,y:ac.y),0)
+                        line(rig.pixel(collar,sc.x,sc.z,y:sc.y),rig.pixel(collar,ac.x,ac.z,y:ac.y),0)
                         // Medial and inferior extrema measured on each mesh.
-                        let medial=i==0 ? blade.point(-57.0625,1298,y:-10.9375):blade.point(57.0625,1300.0625,y:-11.4375)
-                        let tip=blade.point(i==0 ? -94.4375:94.625,1183.9375,y:-5.25)
+                        let medial=i==0 ? rig.pixel(blade,-57.0625,1298,y:-10.9375):rig.pixel(blade,57.0625,1300.0625,y:-11.4375)
+                        let tip=rig.pixel(blade,i==0 ? -94.4375:94.625,1183.9375,y:-5.25)
                         line(medial,medial,2);line(tip,tip,2)
                     }
-                    fit(map.joint(name+"hip"),b[130].point(87*side,811,y:-80))
-                    if b[16+i].active {fit(map.joint(name+"knee"),b[16+i].point(73*side,374,y:-82))}
-                    if b[18+i].active {fit(map.joint(name+"ankle"),b[18+i].point(74*side,-3,y:-74))}
+                    fit(map.joint(name+"hip"),rig.pixel(b[130],87*side,811,y:-80))
+                    if b[16+i].active {fit(map.joint(name+"knee"),rig.pixel(b[16+i],73*side,374,y:-82))}
+                    if b[18+i].active {fit(map.joint(name+"ankle"),rig.pixel(b[18+i],74*side,-3,y:-74))}
                 }
             }
         }
@@ -132,15 +132,16 @@ struct Exposure {
     }
 
     func framing(_ size:V2,_ src:V2) -> Framing {
-        if !scanning,plate == .head,let head=rig?.transforms[1],head.active {
+        if !scanning,plate == .head,let rig,rig.transforms[1].active {
             // Include the depth component, so nodding cannot shrink the
             // inferred skull and make the close-up zoom in on an open jaw.
-            let dz=head.depth.z*(rig?.scale ?? 1)
-            let length=sqrt(simd_length_squared(head.dz)+dz*dz)
-            return Framing(view:size,source:src,focus:head.point(0,1510,y:-97),
+            let head=rig.transforms[1],dz=head.depth.z*rig.scale
+            let center=head.camera(CameraPoint(0,-97,1510),rig.scale)
+            let length=sqrt(simd_length_squared(head.dz)+dz*dz)*rig.lensGain(center.z)
+            return Framing(view:size,source:src,focus:rig.projected(center),
                            portrait:max(12,length*215))
         }
-        return Framing(view:size,source:src,focus:scanning ? nil:focus,paired:paired,centerX:rig.map{$0.transforms[0].point(0,1315,y:-77).x})
+        return Framing(view:size,source:src,focus:scanning ? nil:focus,paired:paired,centerX:rig.map{$0.pixel($0.transforms[0],0,1315).x})
     }
 
     func setup(_ size: V2) -> (Rig?, V2) {
@@ -163,7 +164,8 @@ private struct Uniforms {
     var dims, fit, controls, shoulders, midline: V4
     var modes,leftArm,rightArm,lamp: V4
     var beam,field,practice,axis:V4
-    var leftReach,rightReach:V4
+    var leftReach,rightReach,perspective,coverReach:V4
+    var verticalLens:V2
 }
 
 private struct Atlas {
@@ -329,8 +331,20 @@ final class Renderer {
         var lamp=rig.map{light.position($0,layout)} ?? V4.zero
         let power:Float=e.plate == .radiant && heart.active && !e.scanning ? e.power*light.strength:0
         lamp.w=power
-        let crown=layout.offset+layout.k*bones[1].point(0,1632,y:-86)
-        let root=layout.offset+layout.k*bones[130].point(0,746,y:-82)
+        let crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
+        let root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
+        func cover(_ i:Int)->V2 {
+            guard let rig else {return .one}
+            let residual=V2(rig.reach[i].x,rig.reach[i].y)
+            guard rig.perspective.w>0 else {return residual}
+            // The arm matte still needs the projected endpoint radii.
+            // Calibrated vertices themselves take the lens only once.
+            let bone=bones[12+i]
+            let elbow=bone.camera(CameraPoint(i==0 ? -212:212,-69,1040),rig.scale)
+            let wrist=bone.camera(EndAtlas.wrist[i],rig.scale)
+            return residual*V2(rig.lensGain(elbow.z),rig.lensGain(wrist.z))
+        }
+        let left=cover(0),right=cover(1)
         let ray=rig.map{light.direction($0)} ?? V4.zero
         var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,1),
                        controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
@@ -340,7 +354,9 @@ final class Renderer {
                        field:V4(light.opposite,light.lens,light.surround,light.guided ? 1:0),
                        practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
                        axis:V4(crown.x,crown.y,root.x,root.y),
-                       leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one)
+                       leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one,
+                       perspective:rig?.perspective ?? .zero,coverReach:V4(left.x,left.y,right.x,right.y),
+                       verticalLens:rig?.verticalLens ?? V2(0,1))
         if e.pinned,let markers=rig?.guides,markers.count==4 {
             u.controls.z=1
             u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)

@@ -3,19 +3,27 @@ import SwiftUI
 import simd
 
 private struct Match {
+    // Only a validated, contemporaneous mask belongs in the measurement
+    // frame. Substitute a held matte at the final presentation boundary.
     var frame:PoseFrame
+    var displayMask:CVPixelBuffer?
     var fit:TrackingFit?
     var envelope:HeadEnvelope?
     var trunk:Trunk?
     var standing:StandingSample?
-    var currentMask:Bool
     var excursion:Float
+
+    var displayFrame:PoseFrame {
+        var image=frame
+        image.mask=displayMask
+        return image
+    }
 
     // A late image stays in its own pane. It cannot provide joints, a
     // previous face, or a silhouette to the still-moving mannequin.
     var withoutEvidence:Match {
         let blank=PoseFrame(pixelBuffer:frame.pixelBuffer,time:frame.time,personCount:0,joints:[:])
-        return Match(frame:blank,currentMask:false,excursion:0)
+        return Match(frame:blank,excursion:0)
     }
 
     // Keep the raw observations available to calibration and diagnostics.
@@ -47,7 +55,8 @@ private struct Match {
             }
         }
         result.frame=PoseFrame(pixelBuffer:frame.pixelBuffer,time:frame.time,personCount:frame.personCount,
-                               joints:raw,mask:frame.mask,face:frame.face,head:frame.head,extremities:ends)
+                               joints:raw,mask:frame.mask,face:frame.face,head:frame.head,extremities:ends,
+                               spatial:frame.spatial,optics:frame.optics)
         result.fit=TrackingFit(projection:fit.projection,joints:joints,yaw:fit.yaw,partial:fit.partial,
                                bridging:fit.bridging,opacity:fit.opacity,face:fit.face,head:fit.head)
         return result
@@ -142,7 +151,7 @@ private struct DeskShoulders {
         var joints=f.joints
         joints[name]=Landmark(x:Double(x/size.x),y:mark.y,confidence:mark.confidence)
         return PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:f.personCount,joints:joints,
-                         mask:f.mask,face:f.face,head:f.head,extremities:f.extremities,spatial:f.spatial)
+                         mask:f.mask,face:f.face,head:f.head,extremities:f.extremities,spatial:f.spatial,optics:f.optics)
     }
 }
 
@@ -258,11 +267,11 @@ final class Session:ObservableObject {
     }
     /// Use only this frame's evidence, never the matte held for a fade.
     /// The reference lives for this camera session and profile direction.
-    private func profileRock(_ f:PoseFrame,_ fit:TrackingFit?,reference:Bool)->Float? {
+    private func profileRock(_ f:PoseFrame,_ fit:TrackingFit?,reference:Bool,hipCenter:V2?=nil)->Float? {
         if reference {measuringRock=true}
         guard measuringRock else {return nil}
-        let seam=belt.update(f,fit,reference:reference)
-        let outline=contour.update(f,fit,reference:reference)
+        let seam=belt.update(f,fit,reference:reference,hipCenter:hipCenter)
+        let outline=contour.update(f,fit,reference:reference,hipCenter:hipCenter)
         guard !reference else {return nil}
         // A flat outline cannot veto a clearly rotating waistband.
         if let seam,let outline,abs(seam-outline)<0.10 {return seam*0.82+outline*0.18}
@@ -294,7 +303,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v20"
+    private static let profileKey="mirror.profile.v21"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -333,6 +342,26 @@ final class Session:ObservableObject {
     // A moving scan observes the live paired solve. It must not switch off
     // fusion or clear the standing references as a new neutral scan would.
     private var sweep:TurnScan?
+    // A restored shape or a reacquired pair can have no live reference.
+    // Keep the neutral observations separate until the sweep validates.
+    private struct SweepReference {
+        var standing=Standing()
+        var belt=PelvicRock()
+        var contour=HipContour()
+        var last:Double = -.infinity
+
+        mutating func sample(_ a:Match,_ b:Match) {
+            guard let front=a.standing,let side=b.standing,let fit=b.fit,
+                  b.frame.time>last,abs(front.time-side.time)<=0.10,
+                  abs(front.lean ?? 1)<0.22,abs(side.lean ?? 1)<0.28 else {return}
+            last=b.frame.time
+            var torso:Trunk?
+            standing.update(time:front.time,front:front,side:side,rock:nil,sampling:true,torso:&torso)
+            _=belt.update(b.frame,fit,reference:true)
+            if b.frame.mask != nil {_=contour.update(b.frame,fit,reference:true)}
+        }
+    }
+    private var neutralSweep=SweepReference()
     private var sweepResult:String?
     private(set) var sweepGuide=SweepGuide()
     private(set) var sweepFailure:String?
@@ -413,10 +442,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v20") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror19") {
+            if !prefs.bool(forKey:"mirror.migrated.v21") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror20") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v19"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v20"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -425,7 +454,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v20")
+                prefs.set(true,forKey:"mirror.migrated.v21")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -624,12 +653,14 @@ final class Session:ObservableObject {
     }
     private func cancelSweep() {
         stopCues()
+        neutralSweep=SweepReference()
         sweepGuide=SweepGuide()
         sweep=nil
         sweepResult=nil
         sweepFailure=nil
     }
     private func finishSweep(_ failure:String?=nil) {
+        neutralSweep=SweepReference()
         sweep=nil
         sweepFailure=failure
         sweepResult=failure==nil ? "Fitted":"Retry"
@@ -644,6 +675,10 @@ final class Session:ObservableObject {
         let result=sweep?.observe(f,side)
         guard let current=sweep else {return}
         if current.failed {finishSweep(current.issue ?? "Geometry");return}
+        if current.issue==nil,abs(current.yaw ?? 1)<0.15,
+           let pair=snapshot,pair.main.frame.time==f.time,pair.side.frame.time==side.time {
+            neutralSweep.sample(pair.main,pair.side)
+        }
         guard let result else {
             if let hint=sweepGuide.update(time:f.time,coverage:current.coverage,yaw:current.yaw,
                                           fault:current.issue,busy:coach?.busy==true) {
@@ -654,6 +689,15 @@ final class Session:ObservableObject {
         var candidate=personal
         guard candidate.refineShape(result.shape),let data=candidate.saved else {finishSweep("Geometry");return}
         personal=candidate
+        neutralSweep.standing.finishScan()
+        if !standing.calibrated,neutralSweep.standing.calibrated {
+            standing=neutralSweep.standing
+        }
+        if let phone {
+            if !phone.belt.calibrated,neutralSweep.belt.calibrated {phone.belt=neutralSweep.belt}
+            if !phone.contour.calibrated,neutralSweep.contour.calibrated {phone.contour=neutralSweep.contour}
+            phone.measuringRock=phone.belt.calibrated || phone.contour.calibrated
+        }
         fusion.refineOffset(result.offset)
         snapshot=nil
         publishPair()
@@ -697,7 +741,7 @@ final class Session:ObservableObject {
         if isPhone || dual || personal.progress != nil || raw.time-(match?.frame.time ?? 0)>0.4 {
             desk=DeskShoulders()
         }
-        let f=isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
+        var f=isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
             clearRock()
@@ -733,6 +777,10 @@ final class Session:ObservableObject {
             let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
             let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
             tracked=axes.registered(f,tracked,ratio:ratio,yaw:yaw)
+            if !isPhone,concurrent,let other,
+               let span=axes.hingeSpan(profile:BodyAxes(other.frame),offset:offset) {
+                tracked=axes.folded(f,local:tracked,span:span,ratio:ratio,yaw:yaw)
+            }
             if concurrent,axes.hip.middle==nil,let local=tracked,let other,let second=other.fit {
                 let prior=match.flatMap { f.time-$0.frame.time<0.25 ? $0.fit:nil }
                 tracked=axes.croppedFit(local,other:BodyAxes(other.frame),otherFit:second,
@@ -751,7 +799,28 @@ final class Session:ObservableObject {
             tracked=sensors.rig.constrain(local,role:role,time:f.time)
         }
         if let tracked {stability.accept(tracked,at:f.time)}
-        let sample=StandingSample(f,tracked,side:isPhone,offset:offset)
+        // Test the newly acquired mask against the tracked torso before
+        // collecting measurements. A nonnil buffer alone is insufficient.
+        let displayMask:CVPixelBuffer?
+        if let pose=tracked {
+            let size=V2(Float(f.width),Float(f.height)),origin=pose.projection.origin
+            let current=Silhouette.read(f.mask,size:size) { m in
+                m?.inside(origin)==true || m?.inside(origin+pose.projection.down*42)==true
+            }
+            if current,let pixels=f.mask {lastMask=(pixels,f.time)}
+            else {
+                f.mask=nil
+                if let lastMask,f.time-lastMask.time>=0.42 {self.lastMask=nil}
+            }
+            displayMask=lastMask?.pixels
+        } else {
+            lastMask=nil
+            displayMask=f.mask
+            f.mask=nil
+        }
+        var frame=raw
+        frame.mask=f.mask
+        let sample=StandingSample(f,tracked,side:isPhone,offset:offset,shared:shared)
         let upright=side?.standing.map {abs(f.time-$0.time)<=0.15 && abs($0.lean ?? 2)<0.34} ?? !dual
         if !isPhone,upright,personal.shape?.torsoLength==nil,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
             let last=torsoRatio ?? ratio
@@ -761,8 +830,7 @@ final class Session:ObservableObject {
         let sideHold = !dual && scanStatus?.stage == .side
         let before=scanStatus?.count ?? 0
         if sampling {
-            personal.scanFrame(f,tracked:tracked,sideFrame:side?.frame,
-                               sideFit:side?.currentMask == true ? side?.fit:nil)
+            personal.scanFrame(f,tracked:tracked,sideFrame:side?.frame,sideFit:side?.fit)
             if !dual && !isPhone {
                 // Only a side sample accepted by the neutral scan can
                 // establish zero. Discard interrupted and failed holds.
@@ -778,18 +846,9 @@ final class Session:ObservableObject {
             phone?.personal=PersonalFit(saved:data)
             torsoRatio=personal.shape?.torsoLength ?? torsoRatio
         }
-        // In a short detector gap, continue the preceding matte only for
-        // the fade interval. Never retain previous RGB images for tracking.
-        var frame=raw
         var envelope:HeadEnvelope?
         if let pose=tracked {
-            let size=V2(Float(f.width),Float(f.height)),origin=pose.projection.origin
-            let current=Silhouette.read(f.mask,size:size) { m in
-                m?.inside(origin)==true || m?.inside(origin+pose.projection.down*42)==true
-            }
-            if current,let m=f.mask {lastMask=(m,f.time)}
-            else if let valid=lastMask,f.time-valid.time<0.42 {frame.mask=valid.pixels}
-            else {lastMask=nil}
+            let origin=pose.projection.origin
             envelope=HeadEnvelope.measure(frame,fit:pose)
             if let b=envelope {
                 if let old=lastContour, b.incomplete && old.band.incomplete,
@@ -808,15 +867,15 @@ final class Session:ObservableObject {
                 envelope=HeadEnvelope(center:b.center+offset,chin:b.chin+offset,breadth:b.breadth,
                                       crown:b.crown+offset,axis:b.axis,incomplete:true)
             } else {lastContour=nil}
-        } else {lastMask=nil;lastContour=nil}
+        } else {lastContour=nil}
         // The temporal solve runs exactly once per accepted camera frame.
         // Redrawing a frozen view or moving a slider never advances the filters.
         var trunk:Trunk?
         if let pose=tracked {
             let size=V2(Float(f.width),Float(f.height))
             var m=PoseMap(frameSize:size,joints:pose.joints,extremities:f.extremities)
-            trunk=Silhouette.read(frame.mask,size:size) { mask in
-                expansion.observe(f.mask == nil || pose.bridging ? nil:mask,projection:pose.projection,yaw:pose.yaw,time:f.time)
+            trunk=Silhouette.read(f.mask,size:size) { mask in
+                expansion.observe(pose.bridging ? nil:mask,projection:pose.projection,yaw:pose.yaw,time:f.time)
                 m.centerHips(mask,projection:pose.projection)
                 return motion.update(m,pose.projection,yaw:pose.yaw,time:f.time,mask:mask,
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
@@ -834,7 +893,7 @@ final class Session:ObservableObject {
             // lost a hip. The renderer's carried matte is never a measurement.
             let reference=front?.pairedScan == true
             if shared.map({abs(cos($0.hips+viewOffset))<0.46}) ?? true {
-                trunk?.pelvicRock=profileRock(f,tracked,reference:reference)
+                trunk?.pelvicRock=profileRock(f,tracked,reference:reference,hipCenter:sample?.hipCenter)
             }
             if var body=trunk {
                 if let sample {
@@ -889,18 +948,12 @@ final class Session:ObservableObject {
             recent.removeAll{f.time-$0.frame.time>0.15}
             if recent.count>2 {recent.removeLast()}
         } else {recent.removeAll()}
-        match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
-                    standing:sample,currentMask:f.mask != nil,excursion:expansion.value)
+        match=Match(frame:frame,displayMask:displayMask,fit:tracked,envelope:envelope,trunk:trunk,
+                    standing:sample,excursion:expansion.value)
         base?.publishPair()
         if !isPhone,sweeping {
-            // Sweep uses the same aligned pair. Carried mattes are for
-            // presentation only. Continue the timeout clock on a dropout.
-            var main=snapshot?.main.frame ?? f
-            let second=snapshot?.side ?? side
-            var profile=second?.frame
-            if snapshot?.main.currentMask==false {main.mask=nil}
-            if second?.currentMask != true {profile?.mask=nil}
-            collectSweep(main,profile)
+            // Continue the timeout clock even when no aligned pair exists.
+            collectSweep(snapshot?.main.frame ?? f,(snapshot?.side ?? side)?.frame)
         }
         // Keep a close-up attached to the body across changes in distance.
         if let current=focus,let tracked,fixed==nil {
@@ -1092,7 +1145,7 @@ final class Session:ObservableObject {
             travel=shift*sample.direction*sample.scale
         }
         let single = !controls.dual && !scanning && fixed==nil
-        return Exposure(frame:match?.frame,rig:rig,plate:plate,look:controls.look,
+        return Exposure(frame:match?.displayFrame,rig:rig,plate:plate,look:controls.look,
                         guides:guides || fixed != nil,idle:!running && source == .mac,
                         opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
                         light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,

@@ -10,6 +10,7 @@ struct PelvicRock {
         let angle, height, contrast:Float
     }
     private var zero:Seam?
+    var calibrated:Bool {zero != nil}
     private var samples=[Seam]()
     private var sampling=false
     private var start=0.0
@@ -18,31 +19,32 @@ struct PelvicRock {
     private var seen:Double = -.infinity
     private var value:Float=0
 
-    mutating func update(_ frame:PoseFrame,_ fit:TrackingFit?,reference:Bool)->Float? {
+    mutating func update(_ frame:PoseFrame,_ fit:TrackingFit?,reference:Bool,hipCenter:V2?=nil)->Float? {
         let t=frame.time
         guard t.isFinite,t>time else {return nil}
         let gap=t-time
-        if reference && !sampling || frame.personCount>1 || gap>10 {self=PelvicRock()}
+        if reference && !sampling || frame.personCount>1 {self=PelvicRock()}
         sampling=reference
         time=t
         // A paused camera keeps its scalar calibration. Skip the stale
         // transition and resume with fresh evidence on the next frame.
         if !reference && gap>1.5 {return nil}
-        guard frame.personCount==1,let fit,!fit.bridging,fit.opacity>0.9,
-              (1.06...2.08).contains(abs(fit.yaw)) else {return nil}
+        guard frame.personCount==1,let fit,!fit.bridging,fit.opacity>0.9 else {return nil}
+        let angle=atan2(sin(fit.yaw),cos(fit.yaw))
+        guard (1.06...2.08).contains(abs(angle)) else {return nil}
         let span=simd_length(fit.projection.right)*320
         guard span>=78,span<=Float(min(frame.width,frame.height)) else {return nil}
         func hip(_ key:String)->V2? {
-            guard let p=frame.joints[key],p.confidence>=0.32,
+            guard let p=frame.joints[key],p.confidence>=0.29,
                   (0...1).contains(p.x),(0...1).contains(p.y) else {return nil}
             return V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
         }
         let left=hip("left_hip"),right=hip("right_hip")
         guard let first=left ?? right else {return nil}
-        var center=first
+        var center=hipCenter ?? first
         // A sagittal line shortens horizontally as the pelvis turns. Its
         // yaw can differ from the chest, so prefer the current hip line.
-        var projection=abs(sin(fit.yaw))
+        var projection=abs(sin(angle))
         if let left,let right {
             let across=(left-right)/span
             guard simd_length(across)<0.32,abs(across.x)<0.27 else {return nil}
@@ -51,16 +53,16 @@ struct PelvicRock {
             projection=sqrt(1-cosine*cosine)
         }
         guard (0.85...2.12).contains((center.y-fit.projection.origin.y)/span) else {return nil}
-        if !reference && (zero==nil || abs(fit.yaw-yaw)>0.49) {return nil}
+        if !reference && (zero==nil || abs(angle-yaw)>0.49) {return nil}
         guard let line=Self.measure(frame,center,span,reference ? nil:zero) else {return nil}
         let seam=Seam(angle:atan(tan(line.angle)*projection),height:line.height,contrast:line.contrast)
         if reference {
             // Require a sustained, consistent reference in the same profile.
-            if t-seen>0.28 || abs(yaw-fit.yaw)>0.31 {
+            if t-seen>0.28 || abs(yaw-angle)>0.31 {
                 zero=nil
                 samples.removeAll(keepingCapacity:true)
                 start=t
-                yaw=fit.yaw
+                yaw=angle
             }
             seen=t
             samples.append(seam)

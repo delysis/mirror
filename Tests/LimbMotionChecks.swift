@@ -1,6 +1,29 @@
 import CoreVideo
 import simd
 
+// Sample the *rendered* segments in the moving rib frame. Also check
+// that clearing a collision never opens a joint or extends a link.
+func checkRibClearance(_ rig:Rig,_ i:Int) {
+    let chest=rig.transforms[0],k=rig.scale
+    let center=chest.camera(CameraPoint(0,-105,1174),k)
+    let q=chest.orientation(k).inverse
+    let a=Rig.glenohumeral[i],b=CameraPoint(i==0 ? -212:212,-69,1040),c=EndAtlas.wrist[i]
+    for (index,start,end) in [(10+i,a,b),(12+i,b,c)] {
+        let link=rig.transforms[index]
+        precondition(link.active)
+        let left=link.camera(start,k),right=link.camera(end,k)
+        let parent=rig.transforms[index<12 ? 28+i:10+i]
+        precondition(simd_distance(left,parent.camera(start,k))<0.01)
+        precondition(abs(simd_distance(left,right)/k-simd_distance(start,end)*rig.limbs[index-10].w)<0.01)
+        for n in 0...32 {
+            let sample=left+(right-left)*(Float(n)/32)
+            let local=q.act(sample-center)/k
+            precondition(simd_length(local/CameraPoint(164,137,238))>0.999,
+                         "Arm \(index) passed through ribs at \(local)")
+        }
+    }
+}
+
 // Independently rotate a pair of canonical observations through the rear
 // seam. Both cameras see the same true joints in their common frame.
 func checkLimbMotion() {
@@ -18,8 +41,8 @@ func checkLimbMotion() {
     }
     enum Input {case good, swapped, missing, spin}
     func solve(_ yaw:Float, _ previous:Rig?, _ input:Input = .good,
-               reach:Float=0, elapsed:Float=dt, calibrated:Bool=false) -> Rig {
-        let torso = Bone.rotation(0,yaw,0)
+               reach:Float=0, elapsed:Float=dt, calibrated:Bool=false, pitch:Float=0) -> Rig {
+        let torso = Bone.rotation(0,yaw,pitch)
         let basis = Bone.basis(torso,P(repeating:1),pivot:chest,target:.zero,scale:1)
         var observation = Rig(scale:1)
         if input != .missing {
@@ -79,7 +102,8 @@ func checkLimbMotion() {
             }
         }
         let hand = gh + simd_quatf(angle:reach,axis:P(0,1,0)).act(wrist-gh)
-        precondition(simd_distance(b[12].camera(wrist,1),q.act(hand-chest))<0.03,"Arm lagged or switched sides")
+        let distance=simd_distance(b[12].camera(wrist,1),q.act(hand-chest))
+        precondition(distance<0.03,"Arm lagged or switched sides by \(distance), yaw \(yaw), reach \(reach)")
         precondition(simd_distance(b[18].camera(ankle,1),q.act(ankle-chest))<0.03,"Leg lagged or switched sides")
     }
     let initial:Float=2.5
@@ -96,11 +120,30 @@ func checkLimbMotion() {
     check(spin,yaw)
     let angle = (spin.transforms[14].orientation(1)*last.transforms[14].orientation(1).inverse).angle
     precondition(min(angle,2 * .pi-angle)<=14*dt+0.001,"Unbounded wrist roll")
+    // The right humerus swings outward about the shoulder. The equal
+    // inward arc below would drive the elbow through the ribs.
     for n in 1...5 {
         let reach=Float(n)*0.25
         last=solve(yaw,last,reach:reach)
         check(last,yaw,reach:reach)
     }
+    var inward=solve(yaw,nil,pitch:1.1)
+    for n in 1...5 {
+        inward=solve(yaw,inward,reach:-Float(n)*0.25,pitch:1.1)
+        checkRibClearance(inward,0)
+    }
+    // Sweep slowly through first contact, hold pressure and withdraw.
+    var soft=solve(yaw,nil),peak:Float=0
+    for n in 1...160 {
+        let pressure=Float(min(n,160-n))*0.006
+        let next=solve(yaw,soft,reach:-pressure)
+        let distance=simd_distance(next.transforms[12].camera(wrist,1),soft.transforms[12].camera(wrist,1))
+        peak=max(peak,distance)
+        checkRibClearance(next,0)
+        soft=next
+    }
+    print("Rib contact peak wrist step",peak)
+    precondition(peak<9,"Contact jumped by \(peak) mm")
     for _ in 0..<9 {last=solve(yaw,last,.missing)}
     for id in Array(10...21)+Array(30...105) {precondition(!last.transforms[id].active,"Carried stale limb")}
     check(solve(yaw,last),yaw)
@@ -130,7 +173,7 @@ private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
         let wrist = EndAtlas.wrist[i], elbow = P(212*sign,-69,1040)
         let palm = 14+i, finger = 30+19*i+4
         let curl = simd_quatf(angle:0.59,axis:P(1,0,0))
-        enum Input {case measured, wristOnly, hidden, noElbow, sideOnly}
+        enum Input {case measured, wristOnly, hidden, noElbow, sideOnly, palmOnly}
         func step(_ tick:Int, _ input:Input, _ prior:Rig?, rear:Bool, high:Bool=false) -> Rig {
             let q = Bone.rotation(0,Float(tick)*0.030,0)
             let torso = Bone.basis(q,P(repeating:1),pivot:P(0,-77,1315),target:.zero,scale:1)
@@ -140,23 +183,29 @@ private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
             for id in [26+i,28+i,10+i] {view.transforms[id]=torso}
             let mark = Landmark(x:0.47,y:0.48,confidence:0.97)
             var joints = [name+"hip":mark,name+"shoulder":mark]
-            if input != .noElbow {joints[name+"elbow"]=mark}
+            if input != .noElbow && input != .palmOnly {joints[name+"elbow"]=mark}
             var hand = ExtremityPose()
-            if input == .measured || input == .wristOnly || input == .sideOnly {
+            if input == .measured || input == .wristOnly || input == .sideOnly || input == .palmOnly {
                 joints[name+"wrist"]=mark
                 let direction = high ? P(20,-200,95) : P(-sign*70,rear ? 108:-118,-195)
-                let lower = q * simd_quatf(from:simd_normalize(wrist-elbow),to:simd_normalize(direction))
+                let sweep = input == .palmOnly ? 0.36*sin(Float.pi*Float(tick)/15) : 0
+                let lower = q * simd_quatf(angle:sweep,axis:P(1,0,0))
+                              * simd_quatf(from:simd_normalize(wrist-elbow),to:simd_normalize(direction))
                 let arm = Bone.basis(lower,P(repeating:1),pivot:elbow,target:torso.camera(elbow,1),scale:1)
                 view.transforms[12+i]=arm
                 view.transforms[palm]=arm
                 for j in (30+19*i)..<(49+19*i) {view.transforms[j]=arm}
-                if input == .measured || input == .sideOnly {
+                if input != .wristOnly {
                     let knuckle = EndAtlas.hand[i][1][1]
                     let flex = input == .sideOnly ? curl.inverse : curl
                     view.transforms[finger] = Bone.basis(lower*flex,P(repeating:1),
                                                        pivot:knuckle,target:arm.camera(knuckle,1),scale:1)
                     let points = [wrist] + EndAtlas.hand[i].flatMap{$0.suffix(4)}
                     hand.hands[i] = .init(points:points.map{arm.point($0.x,$0.z,y:$0.y)})
+                }
+                if input == .palmOnly {
+                    view.transforms[10+i]=Bone()
+                    view.transforms[12+i]=Bone()
                 }
             }
             let f = PoseFrame(pixelBuffer:buffer,time:Double(tick)/30,personCount:1,joints:joints,extremities:hand)
@@ -166,6 +215,11 @@ private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
                 a.extremities.hands[i] = nil
             }
             model.mergeLimbs(front,view,offset:.pi/2,front:a,side:f,previous:prior,dt:1/30)
+            if input == .palmOnly,model.transforms[12+i].active {
+                let truth=view.transforms[palm].camera(wrist,1)
+                let error=simd_distance(model.transforms[12+i].camera(wrist,1),truth)
+                precondition(error<50,"Lost moving palm target by \(error) mm at tick \(tick)")
+            }
             return model
         }
         for rear in [false,true] {
@@ -186,12 +240,23 @@ private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
             precondition(!model.transforms[palm].active,"Stale pocket hand")
         }
         for high in [true,false] {
+            // Both views lose the elbow below the crop for longer than
+            // a hold, but the shoulder, wrist and fingers stay measured.
+            var cropped=step(0,.measured,nil,rear:false,high:high)
+            for t in 1...16 {
+                cropped=step(t,t<=14 ? .palmOnly:.measured,cropped,rear:false,high:high)
+                let b=cropped.transforms
+                precondition(b[10+i].active && b[12+i].active && b[palm].active && b[finger].active,
+                             "Lost arm with visible palm on tick \(t), side \(i)")
+                checkRibClearance(cropped,i)
+                precondition(simd_distance(b[12+i].camera(wrist,1),b[palm].camera(wrist,1))<0.01)
+            }
             var model=step(0,.measured,nil,rear:false,high:high)
             for t in 1...10 {model=step(t,high ? .hidden:.noElbow,model,rear:false,high:high)}
             precondition(!model.transforms[palm].active,"Unrelated gap gained pocket hold")
         }
     }
-    print("PASS bilateral pocket occlusion, wrist attachment, expiry and non-pocket gaps")
+    print("PASS bilateral pocket occlusion, moving palms with hidden elbows, wrist attachment and expiry")
 }
 
 #if LIMB_MOTION_MAIN

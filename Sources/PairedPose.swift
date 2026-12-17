@@ -11,6 +11,30 @@ struct BodyAxes {
     }
     let chest,hip:Axis
     let time:Double
+    let faceSpan:Float?
+    let thighSpan:Float?
+    // A visible near side is a longitudinal observation even when it
+    // supplies no transverse baseline. Never synthesize a second joint.
+    private let flank:(top:V2,bottom:V2,sign:Float)?
+    private let optics:CameraOptics?
+    // The same angular baseline spans fewer pixels on a wide lens. Retain
+    // a pixel floor for noisy joints and the old gate on unknown cameras.
+    var minimumSpan:Float {optics.map{clipped(35*$0.focal.x/910,26,35)} ?? 35}
+    func profileChord(_ yaw:Float)->(top:V2,bottom:V2)? {
+        guard abs(cos(yaw))<0.56 else {return nil}
+        if let a=chest.middle,let b=hip.middle,min(chest.quality,hip.quality)>0.37 {
+            return (a,b)
+        }
+        guard let flank else {return nil}
+        let span=simd_distance(flank.top,flank.bottom)/1.55
+        guard span>min(32,minimumSpan) else {return nil}
+        func centered(_ p:V2,_ offset:Float)->V2 {
+            let uv=optics.map{(p-$0.center)/$0.focal} ?? .zero
+            let lateral=V2(cos(yaw),0)-sin(yaw)*uv
+            return p-flank.sign*(span*offset)*lateral
+        }
+        return (chest.middle ?? centered(flank.top,0.5), hip.middle ?? centered(flank.bottom,0.27))
+    }
     init(_ frame:PoseFrame,spatialLevel:Float?=nil) {
         let size=V2(Float(frame.width),Float(frame.height))
         func point(_ name:String)->(V2,Float)? {
@@ -32,7 +56,27 @@ struct BodyAxes {
         if let spatialLevel,let d=observed.line,d.x>0,abs(d.y)<0.06*d.x {
             hip=Axis(middle:observed.middle,line:V2(d.x,d.x*tan(spatialLevel)),quality:observed.quality)
         } else {hip=observed}
+        optics=frame.optics
+        var candidate:(V2,V2,Float)?
+        for (key,sign) in [("left_",Float(1)),("right_",Float(-1))] {
+            if let a=point(key+"shoulder"),let b=point(key+"hip"),min(a.1,b.1)>0.5 {
+                candidate=(a.0,b.0,sign)
+                break
+            }
+        }
+        flank=candidate
         time=frame.time
+        // Require two independent thigh detections. If one points down
+        // the optical axis, the mean is no longer a distance witness.
+        if let lh=point("left_hip"),let rh=point("right_hip"),
+           let lk=point("left_knee"),let rk=point("right_knee"),
+           min(lh.1,rh.1,lk.1,rk.1)>0.52 {
+            let a=simd_distance(lh.0,lk.0),b=simd_distance(rh.0,rk.0)
+            thighSpan=min(a,b)>32 && abs(a-b)<0.15*max(a,b) ? (a+b)*160/437:nil
+        } else {thighSpan=nil}
+        if let f=frame.face,abs(f.yaw)<0.48,abs(f.pitch)<0.42 {
+            faceSpan=simd_distance(f.leftEye,f.rightEye)/cos(f.yaw)
+        } else {faceSpan=nil}
     }
 
     // One camera has lost the pelvis. The other still has a measured
@@ -47,7 +91,7 @@ struct BodyAxes {
         var q=local.projection
         let raw=320*simd_length(q.right)
         let width=320*simd_length(otherFit.projection.right)
-        guard raw>35,width>35 else {return local}
+        guard raw>minimumSpan,width>other.minimumSpan else {return local}
         let c=cos(offset),s2=1-c*c
         var span=prior ?? raw
         if let second=other.chest.line,min(chest.quality,other.chest.quality)>0.39 {
@@ -71,21 +115,53 @@ struct BodyAxes {
                            opacity:local.opacity,face:local.face,head:local.head)
     }
 
+    // In a forward fold both shoulder endpoints may remain visible even
+    // when a frontal trunk fit disappears. The partner must see a long,
+    // oblique torso chord and an edge-on shoulder pair before we can
+    // interpret the front shoulder span as a distance measurement.
+    func hingeSpan(profile:BodyAxes,offset:Float)->Float? {
+        guard abs(sin(offset))>0.91,abs(time-profile.time)<0.12,
+              chest.quality>0.52,
+              let d=chest.line,d.x>36,abs(d.y)<0.28*d.x,
+              let torso=profile.profileChord(offset) else {return nil}
+        let chord=torso.top-torso.bottom,length=simd_length(chord)
+        guard length>profile.minimumSpan*(60.0/35),abs(chord.x)>0.58*length else {return nil}
+        if let gap=profile.chest.line,abs(gap.x/length*1.55-cos(offset))>0.24 {return nil}
+        if let pelvic=hip.line,hip.quality>0.45,
+           !(0.26...0.80).contains(pelvic.x/d.x) {return nil}
+        return simd_length(d)
+    }
+
+    func folded(_ f:PoseFrame,local:TrackingFit?,span:Float,ratio:Float,yaw:Float)->TrackingFit? {
+        guard let a=chest.middle,let d=chest.line else {return local}
+        let u=unit(d)
+        let p=Projection(origin:a,right:u*(span/320),down:perpendicular(u)*(span*ratio/503))
+        return TrackingFit(projection:p,joints:f.joints,yaw:yaw,partial:true,bridging:false,
+                           opacity:1,face:f.face,head:f.head)
+    }
+
     // The two monocular trackers switch roles during a turn. Use the
     // measured trunk length to transport scale and preserve a camera-right
     // basis through a zero or reversed shoulder gap, even if one fit drops.
     func registered(_ f:PoseFrame,_ local:TrackingFit?,ratio:Float,yaw:Float)->TrackingFit? {
-        guard let a=chest.middle,let b=hip.middle,chest.line != nil || hip.line != nil,
+        let flank=profileChord(yaw)
+        guard let a=chest.middle ?? flank?.top,let b=hip.middle ?? flank?.bottom,
+              chest.line != nil || hip.line != nil || flank != nil,
               (1...2.2).contains(ratio) else {return local}
         let d=b-a, length=simd_length(d), width=length/ratio
-        guard width>35,width<1.45*Float(min(f.width,f.height)),d.y>length*0.34 else {return local}
+        // A calibrated profile retains the full torso baseline through a
+        // horizontal trunk and a forward fold. A short inverted detection
+        // without both baselines is not evidence of a bend.
+        let fold=abs(cos(yaw))<0.55 && abs(d.x)>length*0.56 &&
+            flank != nil && (chest.line.map{abs($0.x)} ?? 0)<0.60*width
+        guard width>minimumSpan,width<1.45*Float(min(f.width,f.height)),d.y>length*0.34 || fold else {return local}
         let observed=chest.line.map{abs($0.x)} ?? 0
         // A deep hinge toward this lens shortens the trunk in projection.
         // The broad, near-frontal shoulder pair is then the better baseline.
         if observed>width*1.21,abs(cos(yaw))>0.72 {return local}
         let k=local.map{simd_length($0.projection.right)*320} ?? width
         let span=width+clipped(k-width,-width*0.075,width*0.075)*0.33
-        let roll=clipped(atan2(-d.x,d.y),-1.20,1.20)
+        let roll=fold ? atan2(-d.x,d.y):clipped(atan2(-d.x,d.y),-1.20,1.20)
         let u=V2(cos(roll),sin(roll))
         var origin=a
         if let q=local?.projection,simd_distance(q.origin,a)<0.12*span {
@@ -113,8 +189,10 @@ struct PairedPose {
         var span:Float
         var otherSpan:Float
         var time:Double
+        let thigh:Float?
     }
     private var ranges=[Range?](repeating:nil,count:2)
+    private var frontalReference:(face:Float,shoulders:Float)?
 
     mutating func constrain(_ local:TrackingFit,_ axes:BodyAxes,other:BodyAxes,
                             second:TrackingFit,phone:Bool,ratio:Float,confirmedCrop:Bool)->TrackingFit {
@@ -134,8 +212,50 @@ struct PairedPose {
         }
         var p=local.projection
         let width=simd_length(p.right)*320,otherWidth=simd_length(second.projection.right)*320
-        guard width>35,otherWidth>35 else {return local}
-        let now=Range(here:a.x,there:b.x,span:width,otherSpan:otherWidth,time:axes.time)
+        guard width>axes.minimumSpan,otherWidth>other.minimumSpan else {return local}
+        let now=Range(here:a.x,there:b.x,span:width,otherSpan:otherWidth,time:axes.time,thigh:axes.thighSpan)
+        // A camera can move on its own axis without producing parallax
+        // in the other camera. Verify the change against two independent
+        // baselines before allowing it through the travel constraint.
+        var verified=confirmedCrop
+        // Reject a stationary parallax anchor if three independent long
+        // bones establish another range. This also works with a cropped
+        // head, and through a hinge when viewed side-on.
+        if let thigh=axes.thighSpan,let hips=axes.hip.middle,
+           let line=axes.chest.line,let hip=axes.hip.line,
+           min(axes.chest.quality,axes.hip.quality)>0.52 {
+            let axial=simd_distance(a,hips)/ratio
+            let profile=phone && abs(line.x)<0.29*axial && abs(hip.x)<0.17*axial
+            let broad = !phone && line.x>0 && abs(simd_length(line)/axial-1)<0.085 &&
+                abs(hip.x/axial-0.54)<0.095 && (axes.faceSpan.map{abs($0/axial-0.19)<0.045} ?? true)
+            // A raised hip shortens the thigh projection while lengthening
+            // the trunk (or vice versa). A genuine change in range moves
+            // both in the same direction.
+            if (profile || broad),abs(thigh/axial-1)<0.11,
+               let ref=ranges[index] {
+                let step=log(width/ref.span)
+                let leg=log(thigh/(ref.thigh ?? ref.span))
+                let common=log(axial/ref.span)
+                if step*leg>0 && abs(step-leg)<0.09 ||
+                   (abs(common)>0.16 && abs(log(thigh/axial))<0.065 && step*common>0) {
+                    verified=true
+                }
+            }
+        }
+        if !phone,let optical=axes.hingeSpan(profile:other,offset:offset),
+           abs(log(width/optical))<0.13 {verified=true}
+        if !phone,let face=axes.faceSpan,face>8,let line=axes.chest.line,
+           line.x>35,axes.chest.quality>0.50,abs(local.yaw)<0.34,
+           let shoulder=other.chest.line,abs(shoulder.x/otherWidth-cos(offset))<0.20 {
+            let across=simd_length(line)/cos(local.yaw)
+            if let zero=frontalReference {
+                let zoom=log(across/zero.shoulders)
+                if abs(zoom)>0.07,abs(log(face/zero.face)-zoom)<0.075,
+                   abs(width/across-1)<0.10 {verified=true}
+            } else if abs(across/width-1)<0.06 && axes.hip.line != nil {
+                frontalReference=(face,across)
+            }
+        }
         guard var ref=ranges[index],(0...0.65).contains(axes.time-ref.time) else {
             ranges[index]=now
             return local
@@ -150,8 +270,8 @@ struct PairedPose {
         // A tight profile can stop moving laterally even as the wearer
         // approaches. Re-anchor when the upper face and shoulders independently
         // confirm the cropped distance, so losing either cannot undo the move.
-        let span=confirmedCrop ? width:ref.span*exp(clipped(change,-allowed,allowed))
-        if confirmedCrop || (travel>0.25 && abs(change)<allowed) {
+        let span=verified ? width:ref.span*exp(clipped(change,-allowed,allowed))
+        if verified || (travel>0.25 && abs(change)<allowed) {
             ref=now
         }
         ref.time=axes.time
@@ -405,6 +525,7 @@ struct PairedPose {
         let last=latest ?? single
         latest=nil;single=nil;lastPhone=nil
         ranges=[nil,nil]
+        frontalReference=nil
         conflict=nil
         chest=AxisFilter();hips=AxisFilter()
         if let last {
@@ -461,7 +582,8 @@ struct PairedPose {
     // Keep the common orientation through a one-camera crop, without
     // advertising paired evidence until both streams return.
     mutating func observeSingle(_ axes:BodyAxes,width:Float,phone:Bool,hipRatio:Float,body:inout Trunk) {
-        guard let offset,width>35,axes.time>(chest.updated ?? -.infinity) else {return}
+        guard let offset,width>axes.minimumSpan,axes.time>(chest.updated ?? -.infinity) else {return}
+        let previous=latest ?? single
         if phone {lastPhone=axes.time}
         latest=nil
         let absent=BodyAxes.Axis(middle:nil,line:nil,quality:0)
@@ -469,13 +591,27 @@ struct PairedPose {
                       widths:V2(repeating:width),offset:offset,time:axes.time,reference:0)
         hips.observe(phone ? absent:axes.hip,phone ? axes.hip:absent,
                      widths:V2(repeating:width*hipRatio),offset:offset,time:axes.time,reference:chest.angle)
-        single=solution(time:axes.time,offset:offset,hipRatio:hipRatio,body:body)
+        var world=body
+        if phone {
+            // The surviving profile measures the direction of the trunk
+            // *in its own image*. Solve the projected superior axis
+            // (sin(r)cos(p), -cos(r)cos(p), -sin(p)) for world pitch p.
+            // The unobservable front roll r is a short-lived motion prior.
+            let dt=Float(axes.time-(previous?.time ?? axes.time))
+            let r=(previous?.chestRoll ?? 0)*exp(-max(0,dt)/0.45)
+            let u=body.chestRoll
+            let s=sin(offset),c=cos(offset)
+            let depth=sin(u)*cos(r)-cos(u)*c*sin(r)
+            world.chestRoll=r
+            world.pitch=clipped(atan2(depth*copysign(1,s),cos(u)*abs(s)),-1.48,1.54)
+        }
+        single=solution(time:axes.time,offset:offset,hipRatio:hipRatio,body:world)
         single?.project(&body,phone:phone)
     }
 
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk,
                          extra:SensorEvidence=SensorEvidence(),head:PairedHead?=nil) {
-        guard let offset,abs(a.time-b.time)<=0.15,widths.x>35,widths.y>35,
+        guard let offset,abs(a.time-b.time)<=0.15,widths.x>a.minimumSpan,widths.y>b.minimumSpan,
               b.time != lastPhone else {return}
         lastPhone=b.time
         let t=max(a.time,b.time)

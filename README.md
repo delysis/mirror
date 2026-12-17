@@ -12,7 +12,7 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 20.app"
+open "build/Transparency Mirror 21.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.
@@ -65,6 +65,8 @@ MIRROR_BACK_ONLY=1 ./scripts/test-render.sh
 ```
 
 The first command checks the voice pack, registration, motion and camera lifecycle. The second adds checksum-verified public image fixtures, Vision, Metal and SwiftUI snapshots. The third exercises the device player at zero volume. The last checks five Back portraits and tests each scalp layer in isolation. Tests use no live camera. Python 3 is required for the camera mock.
+
+Run `./scripts/test-hatha.sh build/tests 21` for a [camera-free motion benchmark](docs/hatha.md). It compares both rendered skeletons with a moving 3D reference, including missing joints and frame-to-frame jumps. The [camera catalog](docs/camera-profiles.md) explains the simulated optics and live calibration sources.
 
 ## Credits
 

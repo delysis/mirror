@@ -40,7 +40,7 @@ struct Illumination {
 
     func position(_ rig:Rig,_ framing:Framing)->V4 {
         let p=origin(rig.bands),heart=rig.transforms[2]
-        let xy=framing.offset+framing.k*heart.point(p.x,p.z,y:p.y)
+        let xy=framing.offset+framing.k*rig.pixel(heart,p.x,p.z,y:p.y)
         return V4(xy.x,xy.y,simd_dot(heart.depth,V4(p,1)),0)
     }
 

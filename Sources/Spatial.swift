@@ -17,6 +17,15 @@ struct SpatialPose {
     var legDepth:[Float?] = [nil,nil,nil,nil]
     // Same convention, right and left upper arm, right and left forearm.
     var armDepth:[Float?] = [nil,nil,nil,nil]
+    var inferredOptics:CameraOptics?=nil
+
+    // The asynchronous result keeps its original timestamp even when
+    // registered onto newer 2D landmarks in the same camera stream.
+    func optics(at t:Double)->CameraOptics? {
+        guard (0...0.32).contains(t-time),quality>0.16,var o=inferredOptics else {return nil}
+        o.inferredAt=time
+        return o
+    }
 }
 
 private typealias XY = SIMD2<Float>
@@ -90,7 +99,7 @@ struct SpatialGeometry {
     /// Independent reprojection check. Infer focal length and principal point
     /// from the per-observation rays, so neither preview scaling nor a cropped
     /// sensor can impose the wrong perspective. Reject reflected or skewed maps.
-    private func focalLength(_ size:XY)->Float? {
+    private func inferOptics(_ size:XY)->CameraOptics? {
         guard camera.count==9,image.count==9,(0.38...1.001).contains(confidence),
               camera.allSatisfy({$0.x.isFinite && $0.y.isFinite && $0.z < -0.10 && $0.z > -18}),
               image.allSatisfy({$0.x.isFinite && $0.y.isFinite}) else {return nil}
@@ -106,10 +115,8 @@ struct SpatialGeometry {
         let f=covariance/variance
         let origin=pixel-f*center
         let scale=max(size.x,size.y)
-        guard (0.19*scale...4.2*scale).contains(f),
-              simd_distance(origin,size*0.5)<scale*0.35 else {return nil}
         for i in rays.indices where simd_distance(image[i],origin+rays[i]*f)>max(2,scale*0.009) {return nil}
-        return f
+        return CameraOptics(focal:XY(repeating:f),center:origin,size:size)
     }
 
     func solve(_ buffer:CVPixelBuffer,joints:[String:Landmark],people:Int,time:Double)->SpatialPose? {
@@ -118,7 +125,8 @@ struct SpatialGeometry {
     }
 
     fileprivate func solve(_ anchors:SpatialAnchors)->SpatialPose? {
-        guard let f=focalLength(anchors.size) else {return nil}
+        guard let optics=inferOptics(anchors.size) else {return nil}
+        let f=optics.focal.x
         let a=camera[1]-camera[0],b=camera[3]-camera[2]
         let top=(camera[1]+camera[0])*0.5,bottom=(camera[2]+camera[3])*0.5
         let up=top-bottom
@@ -189,7 +197,8 @@ struct SpatialGeometry {
         guard a.x > -0.20*simd_length(a),b.x > -0.25*simd_length(b) else {return nil}
         var pose=SpatialPose(shoulders:shoulders,hips:hips,spine:spine,
                              torsoYaw:yaw(a),pelvisYaw:yaw(b),pitch:atan2(up.z,hypot(up.x,up.y)),
-                             roll:roll(a),pelvisRoll:roll(b),span:span,length:length,quality:quality,time:anchors.time)
+                             roll:roll(a),pelvisRoll:roll(b),span:span,length:length,quality:quality,time:anchors.time,
+                             inferredOptics:optics)
         for i in 0..<4 {
             let start=i+2,end=i+4
             guard let p=anchors.marks[start],let q=anchors.marks[end],

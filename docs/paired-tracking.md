@@ -4,6 +4,32 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 21
+
+Each camera can now carry its own [lens calibration](camera-profiles.md).
+The solver and renderer use the same focal lengths and image center. They
+can combine two wrist or ankle observations in the chest frame. The GPU
+projects the bones and the CPU projects the guides with the same depth
+correction. When only the face remains in a view, registration accounts
+for the eyes being closer than the chest. An inferred calibration keeps
+its original timestamp through reuse and fades out after a short gap.
+
+A profile view can drive a forward bend when the front view loses the
+torso. Recent orientation helps locate the center of the pelvis from one
+hip. A rejected outline can fade visually without influencing the next
+pose. Sweep can recover its neutral reference from steady centered samples.
+The fit, camera link and hip reference are separate results.
+
+When a knee or elbow disappears, the nearest plausible bend depends on
+the observed endpoint, the two segment lengths and the last bend relative
+to the moving body. Arms are checked against an approximate rib volume.
+An unsupported hand or foot can still disappear. Invisible joints remain
+estimates, and the collision check covers bone axes, not every surface.
+
+The [Hatha replay](hatha.md) measures placement, orientation, visibility
+and motion over an entire sequence. It also reports how often all twelve
+joints are accurate in both views at the same instant.
+
 ## Mirror 20
 
 The [paired close-up replay](../Tests/PairedCloseChecks.swift) moves the

@@ -32,6 +32,7 @@ struct PoseFrame {
     var head: HeadBox? = nil
     var extremities = ExtremityPose()
     var spatial:SpatialPose?=nil
+    var optics:CameraOptics?=nil
 
     var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
     var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
@@ -65,6 +66,21 @@ struct PoseFrame {
     }
 }
 
+extension CameraOptics {
+    /// macOS has no intrinsic-matrix delivery switch. Read only metadata
+    /// carried by this exposure. Core Media stores a padded matrix_float3x3.
+    static func attached(_ sample:CMSampleBuffer)->CameraOptics? {
+        guard let buffer=CMSampleBufferGetImageBuffer(sample),
+              let data=CMGetAttachment(sample,key:kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+                                       attachmentModeOut:nil) as? Data,
+              data.count==MemoryLayout<simd_float3x3>.size else {return nil}
+        let k=data.withUnsafeBytes { $0.loadUnaligned(as:simd_float3x3.self) }
+        guard k[0,1]==0,k[0,2]==0,k[1,0]==0,k[1,2]==0,k[2,2]==1 else {return nil}
+        let size=SIMD2(Float(CVPixelBufferGetWidth(buffer)),Float(CVPixelBufferGetHeight(buffer)))
+        return CameraOptics(focal:SIMD2(k[0,0],k[1,1]),center:SIMD2(k[2,0],k[2,1]),size:size)
+    }
+}
+
 /// One instance per serial inference queue. The still-image test path uses this
 /// same detector, without constructing or opening a camera.
 final class PoseDetector {
@@ -88,7 +104,7 @@ final class PoseDetector {
         ("left_ankle", .leftAnkle), ("right_ankle", .rightAnkle)
     ]
 
-    func detect(_ pixelBuffer: CVPixelBuffer, time: Double) throws -> PoseFrame {
+    func detect(_ pixelBuffer: CVPixelBuffer, time: Double, optics:CameraOptics?=nil) throws -> PoseFrame {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         let size = CGSize(width:CVPixelBufferGetWidth(pixelBuffer),height:CVPixelBufferGetHeight(pixelBuffer))
         let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer, jaw:&jaw, time:time)
@@ -96,7 +112,7 @@ final class PoseDetector {
             spatial.reset()
             extremities=ExtremityTracker()
             return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:surface.count,
-                             joints:[:], mask:surface.mask)
+                             joints:[:], mask:surface.mask, optics:optics)
         }
         var people = request.results ?? []
         var yScale = 1.0
@@ -143,10 +159,11 @@ final class PoseDetector {
             ends=extremities.update(hands,joints:&joints,mask:surface.mask,size:pixels,time:time)
             if people.isEmpty {joints.removeAll()}
         }
+        let volume=spatial.update(pixelBuffer,joints:joints,people:people.count,time:time)
         return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:people.count,
                          joints:joints, mask:surface.mask, face:people.count > 1 ? nil:surface.face,
                          head:people.count > 1 ? nil:surface.head,extremities:ends,
-                         spatial:spatial.update(pixelBuffer,joints:joints,people:people.count,time:time))
+                         spatial:volume,optics:optics ?? volume?.optics(at:time))
     }
 }
 
@@ -430,7 +447,7 @@ private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             }
             let frame: PoseFrame
             do {
-                frame = try detector.detect(pixels, time: time)
+                frame = try detector.detect(pixels, time: time, optics:CameraOptics.attached(sampleBuffer))
                 visionFailures = 0
             } catch {
                 visionFailures += 1

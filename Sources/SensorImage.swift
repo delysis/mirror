@@ -29,7 +29,11 @@ extension SensorFrame {
         let landmarks=personCount==1 ? joints.mapValues {
             Landmark(x:Double($0.x),y:Double($0.y),confidence:Double($0.confidence))
         }:[:]
-        return PoseFrame(pixelBuffer:pixels,time:time,personCount:personCount,joints:landmarks,mask:matte)
+        // The phone has already scaled ARKit's intrinsics to this exact
+        // landscape raster. Video and the measurement-only backdrop match.
+        let optics=CameraOptics(focal:SIMD2(fx,fy),center:SIMD2(cx,cy),size:SIMD2(Float(width),Float(height)))
+        return PoseFrame(pixelBuffer:pixels,time:time,personCount:personCount,joints:landmarks,mask:matte,
+                         optics:optics)
     }
 
     private static func surface(_ w:Int,_ h:Int,_ format:OSType,

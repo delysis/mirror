@@ -140,8 +140,9 @@ extension Rig {
         chain(0,7,top,thorax,head.orientation(k),bodyOrientation,headK,k,.zero)
         let axis = -perpendicular(unit(center-q.origin))
         let waist=axis*(state.waist*k*320)
+        let back=state.backBend ?? Self.backBend(m,mask,q.origin,state.center,k*320,state.chestYaw,bands)
         chain(7,24,thorax,sacrum,bodyOrientation,pelvisQ,k,k,CameraPoint(waist.x,waist.y,0),
-              profile:mask.map{(m,$0,state.chestYaw)})
+              profile:(back ?? 0)*sin(state.chestYaw))
         transforms[24]=transforms[109]
     }
 
@@ -152,13 +153,17 @@ extension Rig {
         V2(96.7,230.6),V2(99.0,220.1),V2(97.8,212.4),V2(90.3,203.1)
     ]
 
-    private func fitBack(_ target:inout [CameraPoint],_ m:PoseMap,_ mask:Silhouette,_ yaw:Float) {
-        let span=320*scale, view=clipped((acos(abs(cos(yaw)))-1.12)/0.32,0,1)
-        guard view>0,span*min(mask.scale.x,mask.scale.y)>20 else {return}
-        func xy(_ i:Int)->V2 {V2(target[i-7].x,target[i-7].y)}
-        let axis=xy(24)-xy(7)
-        guard (0.88...2.0).contains(simd_length(axis)/span) else {return}
-        let back=perpendicular(unit(axis))*(yaw>0 ? span:-span)
+    // Measure the contour in the moving shoulder-to-hip frame. No previous
+    // correction or display trim feeds back into the next observation.
+    // nil means hidden or unreliable, zero means a visible neutral contour.
+    static func backBend(_ m:PoseMap,_ mask:Silhouette?,_ origin:V2,_ hip:V2,_ span:Float,
+                         _ yaw:Float,_ bands:[V4]?)->Float? {
+        let view=clipped((acos(abs(cos(yaw)))-1.12)/0.32,0,1)
+        guard view>0 else {return 0}
+        let axis=hip-origin
+        guard let mask,span*min(mask.scale.x,mask.scale.y)>20,
+              (1.0...2.2).contains(simd_length(axis)/span) else {return nil}
+        let back=perpendicular(unit(axis))*(sin(yaw)>0 ? span:-span)
         // A forearm crossing behind the waist can merge with the silhouette.
         func onArm(_ p:V2)->Bool {
             for side in ["left_","right_"] {
@@ -174,34 +179,29 @@ extension Rig {
         }
         var residuals=[Float]()
         for (j,cut) in Self.posteriorCuts.enumerated() {
-            let i=j+15, seed=xy(i)
+            let i=j+15,disc=Self.discs[i]
+            let t=(1315-disc.z)/504
+            let seed=origin+axis*t+back*((disc.y+77+3*t)/320)
             guard let rear=mask.edge(from:seed,along:back,limit:0.56),
                   let front=mask.edge(from:seed,along:-back,limit:0.75),
                   (0.14...0.53).contains(rear),(0.15...0.69).contains(front) else {continue}
             let edge=seed+back*rear
             guard edge.x>1,edge.y>1,edge.x<m.frameSize.x-1,edge.y<m.frameSize.y-1,!onArm(edge) else {continue}
             let band=Int(((1420-Self.discs[i].z)/25).rounded())
-            let nominal=cut*(bands[band].y/320)
+            let depth=bands.flatMap{$0.indices.contains(band) ? $0[band].y:nil} ?? 1
+            let nominal=cut*(depth/320)
             let extra=rear+front-nominal.y
             guard (-0.16...0.17).contains(extra) else {continue}
-            // Discount fullness on both sides of a shirt. Keep a dead zone
-            // around the atlas and fit one smooth bend, never individual rows.
-            residuals.append(rear-nominal.x-0.5*max(0,extra))
+            // Require both edges to move together. A jacket or a sleeve
+            // can increase thickness on just one side of the silhouette.
+            residuals.append(rear-nominal.x-max(0,extra))
         }
-        guard residuals.count>=5 else {return}
+        guard residuals.count>=5 else {return nil}
         residuals.sort()
         let gap=(residuals[residuals.count/2]+residuals[(residuals.count-1)/2])*0.5
         let support=residuals.filter{abs($0-gap)<0.058}.count
-        guard support>=5 else {return}
-        let correction=clipped((gap-0.025)*0.72,0,0.09)*view*min(1,Float(support)/7)
-        guard correction>0 else {return}
-        // Peak at two thirds of the arc. Position and tangent corrections
-        // vanish at both the upper thoracic joint and the sacrum.
-        for i in 8..<24 {
-            let t=(Self.discs[7].z-Self.discs[i].z)/(Self.discs[7].z-Self.discs[24].z)
-            let weight=Float(729.0/16.0)*t*t*t*t*(1-t)*(1-t)
-            target[i-7]+=CameraPoint(back.x,back.y,0)*(weight*correction)
-        }
+        guard support>=5 else {return nil}
+        return clipped((gap-0.025)*0.72,0,0.09)*view*min(1,Float(support)/7)
     }
 
     // All 24 links use a single shared chain of 25 joints. Set the endpoint
@@ -209,13 +209,14 @@ extension Rig {
     // and a measured waist offset, distributing length error over the arc.
     mutating func chain(_ a:Int,_ b:Int,_ start:CameraPoint,_ end:CameraPoint,
                                 _ first:simd_quatf,_ last:simd_quatf,_ width0:Float,_ width1:Float,_ waist:CameraPoint,
-                                profile:(PoseMap,Silhouette,Float)? = nil) {
+                                profile:Float = 0) {
         let rest=Self.discs
         let n=b-a
         var target=[CameraPoint](),lengths=[Float](),rotations=[simd_quatf]()
         let span=rest[a].z-rest[b].z
         let k=scale
         let world=end-start
+        let back=perpendicular(unit(V2(world.x,world.y)))*(320*k*profile)
         let per=simd_length(world)/max(1,simd_distance(rest[a],rest[b]))
         let along=clipped(per,k*0.60,k*1.45)
         var arc:Float=0
@@ -235,13 +236,14 @@ extension Rig {
             let tangentGain:Float = a==0 ? 0.36:0.61
             point += (atStart*(1-t)-atEnd*t)*(t*(1-t)*tangentGain)
             point += waist*(16*t*t*(1-t)*(1-t))
+            // Peak at two thirds of the arc, preserving both end tangents.
+            point += CameraPoint(back.x,back.y,0)*(Float(729.0/16.0)*t*t*t*t*(1-t)*(1-t))
             target.append(point)
             if j>0 {
                 let dist=simd_distance(rest[a+j],rest[a+j-1])
                 lengths.append(dist)
             }
         }
-        if let (map,mask,yaw)=profile {fitBack(&target,map,mask,yaw)}
         for j in 1...n {arc += simd_distance(target[j],target[j-1])}
         let ratio=arc/max(0.001,lengths.reduce(0,+))
         let ideal=lengths.map{max(0.001,$0*ratio)}
@@ -267,17 +269,47 @@ extension Rig {
         }
     }
 
+    // Two lengths give a circle of possible elbows or knees. Choose
+    // the point nearest the transported upper link, then the preferred bend.
+    static func hingePosition(_ start:CameraPoint,_ end:CameraPoint,upper:Float,lower:Float,
+                              previous:CameraPoint?,preferred:CameraPoint)->CameraPoint? {
+        let axis=end-start,d=simd_length(axis),reach=upper+lower
+        guard d>max(abs(upper-lower),0.16*reach),d<1.20*reach else {return nil}
+        if d>=reach {return start+axis*(upper/reach)}
+        let u=axis/d
+        let along=(upper*upper-lower*lower+d*d)/(2*d)
+        let radius=sqrt(max(0,upper*upper-along*along))
+        func perpendicular(_ v:CameraPoint)->CameraPoint {v-u*simd_dot(v,u)}
+        var direction=perpendicular(previous ?? .zero)
+        if simd_length(direction)<0.05*upper {direction=perpendicular(preferred)}
+        guard simd_length(direction)>0.001 else {return nil}
+        return start+u*along+simd_normalize(direction)*radius
+    }
+
     // Reconstruct missing limb depth from segment length. The observed knee
     // and ankle always set projected endpoints, including in a deep squat.
     mutating func leg(_ m:PoseMap,_ i:Int,_ direction:Float,_ yaw:Float) {
         let name=i==0 ? "right_":"left_"
-        guard let knee=m.joint(name+"knee",0.28) else {return}
         let k=scale
         let hip=CameraPoint(87*direction,-80,811)
         let joint=CameraPoint(73*direction,-82,374)
         let ankle=CameraPoint(74*direction,-74,-3)
         let pelvis=transforms[130]
         let start=pelvis.camera(hip,k)
+        let angle=m.trunk?.hipYaw ?? yaw
+        let turn=Bone.rotation(0,angle,0)
+        guard let knee=m.joint(name+"knee",0.28) else {
+            // Preserve the measured ankle for fusion even if this camera
+            // missed the knee. The other camera may still see the bend.
+            guard m.joint(name+"hip") != nil,let foot=m.joint(name+"ankle",0.30) else {return}
+            let end=CameraPoint(foot.x,foot.y,start.z+turn.act(ankle-hip).z*k)
+            guard let middle=Self.hingePosition(start,end,upper:simd_distance(hip,joint)*k*limbs[6+i].w,
+                lower:simd_distance(joint,ankle)*k*limbs[8+i].w,previous:nil,
+                preferred:turn.act(CameraPoint(0,-1,0))) else {return}
+            transforms[16+i]=Bone.link(hip,joint,start,middle,basis:turn,width:k*limbs[6+i].x,scale:k)
+            transforms[18+i]=Bone.link(joint,ankle,middle,end,basis:turn,width:k*limbs[8+i].x,scale:k)
+            return
+        }
         func endpoint(_ from:CameraPoint,_ xy:V2,_ length:Float,_ index:Int,_ sign:Float)->CameraPoint {
             let projected=simd_distance(V2(from.x,from.y),xy)
             let natural=length*k*limbs[6+index].w
@@ -293,8 +325,6 @@ extension Rig {
         }
         let middle=endpoint(start,knee,437,i,1)
         guard simd_distance(start,middle)<k*740 else {return}
-        let angle=m.trunk?.hipYaw ?? yaw
-        let turn=Bone.rotation(0,angle,0)
         transforms[16+i]=Bone.link(hip,joint,start,middle,basis:turn,width:k*limbs[6+i].x,scale:k)
         if let foot=m.joint(name+"ankle") {
             let end=endpoint(middle,foot,377,2+i,-1)

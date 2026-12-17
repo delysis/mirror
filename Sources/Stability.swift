@@ -25,6 +25,38 @@ struct Stability {
     private var raisedUntil:Double = -.infinity
     private(set) var confirmedCrop=false
 
+    // Both shoulder width and shoulder-to-hip height change during a reach.
+    // Remember independent lengths from before the shoulder girdle moved.
+    private struct LiftReference {
+        let span,yaw:Float
+        let eyes,poseEyes,box,eyeToHip,eyeToNeck,neckToHip,eyeToShoulder:Float?
+
+        func estimate(from ref:LiftReference)->(span:Float,elevated:Bool)? {
+            guard abs(yaw-ref.yaw)<0.40 else {return nil}
+            func change(_ key:KeyPath<LiftReference,Float?>)->Float? {
+                guard let a=ref[keyPath:key],let b=self[keyPath:key],min(a,b)>9 else {return nil}
+                return log(b/a)
+            }
+            // Require corroboration from a separate baseline. In profile
+            // the eye pair overlaps, but the long axis is still visible.
+            let face=change(\.eyes) ?? change(\.poseEyes),head=change(\.box)
+            let distance:Float
+            if let body=change(\.eyeToHip) {
+                guard let other=face ?? head ?? change(\.neckToHip),abs(body-other)<0.10 else {return nil}
+                distance=body
+            } else if let face,let head,abs(face-head)<0.06 {
+                // A virtual neck joint can follow the shoulders upward too.
+                distance=face
+            } else {
+                guard let other=face ?? head,let neck=change(\.eyeToNeck),abs(neck-other)<0.06 else {return nil}
+                distance=neck
+            }
+            let elevated=change(\.eyeToShoulder).map{$0<distance-0.07} ?? false
+            return (ref.span+distance,elevated)
+        }
+    }
+    private var lift:LiftReference?
+
     // The paired or depth solve may reject an apparently coherent monocular
     // estimate. Keep the accepted projection as the next prediction. Otherwise
     // the first detector gap reveals an entirely different, hidden scale.
@@ -112,26 +144,35 @@ struct Stability {
         // Confirm a distance change against the rigid upper face. Neither
         // eye spacing nor shoulder motion alone can drive a zoom.
         var fixed=held
-        if !side,!held {
+        if !held {
             let span=prior.map{exp($0.logSpan)} ?? raw
             for (name,p) in [("left_",left),("right_",right)] {
                 guard let p else {continue}
-                if let e=point(name+"elbow"),e.y<p.y+0.12*span {
-                    raisedUntil=f.time+0.24
+                if let e=point(name+"elbow"),e.y<p.y+0.48*span {
+                    raisedUntil=f.time+0.36
                 } else if let w=point(name+"wrist"),w.y<p.y-0.12*span {
-                    raisedUntil=f.time+0.24
+                    raisedUntil=f.time+0.36
                 }
             }
-            let raised=f.time<raisedUntil
-            let cropped=measured==nil
-            if cropped && (raised || f.time-lastRange<0.45) {fixed=true}
             let yaw=f.face?.yaw ?? f.head?.yaw ?? 0
-            if let left,let right,abs(fit.yaw)<0.62,abs(yaw)<0.66 {
+            let l=point("left_eye"),r=point("right_eye"),neck=point("neck")
+            let eye=f.face.map{($0.leftEye+$0.rightEye)*0.5} ?? center(l,r,fallback:"nose")
+            let face=abs(yaw)<0.66 ? f.face.map{simd_distance($0.leftEye,$0.rightEye)/cos(yaw)}:nil
+            let pose=abs(yaw)<0.66 ? l.flatMap { a in r.map{simd_distance(a,$0)/cos(yaw)} }:nil
+            func length(_ a:V2?,_ b:V2?)->Float? {
+                guard let a,let b else {return nil}
+                return simd_distance(a,b)
+            }
+            let sample=LiftReference(span:log(span),yaw:fit.yaw,eyes:face,poseEyes:pose,box:f.head?.size.y,
+                eyeToHip:length(eye,hip),eyeToNeck:length(eye,neck),neckToHip:length(neck,hip),
+                eyeToShoulder:length(eye,shoulder))
+            let range=lift.flatMap{sample.estimate(from:$0)}
+            // Once overhead, elbow and wrist can both leave the crop.
+            let raised=f.time<raisedUntil || (raisedUntil.isFinite && range?.elevated==true)
+            let cropped=measured==nil
+            if !side,cropped && (raised || f.time-lastRange<0.45) {fixed=true}
+            if !side,let left,let right,abs(fit.yaw)<0.62,abs(yaw)<0.66 {
                 let width=simd_distance(left,right)/cos(fit.yaw)
-                let face=f.face.map{simd_distance($0.leftEye,$0.rightEye)/cos(yaw)}
-                let pose=point("left_eye").flatMap { l in
-                    point("right_eye").map { simd_distance(l,$0)/cos(yaw) }
-                }
                 func anchor(_ eyes:Float?,_ saved:Reference?)->Reference? {
                     guard let eyes,eyes>9,width>42,!raised,(!cropped || saved==nil) else {return saved}
                     return Reference(span:log(span),eyes:eyes,shoulders:width)
@@ -161,6 +202,15 @@ struct Stability {
                         fixed=target==old.logSpan
                     } else if (face ?? 0)>9 || (pose ?? 0)>9 {lastRange=f.time}
                 }
+            }
+            if !raised {
+                lift=sample
+                raisedUntil = -.infinity
+            } else if let range {
+                target=range.span
+                confirmedCrop=false
+                fixed=false
+                supported=true
             }
         }
         var rate:Float=0

@@ -257,6 +257,25 @@ struct Rig {
     // Elbow, wrist and remaining palm magnification, local to this lens.
     // The fourth channel marks a resolved hand. Never part of the scan.
     var reach=[V4](repeating:V4(1,1,1,0),count:2)
+    // Principal pixel, chest camera depth in pixels, inverse focal length.
+    // Keep all bone transforms affine. Only apply this lens at display time.
+    var perspective:V4 = .zero
+    // Chest row and vertical/horizontal focal ratio in the delivered frame.
+    var verticalLens=V2(0,1)
+    func lensGain(_ depth:Float)->Float {
+        1/max(0.45,1+(depth-perspective.z)*perspective.w)
+    }
+    func projected(_ camera:CameraPoint)->V2 {
+        var p=V2(camera.x,camera.y)
+        guard perspective.w>0 else {return p}
+        p.y+=(verticalLens.y-1)*(p.y-verticalLens.x)
+        let principal=V2(perspective.x,perspective.y)
+        return principal+(p-principal)*lensGain(camera.z)
+    }
+    func pixel(_ bone:Bone,_ x:Float,_ z:Float,y:Float = -77)->V2 {
+        guard perspective.w>0 else {return bone.point(x,z,y:y)}
+        return projected(bone.camera(CameraPoint(x,y,z),scale))
+    }
     let scale:Float
     init(scale:Float) {self.scale=scale}
     init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0,pairedHead:PairedHead?=nil,monocular:Bool=true) {

@@ -75,6 +75,16 @@ import ImageIO
     }
 
     static func main() throws {
+        let args=CommandLine.arguments
+        if args.dropFirst().first=="--hatha" {
+            guard (6...7).contains(args.count),let shard=Int(args[3]),
+                  let count=Int(args[4]),let seed=UInt64(args[5]) else {
+                fatalError("Expected --hatha folder shard count seed [trial]")
+            }
+            try HathaChecks.sweep(URL(fileURLWithPath:args[2]),shard:shard,count:count,
+                                  seed:seed,only:args.count==7 ? args[6]:nil)
+            return
+        }
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
             checkPairedHead()
@@ -94,12 +104,18 @@ import ImageIO
             checkMacLevel()
             checkPairedClose()
             checkArmSweep()
+            checkOptics()
+            checkProfileStability()
+            checkHinge()
+            checkSweepReference()
+            checkLegContinuity()
+            checkCrossedArms()
+            try HathaChecks.run(URL(fileURLWithPath:CommandLine.arguments[3]))
             checkSensorRig()
             checkSensorImages()
             checkSensorSession()
             PairedChecks.run()
         }
-        let args=CommandLine.arguments
         let resources=URL(fileURLWithPath:args[1],isDirectory:true)
         let fixtures=URL(fileURLWithPath:args[2],isDirectory:true)
         let out=URL(fileURLWithPath:args[3],isDirectory:true)
@@ -126,6 +142,7 @@ import ImageIO
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
         try checkReach(save)
+        try checkPerspective(save,resources:resources)
         try checkForwardReach(save)
         let portrait=pairedPortrait()
         try save("paired-head-front",portrait.0,540,620)

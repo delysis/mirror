@@ -1,4 +1,4 @@
-# Transparency Mirror 20
+# Transparency Mirror 21
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -178,8 +178,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 20
-imports a valid v19 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 21
+imports a valid v20 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -316,7 +316,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 20.app"
+    open "build/Transparency Mirror 21.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

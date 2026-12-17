@@ -1,0 +1,91 @@
+import Foundation
+import simd
+
+extension HathaChecks {
+    // Change one variable at a time first, then stress combinations on
+    // the same trajectory. All shards use the same deterministic schedule.
+    static func matrix(seed:UInt64)->[Trial] {
+        var tests=controls
+        for var t in controls {
+            t.calibrated=false
+            t.name=t.path.rawValue+"-without-optics"
+            tests.append(t)
+        }
+        for build in Build.allCases {
+            for outfit in Outfit.allCases {
+                let label=build.rawValue+"-"+outfit.rawValue
+                tests.append(Trial(path:.mid,build:build,outfit:outfit,name:label))
+            }
+        }
+        let macs=HathaDevices.profiles.filter{$0.kind == .mac}
+        let phones=HathaDevices.profiles.filter{$0.kind == .phone}
+        var state=seed
+        func draw(_ n:Int)->Int {
+            state=state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state>>32)%UInt64(n))
+        }
+        // Keep the original seed schedule stable when adding the new
+        // companion case. Reuse each stress trial for field calibration.
+        var field=[Trial]()
+        let groups=[phones.filter{$0.id != "phone-sensor26"},phones.filter{$0.id=="phone-sensor26"}]
+        for group in groups {
+            for m in macs {
+                for p in group {
+                    for sign:Float in [-1,1] {
+                        let pair=m.id+"-"+p.id+(sign>0 ? "-r":"-l")
+                        var t=Trial(path:.mid,separation:90*sign,focal:V2(m.focal,p.focal),
+                                    phoneFPS:p.fps,macFPS:m.fps,name:pair)
+                        tests.append(t)
+                        let path=Trial.Path.allCases[draw(Trial.Path.allCases.count)]
+                        t=Trial(path:path,build:Build.allCases[draw(4)],outfit:Outfit.allCases[draw(3)],
+                                separation:sign*Float(69+draw(41)),yaw:Float(draw(15)-7),
+                                pitch:V2(Float(draw(19)-9),Float(draw(23)-11)),
+                                focal:t.focal,phoneFPS:p.fps,macFPS:m.fps,noise:1.75,
+                                selfOcclusion:true,seed:state,name:pair+"-stress")
+                        tests.append(t)
+                        t.name=pair+"-field"
+                        t.scan = .field
+                        field.append(t)
+                    }
+                }
+            }
+        }
+        tests+=field
+        for sign:Float in [-1,1] {
+            let side=sign>0 ? "r":"l"
+            tests.append(Trial(path:.mid,separation:90*sign,yaw:7,name:"azimuth-"+side))
+            tests.append(Trial(path:.mid,separation:90*sign,name:"reframe-"+side,reframing:true))
+            tests.append(Trial(path:.mid,separation:90*sign,name:"biased-"+side,lensBias:0.1*sign))
+        }
+        precondition(Set(tests.map(\.label)).count==tests.count)
+        return tests
+    }
+
+    static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
+        precondition((0..<count).contains(shard))
+        let tests=matrix(seed:seed)
+        var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
+        let summary=folder.appendingPathComponent("part-\(shard).csv")
+        if let only {precondition(tests.contains{$0.label==only},"Unknown Hatha trial")}
+        for (i,test) in tests.enumerated() where i%count==shard && (only==nil || test.label==only) {
+            let result=replay(test,record:only != nil)
+            let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
+                      String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
+                      String(test.focal.x),String(test.focal.y),String(test.macFPS),String(test.phoneFPS),
+                      String(test.noise),String(test.selfOcclusion),String(test.seed),
+                      test.scan.rawValue,String(test.reframing),String(test.lensBias),String(result.fit),String(result.linked),
+                      String(result.reference),result.scanFailure]
+            let row=result.row(test.label)+","+info.joined(separator:",")
+            print("Hatha",row)
+            rows.append(row)
+            try (rows.joined(separator:"\n")+"\n").write(to:summary,atomically:true,encoding:.utf8)
+            if only != nil {
+                try result.csv.write(to:folder.appendingPathComponent(test.label+".csv"),atomically:true,encoding:.utf8)
+            }
+            if test.name.isEmpty {result.validate(test.path)}
+            let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
+            precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
+                         "Incomplete Hatha trial: \(test.label)")
+        }
+    }
+}

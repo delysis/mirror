@@ -9,7 +9,8 @@ struct View {
     float4 dims, fit, controls, shoulders, midline;
     float4 modes, leftArm, rightArm, lamp;
     float4 beam, field, practice, axis;
-    float4 leftReach, rightReach;
+    float4 leftReach, rightReach, perspective, coverReach;
+    float2 verticalLens;
 };
 struct Surface {
     float4 pos [[position]];
@@ -79,6 +80,12 @@ Bone handTissue(constant Bone *bones, int side, float3 p, Bone palm) {
 
 float2 imagePoint(Bone b,float3 p) {
     return b.baseX.xy+b.baseX.zw*p.x+b.side.xy*p.y+b.zDepth.xy*p.z;
+}
+
+// Match Rig.lensGain. Metal packs depth in atlas units, positive forward.
+// CameraPoint uses pixels and positive away from the camera.
+float lensDistance(constant View &v,float front) {
+    return max(.45f,1.f+(-front*v.modes.y-v.perspective.z)*v.perspective.w);
 }
 
 // The measured centerline endpoints already include perspective. Interpolate
@@ -219,9 +226,14 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
         Bone collar=bones[26+side];
         if(collar.zDepth.w>0) b=segment(b,collar,smoothstep(12.,25.,abs(p.x))*(1.-smoothstep(1320.,1375.,p.z)));
     }
-    float2 xy=imagePoint(b,p);
-    float2 uv=(xy*v.fit.z+v.fit.xy)/v.dims.xy;
     float front=dot(b.depth,float4(p,1));
+    float2 xy=imagePoint(b,p);
+    float distance=lensDistance(v,front);
+    if(v.perspective.w>0) {
+        xy.y+=(v.verticalLens.y-1)*(xy.y-v.verticalLens.x);
+        xy=v.perspective.xy+(xy-v.perspective.xy)/distance;
+    }
+    float2 uv=(xy*v.fit.z+v.fit.xy)/v.dims.xy;
     float3 x=float3(b.baseX.zw,b.depth.x*v.modes.y);
     float3 y=float3(b.side.xy,b.depth.y*v.modes.y);
     float3 z=float3(b.zDepth.xy,b.depth.z*v.modes.y);
@@ -234,7 +246,7 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     // The dedicated back plate exposes the blades and spinal column through
     // the rib cage without turning the person away from their reflection.
     if(v.practice.w>0 && (g==28||g==29||(g>=106&&g<=129))) clip.z*=.19;
-    return {clip,world,front,float(a.p.w+1)};
+    return {clip*distance,world,front,float(a.p.w+1)};
 }
 fragment half4 storeSurface(Surface in [[stage_in]]) {
     float3 n=normalize(in.normal+float3(0,0,0.0000001));
@@ -326,7 +338,14 @@ Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,co
     if(id<0) return {float3(0),-1000,0,-1};
     float4 material=bones[id].ink;
     if(v.modes.z>0) {
-        if(v.practice.w<=0) material.rgb=spectral(id,material.rgb,(p-v.fit.xy)/v.fit.z,bones);
+        if(v.practice.w<=0) {
+            float2 img=(p-v.fit.xy)/v.fit.z;
+            if(id==166 && v.perspective.w>0) {
+                img=v.perspective.xy+(img-v.perspective.xy)*lensDistance(v,c.z);
+                img.y=v.verticalLens.x+(img.y-v.verticalLens.x)/v.verticalLens.y;
+            }
+            material.rgb=spectral(id,material.rgb,img,bones);
+        }
         else if(id>=106&&id<=112) {
             // Keep only a little sky light on the cervical bone. Muscle
             // remains warm even where it attaches to the base of the skull.
@@ -458,8 +477,8 @@ fragment float4 composite(float4 position [[position]],
         Plate h=develop(heartLayer,p,mm,bones,v);
         bool arm=(b.id>=10 && b.id<=15)||(b.id>=30 && b.id<=67)||
                  m.id==135||m.id==136||(m.id>=143&&m.id<=148);
-        float cover=live ? max(armCover(img,v.leftArm,v.modes.y,v.leftReach.xy),
-                               armCover(img,v.rightArm,v.modes.y,v.rightReach.xy)):0.;
+        float cover=live ? max(armCover(img,v.leftArm,v.modes.y,v.coverReach.xy),
+                               armCover(img,v.rightArm,v.modes.y,v.coverReach.zw)):0.;
         float transmission=saturate(v.controls.x*inner*(1.-.76*cover));
         float3 ground=live ? mix(skin,glass,mode==1 ? .43:.58) : night;
         float tissue=max(o.opacity,l.opacity);

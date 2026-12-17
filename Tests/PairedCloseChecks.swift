@@ -79,7 +79,7 @@ func checkPairedClose() {
         for i in 0...60 {sample(i)}
         for _ in 0..<6 {sample(60)}
         let close=sample(60)
-        for _ in 0..<8 {sample(60,eyesOnly:true)}
+        for _ in 0..<42 {sample(60,eyesOnly:true)}
         for _ in 0..<12 {sample(60,occluded:true)}
         for i in (0..<60).reversed() {sample(i)}
         for _ in 0..<6 {sample(0)}

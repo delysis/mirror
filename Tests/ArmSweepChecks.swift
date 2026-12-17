@@ -21,7 +21,8 @@ func checkArmSweep() {
         temple,
         ("above",P(0.25,-1,-0.09),P(-0.24,-1,0.05)),
         ("wide",P(1,-0.10,-0.09),P(1,-0.15,0.05)),("lower",rest.0,rest.1)]
-    func frame(_ arm:Int,_ upper:P,_ lower:P,_ zoom:Float,_ tick:Int,_ hideFace:Bool,_ side:Bool=false)->PoseFrame {
+    func frame(_ arm:Int,_ upper:P,_ lower:P,_ zoom:Float,_ tick:Int,_ hideFace:Bool,
+               _ side:Bool=false,_ lift:Float=0,neckFollows:Bool=false)->PoseFrame {
         // Millimetres in a shoulder-centred frame. Moving toward the Mac
         // changes scale there, and translates the body across the phone.
         let origin=V2(640,side ? 204:355)
@@ -73,13 +74,16 @@ func checkArmSweep() {
             }
             row(j,project(.zero).x/4,width*k(.zero)/4)
         }
-        mark("neck",.zero)
+        // A detector may place its virtual neck at the shoulder midpoint.
+        let shift=P(0,-46*lift,-27*lift)
+        mark("neck",neckFollows ? shift:.zero)
         mark("nose",eye+P(0,32,-31))
         for i in 0...1 {
             let sign:Float=i==0 ? -1:1,key=i==0 ? "right_":"left_"
-            let flip=P(sign,1,1),shoulder=P(160*sign,0,0)
-            let elbow=shoulder+flip*simd_normalize(i==arm ? upper:rest.0)*282
-            let direction=flip*simd_normalize(i==arm ? lower:rest.1)
+            let raised=arm==2 || arm==i
+            let flip=P(sign,1,1),shoulder=P((160-40*lift)*sign,0,0)+shift
+            let elbow=shoulder+flip*simd_normalize(raised ? upper:rest.0)*282
+            let direction=flip*simd_normalize(raised ? lower:rest.1)
             let wrist=elbow+direction*253
             mark(key+"eye",eye+line*sign)
             let obscured=view(wrist).z<view(shoulder).z && simd_distance(project(wrist),project(shoulder))<40*k(wrist)
@@ -90,7 +94,7 @@ func checkArmSweep() {
             func hidden(_ p:P)->Bool {
                 view(p).z>90 && abs(view(p).x-view(.zero).x)<(side ? 110:164)
             }
-            if !hidden(elbow) {mark(key+"elbow",elbow)}
+            if lift<0.8 && !hidden(elbow) {mark(key+"elbow",elbow)}
             if hidden(wrist) {continue}
             mark(key+"wrist",wrist)
             let forward=simd_normalize(direction+P(0,-0.60,0))
@@ -177,6 +181,50 @@ func checkArmSweep() {
             precondition(simd_abs(sample/resting-1).max()<0.03,"Size did not recover")
         }
         print("Arm sweep",arm,"paired",paired,"peak scale, ribs, skull width/height",worst,"approach",approach)
+    }
+    // In a two-arm lift the acromia move up, forward and inward. Repeat
+    // with visible then cropped hips. Elbows disappear above the shoulders.
+    for start:Float in [0.78,1] {
+        let mac=Session()
+        mac.togglePhone()
+        mac.transition(.live)
+        mac.phone!.transition(.live)
+        mac.guides=true
+        mac.plate = .bones
+        defer {mac.transition(.off)}
+        var tick=0
+        func step(_ up:Float=0,_ zoom:Float=0.78)->V4 {
+            tick+=1
+            let a=Float.pi*up
+            let upper=P(sin(a)+0.15,cos(a),-0.12)
+            let lower=P(sin(a+0.19),cos(a+0.19),-0.08)
+            let lift=max(0,up-0.35)/0.65
+            let hideFace=start<1 && up>0.7
+            mac.phone!.accept(frame(2,upper,lower,zoom,tick,hideFace,true,lift,neckFollows:start==1))
+            mac.accept(frame(2,upper,lower,zoom,tick,hideFace,false,lift,neckFollows:start==1))
+            guard let front=mac.exposure.rig,let side=mac.phone!.exposure(using:mac).rig else {fatalError("lost rig")}
+            return V4(front.scale,simd_length(front.transforms[0].dx),simd_length(front.transforms[1].dz),side.scale)
+        }
+        for i in 0..<80 {
+            if i==15 {mac.calibrate()}
+            _=step()
+        }
+        precondition(mac.calibrated)
+        var origin=V4.zero
+        for i in 0..<56 {origin=step(0,0.78+(start-0.78)*Float(min(i,32))/32)}
+        var worst=V4.zero,close=V4.zero,back=V4.zero
+        for i in 1...72 {
+            let top=step(min(1,Float(i)/40),start)/origin
+            worst=simd_max(worst,simd_abs(top-1))
+        }
+        for i in 1...52 {close=step(1,start*(1+0.20*min(1,Float(i)/36)))/origin}
+        for i in 1...52 {back=step(1,start*(1.20-0.2*min(1,Float(i)/36)))/origin}
+        for i in 1...52 {_=step(max(0,1-Float(i)/36),start)}
+        let rest=step(0,start)/origin
+        print("Both arms at",start,"scale, ribs, skull height, side. peak",worst,"close",close,"back",back)
+        precondition(worst.max()<0.03,"Elevation changed body size")
+        precondition(abs(close.y-1.20)<0.035 && abs(close.w-1)<0.03,"Lost approach with arms overhead")
+        precondition(simd_abs(back-1).max()<0.03 && simd_abs(rest-1).max()<0.03,"Lost return with arms overhead")
     }
     precondition(failures.isEmpty,failures.joined(separator:"\n"))
 }

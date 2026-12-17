@@ -21,20 +21,22 @@ struct HipContour {
         }
     }
     private var zero:Sample?
+    var calibrated:Bool {zero != nil}
     private var samples=[Sample]()
     private var calibrating=false
     private var time:Double = -.infinity
     private var seen:Double = -.infinity
     private var value:Float=0
 
-    mutating func update(_ f:PoseFrame,_ fit:TrackingFit?,reference:Bool)->Float? {
+    mutating func update(_ f:PoseFrame,_ fit:TrackingFit?,reference:Bool,hipCenter:V2?=nil)->Float? {
         let t=f.time
         guard t.isFinite,t>time else {return nil}
         if reference && !calibrating || f.personCount>1 {self=HipContour()}
         time=t
         calibrating=reference
         guard f.personCount==1,let fit,!fit.bridging,fit.opacity>0.90,
-              (1.00...1.98).contains(abs(fit.yaw)),let sample=Self.measure(f,fit) else {return nil}
+              (1.00...1.98).contains(abs(atan2(sin(fit.yaw),cos(fit.yaw)))),
+              let sample=Self.measure(f,fit,hipCenter) else {return nil}
         if reference {
             if let last=samples.last,t-last.time>0.45 || abs(sample.yaw-last.yaw)>0.32 {
                 samples.removeAll();zero=nil
@@ -69,11 +71,12 @@ struct HipContour {
         return value
     }
 
-    private static func measure(_ f:PoseFrame,_ fit:TrackingFit)->Sample? {
+    private static func measure(_ f:PoseFrame,_ fit:TrackingFit,_ hipCenter:V2?)->Sample? {
         let p=fit.projection,span=simd_length(p.right)*320
         guard span>=54,span<=Float(f.height) else {return nil}
         let size=V2(Float(f.width),Float(f.height))
-        let facing:Float=fit.yaw>0 ? 1:-1
+        let yaw=atan2(sin(fit.yaw),cos(fit.yaw))
+        let facing:Float=yaw>0 ? 1:-1
         func point(_ name:String)->V2? {
             guard let j=f.joints[name],j.confidence>=0.29,
                   (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
@@ -85,7 +88,7 @@ struct HipContour {
             return l ?? r
         }
         let projected=p.at(0,811)
-        let hip=middle("hip") ?? point("root") ?? projected
+        let hip=hipCenter ?? middle("hip") ?? point("root") ?? projected
         guard simd_distance(hip,projected)<span*0.46,
               (0.95...2.21).contains((hip.y-p.origin.y)/span) else {return nil}
         let torso=atan2((p.origin.x-hip.x)*facing,hip.y-p.origin.y)
@@ -114,7 +117,7 @@ struct HipContour {
             }
             guard back[10...18].filter({$0.isFinite}).count>=6,
                   back[23...30].filter({$0.isFinite}).count>=5 else {return nil}
-            return Sample(back:back,yaw:fit.yaw,torso:torso,leg:leg,time:f.time)
+            return Sample(back:back,yaw:yaw,torso:torso,leg:leg,time:f.time)
         }
     }
 

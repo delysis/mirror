@@ -14,7 +14,7 @@ struct StandingSample {
     var time:Double
     var scale:Float
 
-    init?(_ f:PoseFrame,_ fit:TrackingFit?,side:Bool,offset:Float?=nil) {
+    init?(_ f:PoseFrame,_ fit:TrackingFit?,side:Bool,offset:Float?=nil,shared:PairedPose.Solution?=nil) {
         guard let fit,!fit.bridging,f.personCount==1,f.time.isFinite else {return nil}
         let yaw=fit.yaw
         guard offset != nil || (side ? abs(yaw)>1.08:abs(yaw)<0.68) else {return nil}
@@ -22,13 +22,26 @@ struct StandingSample {
         guard span>44,span.isFinite else {return nil}
         let size=V2(Float(f.width),Float(f.height))
         func point(_ key:String)->V2? {
-            guard let j=f.joints[key],j.confidence>=0.32,(0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+            guard let j=f.joints[key],j.confidence>=(key.hasSuffix("_hip") ? 0.29:0.32),(0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
             return V2(Float(j.x),Float(j.y))*size
         }
         func center(_ key:String)->V2? {
             let a=point("right_"+key),b=point("left_"+key)
             if let a,let b {return (a+b)*0.5}
-            return side ? a ?? b:nil
+            guard side,let single=a ?? b else {return nil}
+            // A visible socket is not the midpoint. Recover the missing
+            // half of the baseline from the last fresh shared orientation.
+            if key=="hip" {
+                if let root=point("root") {return root}
+                if let pose=shared,pose.hipsObserved,abs(f.time-pose.time)<=0.15,
+                   pose.hips.isFinite,pose.offset.isFinite,pose.hipRoll.isFinite,pose.hipSize.isFinite {
+                    let yaw=pose.hips+pose.offset, roll=pose.hipRoll
+                    let radius=span*(87.0/320)*pose.hipSize
+                    let half=V2(cos(yaw)*cos(roll),sin(roll))*radius
+                    return (a != nil) != pose.swapped(phone:true,hips:true) ? single+half:single-half
+                }
+            }
+            return single
         }
         guard let shoulder=center("shoulder") ?? (side ? point("neck"):nil),
               let hip=center("hip") ?? (side ? point("root"):nil),
@@ -78,6 +91,7 @@ struct Standing {
     }
     private var samples=[(StandingSample,StandingSample)]()
     private var zero:Reference?
+    var calibrated:Bool {zero != nil}
 
     private var previous=StanceReading()
     private var last:Double?
