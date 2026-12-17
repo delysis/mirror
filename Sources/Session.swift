@@ -51,7 +51,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v6"
+    private static let profileKey="mirror.profile.v7"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -127,10 +127,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v6") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror5") {
+            if !prefs.bool(forKey:"mirror.migrated.v7") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror6") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v5"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v6"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -139,7 +139,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v6")
+                prefs.set(true,forKey:"mirror.migrated.v7")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)

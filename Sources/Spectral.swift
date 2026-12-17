@@ -9,14 +9,28 @@ extension Rig {
         func dye(_ ids:[Int],_ color:V4,_ alpha:Float) {
             for i in ids where transforms[i].active {transforms[i].ink=V4(color.x,color.y,color.z,alpha)}
         }
+        if p == .back {
+            let orange=V4(1,0.465,0.245,1)
+            let pearl=V4(0.98,0.935,0.835,1)
+            dye([9,133,134,137,138,149,150,157,158],orange,0.94)
+            dye([170,171],orange,0.87)
+            dye([172],orange,0.89)
+            dye([173],orange,0.58)
+            dye([174],pearl,0.49)
+            dye([1],ivory,0.31)
+            dye([25],ivory,0.16)
+            dye([0,24,130],ivory,0.29)
+            dye([28,29]+Array(106...129),ivory,0.96)
+            dye([26,27],ivory,0.59)
+            return
+        }
         let rose=V4(1,0.49,0.38,1),amber=V4(1,0.65,0.36,1)
-        if p == .muscle || anatomy || p == .back || p == .head {
+        if p == .muscle || anatomy || p == .head {
             let muscles:[Int]
             if p == .head {muscles=Array(131...134)+Array(167...171)}
-            else if p == .back {muscles=[133,134,137,138,149,150,157,158]}
             else {muscles=Array(131...159)+Array(167...171)}
             for i in muscles {
-                let a:Float=p == .muscle || p == .back ? 0.94:p == .head ? 0.36:lamp ? 0.30:0.26
+                let a:Float=p == .muscle ? 0.94:p == .head ? 0.36:lamp ? 0.30:0.26
                 dye([i],((i-131)/2)%2==0 ? rose:V4(0.93,0.35,0.27,1),i==159 ? max(a,0.66):a)
             }
         }
@@ -37,7 +51,6 @@ extension Rig {
         }
         let level:Float=p == .bones ? 1 : lamp ? 0.51 : p == .torso || anatomy ? 0.70 : 0.29
         dye([0,24,26,27,28,29]+Array(106...130),ivory,level)
-        if p == .back {dye([28,29]+Array(106...129),ivory,0.96);dye([26,27],ivory,0.59)}
         if p.showsLimbs {
             dye([1,25],ivory,lamp ? 0.54:p == .muscle ? 0.32:p == .whole ? 0.66:0.93)
             dye(Array(10...21)+Array(30...105),ivory,lamp ? 0.64:p == .muscle ? 0.31:0.96)
@@ -58,6 +71,6 @@ extension Rig {
             dye([7],V4(1,0.55,0.33,1),lamp ? 0.53:0.87)
             dye([8],gold,lamp ? 0.44:0.78)
         }
-        if p == .back || p == .muscle || anatomy {dye([9],coral,anatomy ? 0.23:0.91)}
+        if p == .muscle || anatomy {dye([9],coral,anatomy ? 0.23:0.91)}
     }
 }

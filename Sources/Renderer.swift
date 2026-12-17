@@ -110,9 +110,9 @@ struct Exposure {
         if let f = frame {return (rig,V2(Float(f.width),Float(f.height)))}
         if !idle {return (nil,size)}
         let full=plate.showsLimbs && (plate != .radiant || illumination.guided)
-        let height: Float = plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
+        let height: Float = plate == .back ? 1010 : plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
         let k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
-        let center: Float = plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
+        let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
         let p=Projection(origin:size*0.5 - V2(0,(1315-center)*k),right:V2(k,0),down:V2(0,k))
         return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
     }
@@ -169,6 +169,12 @@ final class Renderer {
         [0,1]+Array(10...21)+Array(24...130),
         [3,5,6,7,8]+Array(160...166), [4,22],
         [9]+Array(131...159)+Array(167...171), [2,23]]
+    // The front and back of the scalp overlap in a frontal mirror. Reuse
+    // the two empty organ passes for the far muscles and pearl sheet, so
+    // either belly can show through the other without extra render targets.
+    private static let backPasses:[[Int]] = [
+        passes[0], [172], [174], passes[3]+[173], []
+    ]
     private let depthState: MTLDepthStencilState
     private let mesh:Atlas
     private let empty: MTLTexture
@@ -298,7 +304,8 @@ final class Renderer {
             guard let encoder=cb.makeRenderCommandEncoder(descriptor:pass) else {throw MirrorError("Could not encode the frame.")}
             return encoder
         }
-        for (i,groups) in Self.passes.enumerated() {
+        let passes=e.plate == .back ? Self.backPasses:Self.passes
+        for (i,groups) in passes.enumerated() {
             let a=try encoder(layers[i],true)
             if let rig,e.opacity>0 {
                 a.setRenderPipelineState(plot)

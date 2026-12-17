@@ -171,3 +171,6 @@ id	name	parent	px	py	pz	tx	ty	tz
 169	Orbicularis oris	1
 170	Right temporalis	1
 171	Left temporalis	1
+172	Occipitalis	1
+173	Frontalis	1
+174	Galea aponeurotica	1

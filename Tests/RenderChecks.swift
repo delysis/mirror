@@ -4,16 +4,105 @@ import Metal
 import simd
 import ImageIO
 
-/// Offline integration harness. The inputs are public stills. Does not start a camera.
+/// Offline integration harness. The inputs are synthetic poses and public stills.
 @main struct RenderChecks {
+    /// Spin the entire model, without asking a human neck to turn 180 degrees.
+    /// The blank frame supplies viewport dimensions for the normal live projection.
+    static func backChecks(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        let width=1120,height=1280
+        var buffer:CVPixelBuffer?
+        let attributes=[kCVPixelBufferIOSurfacePropertiesKey as String:[:] as [String:Any],
+                        kCVPixelBufferMetalCompatibilityKey as String:true] as CFDictionary
+        precondition(CVPixelBufferCreate(nil,width,height,kCVPixelFormatType_32BGRA,attributes,&buffer)==0)
+        let surface=buffer!
+        precondition(CVPixelBufferLockBaseAddress(surface,[])==0)
+        memset(CVPixelBufferGetBaseAddress(surface)!,12,CVPixelBufferGetBytesPerRow(surface)*height)
+        CVPixelBufferUnlockBaseAddress(surface,[])
+        let frame=PoseFrame(pixelBuffer:surface,time:0,personCount:1,joints:[:])
+        let basis=Projection(origin:V2(560,890),right:V2(2.5,0),down:V2(0,2.5))
+        func portrait(_ yaw:Float)->Exposure {
+            let model=Rig(basis,map:nil,trim:Trim(),plate:.back,idle:true,yaw:yaw)
+            return Exposure(frame:frame,rig:model,plate:.back,look:.cast,idle:false)
+        }
+        let front=portrait(0)
+        var plain=front
+        plain.spectrum=false
+        let turn=portrait(.pi/4),profile=portrait(.pi/2),rear=portrait(.pi)
+        let a=try draw("back-front",front,width,height)
+        _=try draw("back-front-natural",plain,width,height)
+        _=try draw("back-turn",turn,width,height)
+        let b=try draw("back-profile",profile,width,height)
+        let c=try draw("back-posterior",rear,width,height)
+
+        let parts=front.rig!.transforms
+        precondition(parts.count>174)
+        for id in [1,174] {
+            precondition(parts[id].active && parts[id].ink.w>0 && parts[id].ink.w<1,
+                         "Expected translucent skull and galea")
+        }
+        let pearl=parts[174].ink
+        precondition(max(pearl.x,pearl.y,pearl.z)-min(pearl.x,pearl.y,pearl.z)<0.3)
+        // Remove each region from the actual composition. A nonempty buffer or
+        // a valid mesh alone cannot catch a missing pass or an occluded scalp.
+        func contribution(_ ids:[Int],_ view:Exposure,_ original:[UInt32]) throws {
+            var omitted=view
+            for id in ids {omitted.rig!.transforms[id].ink.w=0}
+            let control=try draw(nil,omitted,width,height)
+            var changed=0
+            for i in 0..<(width*540) where original[i] != control[i] {changed+=1}
+            print("Back cranial groups",ids,"visible pixels",changed)
+            precondition(changed>400,"Missing cranial surface \(ids)")
+        }
+        try contribution([173],front,a)
+        try contribution([170,171],profile,b)
+        try contribution([174],profile,b)
+        try contribution([172],rear,c)
+
+        // Isolate the neck so occasional cool bone highlights and the dark
+        // backdrop cannot masquerade as a blue muscle in either palette.
+        for var view in [front,plain] {
+            for id in parts.indices where id != 133 && id != 134 {view.rig!.transforms[id].ink.w=0}
+            let pixels=try draw(nil,view,width,height)
+            var warm=0,cool=0
+            for pixel in pixels {
+                let r=Int(pixel>>16&255),b=Int(pixel&255)
+                if r>b+20 {warm+=1}
+                if b>r+20 {cool+=1}
+            }
+            precondition(warm>3000 && warm>cool*3,"Neck lost its warm muscle color")
+        }
+        print("PASS Back scalp visibility and neck color in both palettes")
+    }
+
     static func main() throws {
-        Articulation.check()
-        PracticeChecks.check()
         let args=CommandLine.arguments
         let resources=URL(fileURLWithPath:args[1],isDirectory:true)
         let fixtures=URL(fileURLWithPath:args[2],isDirectory:true)
         let out=URL(fileURLWithPath:args[3],isDirectory:true)
         let r=try Renderer(resources:resources)
+        @discardableResult func save(_ name:String?,_ e:Exposure,_ width:Int,_ height:Int) throws -> [UInt32] {
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
+            d.storageMode = .shared
+            d.usage = [.renderTarget,.shaderRead]
+            let img=r.device.makeTexture(descriptor:d)!
+            try r.render(e,to:img,wait:true)
+            var pixels=[UInt32](repeating:0,count:width*height)
+            pixels.withUnsafeMutableBytes { img.getBytes($0.baseAddress!,bytesPerRow:width*4,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0) }
+            guard let name else {return pixels}
+            let data=pixels.withUnsafeBytes{Data($0)}
+            let cs=CGColorSpace(name:CGColorSpace.sRGB)!
+            let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,space:cs,
+                              bitmapInfo:[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                              provider:CGDataProvider(data:data as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+            let dest=CGImageDestinationCreateWithURL(out.appendingPathComponent(name+".png") as CFURL,"public.png" as CFString,1,nil)!
+            CGImageDestinationAddImage(dest,image,nil)
+            precondition(CGImageDestinationFinalize(dest))
+            return pixels
+        }
+        try backChecks(save)
+        if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
+        Articulation.check()
+        PracticeChecks.check()
         let ctx=CIContext(options:[.cacheIntermediates:false])
         let detector=PoseDetector()
         func pose(_ file:String, crop:Int=0) throws -> PoseFrame {
@@ -28,24 +117,6 @@ import ImageIO
             precondition(CVPixelBufferCreate(nil,Int(image.extent.width),Int(image.extent.height),kCVPixelFormatType_32BGRA,attr as CFDictionary,&b)==0)
             ctx.render(image,to:b!)
             return try detector.detect(b!,time:ProcessInfo.processInfo.systemUptime)
-        }
-        @discardableResult func save(_ name:String,_ e:Exposure,_ width:Int,_ height:Int) throws -> [UInt32] {
-            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
-            d.storageMode = .shared
-            d.usage = [.renderTarget,.shaderRead]
-            let img=r.device.makeTexture(descriptor:d)!
-            try r.render(e,to:img,wait:true)
-            var pixels=[UInt32](repeating:0,count:width*height)
-            pixels.withUnsafeMutableBytes { img.getBytes($0.baseAddress!,bytesPerRow:width*4,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0) }
-            let data=pixels.withUnsafeBytes{Data($0)}
-            let cs=CGColorSpace(name:CGColorSpace.sRGB)!
-            let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,space:cs,
-                              bitmapInfo:[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue)],
-                              provider:CGDataProvider(data:data as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
-            let dest=CGImageDestinationCreateWithURL(out.appendingPathComponent(name+".png") as CFURL,"public.png" as CFString,1,nil)!
-            CGImageDestinationAddImage(dest,image,nil)
-            precondition(CGImageDestinationFinalize(dest))
-            return pixels
         }
         let s=Session()
         for p in Plate.allCases {

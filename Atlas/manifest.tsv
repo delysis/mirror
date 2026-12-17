@@ -1029,3 +1029,8 @@ group	source	file	structure
 169	3.0	FMA46841	orbicularis oris
 170	3.0	FMA49007	right temporalis
 171	3.0	FMA49008	left temporalis
+172	3.0	FMA46761	right occipitalis
+172	3.0	FMA46762	left occipitalis
+173	3.0	FMA46759	right frontalis
+173	3.0	FMA46760	left frontalis
+174	3.0	FMA46768	aponeurosis of epicranius

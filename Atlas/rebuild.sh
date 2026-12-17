@@ -38,8 +38,8 @@ done
 rustc --edition 2021 -D warnings -O pack.rs -o sources/pack
 sources/pack sources sources sources/mesh.bin > sources/groups.txt
 shasum -a 256 -c - <<'HASHES'
-38225c726f796b92cee01218964d336bf46f13dfe1ac4f04c1b10d815cc0c911  sources/mesh.bin
-6b74b021fda0c3ff1cbe63f513619ed3c197d47d6aa3f609c0437727402b2bed  sources/parts.json
+122f0f773a6133d73c753b8ec8d83e94074fefb550831658320fbf0d09114440  sources/mesh.bin
+3b911e21000489a2e33f6877db205020b62e660da63f21365866bf6897142da4  sources/parts.json
 HASHES
 mv sources/mesh.bin ../Resources/mesh.bin
 mv sources/parts.json ../Resources/parts.json

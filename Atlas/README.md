@@ -9,13 +9,13 @@ rustc --edition 2021 -D warnings -O pack.rs -o sources/pack
 sources/pack sources sources sources/mesh.bin > sources/groups.txt
 ```
 
-The first directory contains the 4.0 PART-OF catalog and OBJ directory. The second contains the 4.0 IS-A and 3.0 OBJ directories and the OpenEar PLY directory. These can be the same folder. The Rust compiler embeds `manifest.tsv` and `layers.tsv` as build inputs. The former specifies each retained instance and its source file. The latter specifies names, parent indices and reference pivots. The packer writes the JSON beside the binary. The manifest selects 690 PART-OF surfaces, 280 IS-A surfaces, 54 surfaces from 3.0 and six middle-ear bones from three OpenEar surfaces.
+The first directory contains the 4.0 PART-OF catalog and OBJ directory. The second contains the 4.0 IS-A and 3.0 OBJ directories and the OpenEar PLY directory. These can be the same folder. The Rust compiler embeds `manifest.tsv` and `layers.tsv` as build inputs. The former specifies each retained instance and its source file. The latter specifies names, parent indices and reference pivots. The packer writes the JSON beside the binary. The manifest selects 690 PART-OF surfaces, 280 IS-A surfaces, 59 surfaces from 3.0 and six middle-ear bones from three OpenEar surfaces.
 
 ## Data layout
 
-The 54,543,552-byte file is little-endian. It starts with two unsigned 32-bit integers giving the vertex count (1,365,622) and index count (8,173,398). There are 2,724,466 triangles.
+The 56,850,576-byte file is little-endian. It starts with two unsigned 32-bit integers giving the vertex count (1,423,273) and index count (8,519,550). There are 2,839,850 triangles.
 
-Each 16-byte vertex consists of eight signed 16-bit integers. Divide x, y and z by 16 for millimetres. The fourth value is the unscaled group number. Divide the next three components by 32,767 to recover the outward unit normal. The last field is reserved and zero. The vertex array is followed by unsigned 32-bit indices into that array, three per triangle, with no padding. Both arrays are sorted into contiguous groups. In `groups.txt`, VStart and VCount are measured in vertices, IStart and ICount in indices. The object table in `manifest.tsv` lists all 1,030 retained instances.
+Each 16-byte vertex consists of eight signed 16-bit integers. Divide x, y and z by 16 for millimetres. The fourth value is the unscaled group number. Divide the next three components by 32,767 to recover the outward unit normal. The last field is reserved and zero. The vertex array is followed by unsigned 32-bit indices into that array, three per triangle, with no padding. Both arrays are sorted into contiguous groups. In `groups.txt`, VStart and VCount are measured in vertices, IStart and ICount in indices. The object table in `manifest.tsv` lists all 1,035 retained instances.
 
 Positive x points to the subject’s left, negative y is anterior and positive z is superior. A mirror image places the subject’s left on the viewer’s left.
 
@@ -69,6 +69,9 @@ Positive x points to the subject’s left, negative y is anterior and positive z
 | 167 / 168 | Right / left facial expression muscles |
 | 169 | Orbicularis oris |
 | 170 / 171 | Right / left temporalis |
+| 172 | Occipitalis, paired posterior bellies |
+| 173 | Frontalis, paired anterior bellies |
+| 174 | Galea aponeurotica, the sheet joining the scalp bellies |
 
 ## Joint contract and inventory
 
@@ -78,7 +81,7 @@ Digit chains start at offsets 0, 3, 7, 11 and 15 from each hand or foot base. Ea
 
 Each hand contains 8 carpals, 5 metacarpals and 14 phalanges. Each foot contains 7 tarsals, 5 metatarsals and 14 phalanges. The 24 mobile vertebrae are separate rigid groups. Each level from C2 through L5 carries its inferior disc, with FJ3211 assigned to T12–L1 by position. The inferior disc center is the pivot and the superior adjoining link is the tip. The pelvic tip meets L5 at the lumbosacral disc. There is no C1–C2 disc.
 
-The conventional adult inventory of 206 bones is represented by 199 named BodyParts3D bones, the coccygeal portion of FJ3393 and six auditory ossicles. This count treats the three sternal components as one bone. The reference catalog calls FJ3393 “Sacrum”. Its posterior surface shows a narrow, segmented coccygeal tail below the sacral horns extending to z = 782.84. A connectivity check found a single continuous mesh. Group 130 retains the complete surface. The 28 teeth, 23 intervertebral discs and cartilage surfaces are counted separately. The muscle groups contain 315 component meshes, including individual heads of some muscles.
+The conventional adult inventory of 206 bones is represented by 199 named BodyParts3D bones, the coccygeal portion of FJ3393 and six auditory ossicles. This count treats the three sternal components as one bone. The reference catalog calls FJ3393 “Sacrum”. Its posterior surface shows a narrow, segmented coccygeal tail below the sacral horns extending to z = 782.84. A connectivity check found a single continuous mesh. Group 130 retains the complete surface. The 28 teeth, 23 intervertebral discs and cartilage surfaces are counted separately. The muscle groups contain 319 component meshes, including individual heads of some muscles.
 
 ## Registration
 
@@ -120,8 +123,12 @@ The packer excludes ocular tissues and one duplicate hyoid, and omits FJ2041 and
 
 Additional 3.0 surfaces use three fixed affine fits in `register_legacy`. The head fit uses the mandible, frontal and occipital bones, and paired temporal, zygomatic, maxillary and parietal bones. The pelvic fit uses the hip bones, sacrum and L5. The trunk fit adds the sternum, paired sixth and tenth ribs, L1, L3, T10 and both clavicles. Initial least squares on bounding box landmarks was followed by 15 iterations of nearest-neighbor registration within the corresponding bones, sampling up to 220 distinct reference vertices per structure with reduced weights above 3 mm. The resulting median nearest-vertex distances for the sampled reference bones were 0.44 mm for the head, 2.12 mm for the pelvis and 2.52 mm for the trunk. These measure alignment between source releases.
 
+## Scalp
+
+The [BodyParts3D 3.0 catalog](https://dbarchive.biosciencedbc.jp/data/bodyparts3d/20110915/parts_list_e.txt) identifies FMA46761 and FMA46762 as right and left occipitalis, FMA46759 and FMA46760 as right and left frontalis, and FMA46768 as the aponeurosis of epicranius. The five original OBJ surfaces use the same head registration as the paired temporalis muscles. They form three skull-parented groups with independent materials. The aponeurosis spans the crown between the two muscle pairs. The highest scalp vertex is at z = 1638.5 mm, 2.25 mm above the highest point of the cranium. The existing vertices, normals, indices and group records for groups 0–171 are unchanged.
+
 ## Surface processing and verification
 
 The packer welds coincident vertices within each OBJ before quantization. The OpenEar PLY files already use shared indices. It discards 56 isolated triangles on the opposite side of four right-side source muscles, FMA49012, FJ1588, FJ1595 and FJ1599. It asserts no connected triangle crosses the exclusion boundary. It reconciles winding across shared manifold edges, preserves the majority winding of each island and checks the signed volume of each object to orient it outward. It accumulates corner-angle-weighted normals from full-precision coordinates. All regional registrations precede normal calculation.
 
-The verifier reads back the binary and checks its byte count, index bounds, triangle group consistency, group ordering, nonempty layers, unit normal lengths, limb sides and selected anatomical bounds. At 1/16 mm precision 6,052 of 2,724,466 triangles have zero area. The file retains these index triples for correspondence with the source. They generate no visible fragments. The packer verifies an acyclic parent graph, continuous digit and spinal links and the number of bones in each hand and foot. An independent frontal depth render found anterior-facing normals on 99.71% of visible whole-body pixels.
+The verifier reads back the binary and checks its byte count, index bounds, triangle group consistency, group ordering, nonempty layers, unit normal lengths, limb sides and selected anatomical bounds. At 1/16 mm precision 6,311 of 2,839,850 triangles have zero area. The file retains these index triples for correspondence with the source. They generate no visible fragments. The packer verifies an acyclic parent graph, continuous digit and spinal links and the number of bones in each hand and foot. A frontal depth check of the original groups 0–171 found anterior-facing normals on 99.71% of visible whole-body pixels.

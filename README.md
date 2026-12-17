@@ -12,13 +12,13 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 6.app"
+open "build/Transparency Mirror 7.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** starts a front, side and return scan. The app keeps calibration values locally and uses camera frames in memory.
 
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
-- **5** shows the back. **A** opens the adjustments, including shoulder blade spacing.
+- **5** follows the muscles of the back through the nape to the temples and crown. **A** opens the adjustments, including shoulder blade spacing.
 - **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.
 - In practice, **Space** pauses, **←** and **→** step through cues and **N** toggles speech. The chapter menu includes a separate Breastplate recitation.
 
@@ -56,9 +56,10 @@ Omit `--voice` to regenerate Alba. Use `--offline` with cached model files. For 
 ./scripts/test.sh
 ./scripts/test.sh --render
 ./scripts/test-voice.sh --playback
+MIRROR_BACK_ONLY=1 ./scripts/test-render.sh
 ```
 
-The first command checks the voice pack, registration, motion and camera lifecycle. The second adds checksum-verified public image fixtures, Vision, Metal and SwiftUI snapshots. The last exercises the device player at zero volume. Tests use no live camera. Python 3 is required for the camera mock.
+The first command checks the voice pack, registration, motion and camera lifecycle. The second adds checksum-verified public image fixtures, Vision, Metal and SwiftUI snapshots. The third exercises the device player at zero volume. The last checks five Back portraits and tests each scalp layer in isolation. Tests use no live camera. Python 3 is required for the camera mock.
 
 ## Credits
 

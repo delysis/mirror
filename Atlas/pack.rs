@@ -8,7 +8,7 @@ use std::{
 };
 
 type Point = [f64; 3];
-const LAYERS: usize = 172;
+const LAYERS: usize = 175;
 fn difference(a: Point, b: Point) -> Point {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -352,6 +352,7 @@ fn main() -> io::Result<()> {
     assert_eq!(parts[106], 1);
     assert!(parts[107..130].iter().all(|&x| x == 2));
     assert_eq!(parts[130], 3);
+    assert_eq!(&parts[172..], &[2, 2, 1]); // paired scalp bellies and galea
     assert!(parts.iter().all(|n| *n > 0));
     println!("ID\t VStart\t VCount\t  IStart\t  ICount");
     let output = Path::new(&args[3]);
@@ -462,6 +463,9 @@ fn verify(path: &Path) -> io::Result<()> {
             22 => assert!((1095 * 16..1360 * 16).contains(&z)),
             23 => assert!((1170 * 16..1270 * 16).contains(&z)),
             24 => assert!((1355 * 16..1485 * 16).contains(&z)),
+            172 => assert!((1510 * 16..1550 * 16).contains(&z)),
+            173 => assert!((1530 * 16..1606 * 16).contains(&z)),
+            174 => assert!((1525 * 16..1640 * 16).contains(&z)),
             _ => {}
         }
     }
@@ -496,7 +500,7 @@ fn register_lung([x, y, z]: Point) -> Point {
 fn register_legacy(group: usize, [x, y, z]: Point) -> Point {
     let matrix = match group {
         22 => return register_lung([x, y, z]),
-        131..=132 | 167..=171 => [
+        131..=132 | 167..=174 => [
             [1.0585631888, -0.0001635565, 6.65953e-05, -0.1045147448],
             [0.0009171796, 1.0586198392, 0.0009972938, 14.0401781109],
             [0.0011469957, 9.01298e-05, 1.0594551889, -99.3690347102],

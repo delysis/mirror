@@ -14,7 +14,7 @@ enum Plate: String, CaseIterable, Identifiable {
         case .heart: "Cardiac chambers and great vessels"
         case .breath: "Pulmonary branches and diaphragm"
         case .viscera: "Stomach, kidneys and liver"
-        case .back: "Levator scapulae and rhomboids, projected through the front"
+        case .back: "Shoulder blades, nape, temples and scalp"
         case .bones: "Articulated skeleton"
         case .whole: "Skeleton, muscles and organs"
         case .head: "Head, jaw and upper neck • tracking close-up"
@@ -171,7 +171,7 @@ struct PoseMap {
 }
 
 struct Rig {
-    static let count=172
+    static let count=175
     var transforms=Array(repeating:Bone(),count:Rig.count)
     var bands=[V4](repeating:V4(1,1,0,0),count:33)
     var limbs=[V4](repeating:V4(1,0,0,1),count:12)
@@ -210,6 +210,9 @@ struct Rig {
         let parents=[25,25,109,109,10,11,28,29,0,0,125,125,10,11,12,13,14,15,130,130,16,17,18,19,20,21,0,0,130,
                      125,0,130,0,0,25,1,1,1,1,1,1]
         for (i,parent) in parents.enumerated() {transforms[131+i]=transforms[parent]}
+        // Both occipitofrontal bellies and the galea share the fitted skull
+        // pose, including the per-frame cranial height correction.
+        for i in 172...174 {transforms[i]=transforms[1]}
         materials(plate)
     }
     private mutating func attachHead(_ m:PoseMap,_ q:Projection,_ u:V2,_ v:V2,_ trunkAngle:Float,_ headSize:Float,_ shape:ScanShape?,_ mask:Silhouette?) {

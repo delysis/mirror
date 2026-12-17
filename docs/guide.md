@@ -1,4 +1,4 @@
-# Transparency Mirror 6
+# Transparency Mirror 7
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -34,6 +34,12 @@ front surface at that cross-section. The source follows the heart through
 turns, lean and changes to the scanned chest shape. Ahead, Crown, Back,
 Root and Axis follow the body. Aim lets you turn and tilt the beam freely.
 
+## Back
+
+Press **5**. Follow the orange muscles from the shoulder blades to the base of the skull. The thin muscles at the back of the scalp and the forehead meet the pearl-colored galea over the crown. The broad fan on either temple reaches down to the jaw. The skull stays translucent so the far side remains visible as you turn.
+
+With Spectrum on, the cervical vertebrae pick up a cool highlight while the muscles stay orange. **G** shows the spine, collarbones and blade landmarks. The atlas includes the crown even when the camera is off.
+
 ## Scan
 
 Wear something close-fitting, leave a little air between your arms and
@@ -51,8 +57,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 6
-imports a valid v5 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 7
+imports a valid v6 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -172,7 +178,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 6.app"
+    open "build/Transparency Mirror 7.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

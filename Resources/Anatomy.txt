@@ -21,6 +21,6 @@ https://creativecommons.org/licenses/by/4.0/
 
 Adaptation  ·  Transparency Mirror
 
-1,030 anatomical surfaces   /   172 groups   /   2,724,466 triangles
+1,035 anatomical surfaces   /   175 groups   /   2,839,850 triangles
 
-The model combines the 4.0 skeleton, teeth, organs and musculature with 3.0 lung lobes and selected muscles of the face, jaw, trunk and pelvic floor. Regional registration aligns both releases. The OpenEar malleus, incus and stapes are registered to the temporal canals and mirrored for the opposite ear. The pelvic group preserves the continuous sacrum and coccyx surface. Surface processing reconciles triangle winding, filters isolated artifacts and computes smooth normals. The articulated model groups the vertebrae, shoulder girdles, jaw, limbs and digits around anatomical joint centers.
+The model combines the 4.0 skeleton, teeth, organs and musculature with 3.0 lung lobes and selected muscles of the face, jaw, scalp, trunk and pelvic floor. The scalp includes both frontalis and occipitalis muscles and the galea aponeurotica connecting them. Regional registration aligns both releases. The OpenEar malleus, incus and stapes are registered to the temporal canals and mirrored for the opposite ear. The pelvic group preserves the continuous sacrum and coccyx surface. Surface processing reconciles triangle winding, filters isolated artifacts and computes smooth normals. The articulated model groups the vertebrae, shoulder girdles, jaw, limbs and digits around anatomical joint centers.

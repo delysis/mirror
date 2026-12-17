@@ -91,6 +91,11 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
         weight=smoothstep(131.,171.,abs(p.x))*smoothstep(1240.,1300.,p.z);
     } else if(g==139||g==140) {
         other=28+side; weight=smoothstep(87.,170.,abs(p.x));
+    } else if((g==157||g==158)&&p.z>1315.&&v.practice.w>0) {
+        // Superior trapezius shares the nuchal attachment of the neck
+        // muscles. Fade from the thorax through C7 to the base of the skull.
+        b=segment(bones[0],spinalFrame(bones,p.z),smoothstep(1315.,1400.,p.z));
+        other=1;weight=smoothstep(1400.,1490.,p.z);
     } else if(g==141||g==142||g==157||g==158) {
         b=spinalFrame(bones,p.z);
         other=0;weight=smoothstep(1105.,1285.,p.z);
@@ -100,6 +105,10 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
         other=16+side;weight=1.-smoothstep(730.,867.,p.z);
     } else if(g==153||g==154) {
         other=20+side;weight=1.-smoothstep(-20.,68.,p.z);
+    } else if((g==170||g==171) && v.practice.w>0) {
+        // The broad temporal fan stays on the cranium. Its narrow tendon
+        // follows the coronoid process when the lower jaw moves.
+        other=25;weight=1.-smoothstep(1478.,1512.,p.z);
     } else if(g>=167&&g<=169) {
         other=25;weight=1.-smoothstep(1438.,1470.,p.z);
     }
@@ -215,7 +224,14 @@ Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,co
     int id=int(c.w)-1;
     if(id<0) return {float3(0),-1000,0,-1};
     float4 material=bones[id].ink;
-    if(v.modes.z>0) material.rgb=spectral(id,material.rgb,(p-v.fit.xy)/v.fit.z,bones);
+    if(v.modes.z>0) {
+        if(v.practice.w<=0) material.rgb=spectral(id,material.rgb,(p-v.fit.xy)/v.fit.z,bones);
+        else if(id>=106&&id<=112) {
+            // Keep only a little sky light on the cervical bone. Muscle
+            // remains warm even where it attaches to the base of the skull.
+            material.rgb=mix(material.rgb,float3(.57,.81,1.),.24);
+        }
+    }
     float3 n=float3(c.xy,sqrt(saturate(1-dot(c.xy,c.xy))));
     // Two rings of depth samples darken the interstices and cast local
     // shadows from the nearer portions of each anatomical surface.
@@ -345,23 +361,39 @@ fragment float4 composite(float4 position [[position]],
         float3 ground=live ? mix(skin,glass,mode==1 ? .43:.58) : night;
         float tissue=max(o.opacity,l.opacity);
         float3 structure=ground;
-        // Transparent lung lobes and the diaphragm enclose the airways.
-        // The ribs anterior to the heart preserve their own highlights.
         if(b.opacity>0) structure=mix(structure,b.rgb,b.opacity);
-        if(o.opacity>0) {
-            float occlusion=b.depth>o.depth ? .68:1.;
-            structure=mix(structure,o.rgb,o.opacity*occlusion);
-        }
-        if(l.opacity>0) {
-            float occlusion=max(o.depth,b.depth)>l.depth ? .38:1.;
-            structure=mix(structure,l.rgb,l.opacity*occlusion);
-        }
-        if(b.depth>o.depth && b.opacity>0 && tissue>0) {
-            structure=mix(structure,b.rgb,b.opacity*.39);
+        if(v.practice.w>0) {
+            // These passes belong to the scalp in Back. The rear belly is
+            // visible through the vault, with a separate translucent galea.
+            if(o.opacity>0) {
+                float nearSide=smoothstep(-.35,.65,bones[1].depth.y);
+                structure=mix(structure,o.rgb,o.opacity*mix(.78,1.,nearSide));
+            }
+            if(l.opacity>0) {
+                float3 pearl=mix(l.rgb,float3(.99,.96,.87)*length(l.rgb)*.62,.5);
+                structure=mix(structure,pearl,l.opacity*(o.opacity>0 ? .42:1.));
+            }
+        } else {
+            // Transparent lungs and diaphragm enclose the airways.
+            if(o.opacity>0) {
+                float occlusion=b.depth>o.depth ? .68:1.;
+                structure=mix(structure,o.rgb,o.opacity*occlusion);
+            }
+            if(l.opacity>0) {
+                float occlusion=max(o.depth,b.depth)>l.depth ? .38:1.;
+                structure=mix(structure,l.rgb,l.opacity*occlusion);
+            }
+            if(b.depth>o.depth && b.opacity>0 && tissue>0) {
+                structure=mix(structure,b.rgb,b.opacity*.39);
+            }
         }
         if(m.opacity>0) {
             float w=m.opacity*(m.depth<b.depth ? .57:1.);
-            if(v.practice.w>0 && (b.id==28||b.id==29||(b.id>=106&&b.id<=129))) w*=.33;
+            if(v.practice.w>0) {
+                if(b.id==28||b.id==29||(b.id>=106&&b.id<=129)) w*=.33;
+                if(m.id==173 && o.opacity>0) w*=mix(.74,.29,smoothstep(-.35,.65,bones[1].depth.y));
+                if((m.id==133||m.id==134)&&b.id==1) w*=.82;
+            }
             if(v.lamp.w>0) m.rgb=mix(m.rgb,float3(.45,.64,.66)*length(m.rgb),.47);
             structure=mix(structure,m.rgb,w);
         }
