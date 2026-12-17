@@ -197,7 +197,25 @@ struct SharedBody {
     private let plate:Plate
     private let mac,phone:Lens
     private var bendTime:Double?
-    private var bendWidth:Float?
+    // One observation per Mac exposure. The user's proportions do not
+    // depend on motion or frame rate. Resist a burst of misplaced hips
+    // just before crop without slowing pose or training on predictions.
+    private struct SpanReference {
+        var stamp:Double?
+        var ratios=[Float]()
+        mutating func record(_ value:Float,at time:Double) {
+            guard stamp.map({time>$0}) ?? true else {return}
+            stamp=time
+            if ratios.count==9 {ratios.removeFirst()}
+            ratios.append(value)
+        }
+        var median:Float? {
+            guard !ratios.isEmpty else {return nil}
+            let x=ratios.sorted()
+            return 0.5*(x[(x.count-1)/2]+x[x.count/2])
+        }
+    }
+    private var bendWidth=SpanReference()
     private var chestSpeed=CameraPoint.zero
     private var hipSpeed=CameraPoint.zero
     private var headSpeed=CameraPoint.zero
@@ -412,10 +430,14 @@ struct SharedBody {
         }
         if let hinge {
             bendTime=other.time
+            // A weak frontal sample is no reason to discard recent
+            // paired measurements while the profile still sees the bend.
+            if old != nil,let previous,let last=previous.bendWidth.stamp,
+               (0...0.45).contains(stamp-last) {
+                bendWidth=previous.bendWidth
+            }
             if let sample=hipSpan(hinge) {
-                let prior=old==nil ? nil:previous?.bendWidth
-                let weight:Float=1-exp(-dt*12)
-                bendWidth=prior.map{$0+(sample.corrected-$0)*weight} ?? sample.corrected
+                bendWidth.record(sample.corrected,at:front.time)
             }
         } else if frontBody,let priorChest,let when=previous?.bendTime,
                   (0...0.45).contains(stamp-when),profile.profileChord(offset)==nil,
@@ -423,11 +445,11 @@ struct SharedBody {
                   let axis=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320) {
             hinge=axis
             bendTime=when
-            bendWidth=previous?.bendWidth
+            if let previous {bendWidth=previous.bendWidth}
             // Extend the short recovery window only with independent
             // width evidence. Demand a 3:1 residual advantage and a
             // one-pixel margin before favoring the bent interpretation.
-            if let reference=bendWidth,let sample=hipSpan(axis) {
+            if let reference=bendWidth.median,let sample=hipSpan(axis) {
                 let upright=abs(sample.observed-reference)
                 let bent=abs(sample.corrected-reference)
                 if bent*3+1/sample.shoulders<upright {bendTime=front.time}

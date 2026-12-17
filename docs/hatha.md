@@ -224,3 +224,48 @@ The 21.3 motion limits use the previous active leg. At 15 Hz on the phone and 30
 | `mac-1080-phone-sensor26-l-stress` | 1586 | 28.32 m/s velocity error, Mac | 1.41 m/s |
 
 The instrumented replay reproduced the original peak step within 0.001 mm and the velocity error within 0.001 m/s. Changing only the expiration delay isolated the discontinuity. That experiment stayed out of the release. It leaves a 207 mm planted step elsewhere in the first course and a 930 mm absolute miss elsewhere in the second. The next test should vary camera phase through expiry and track the last measured direction separately from display lifetime. A hidden prediction must not refresh its own timestamp.
+
+## Mirror 21.4
+
+### Leg visibility and motion
+
+The earlier diagnostic reproduced two abrupt ankle jumps during lunges. Extending the time a leg stayed on screen moved the failure to a different camera offset. The [shared solver](../Sources/SharedLimbs.swift) now lets an expired leg disappear on schedule. It keeps the last thigh and shin angles relative to their parents for up to 67 ms from the last active pose. A blank update spends that time. It cannot renew it or draw a limb. A returning observation uses the existing angular speed constraint. With a usable ankle and two possible depths, the recent pose can also disambiguate the ray.
+
+Two further failures appeared when changing the relative camera timing.
+
+* At 8 and 15 ms, an early candidate selected an ankle about 128 mm from the hip. The hinge solver needed at least 138 mm at the scanned link lengths. It dropped the knee and ankle in both views, which made the maximum velocity look better. The ray solver now checks candidates against the same reach test used to construct the knee.
+* Near half a Mac frame of offset, the pair can use the preceding Mac exposure. The phone still saw an ankle, but lacked its hip. The Mac still had that hip. When the cropped views supply complementary evidence within 50 ms, the calibrated lens can now update the ankle along its measured ray using depth from an active prior. The observation must agree with shin length and the motion limit. A lone ankle cannot restore an expired shoe.
+
+[Controlled tests](../Tests/LegContinuityChecks.swift) cover either side, both camera roles, a hidden shin with the knee still visible, a changed stance after a long gap, a real 120 mm lift and a false ankle on the wrong side. The stationary ankle's maximum step across five timing offsets fell from 487.33 mm to 0.44 mm. With a visible knee and only the shin hidden, the maximum step was 0.013 mm.
+
+### Camera timing
+
+Append `-lead-N` to a single trial name to shift the phone exposure N milliseconds earlier during motion. The range is 0–32 ms. The scan stays fixed. For the 30 Hz Mac and 15 Hz phone runs below, the order of exposure and the noise draws stay the same. The phone observes the actual pose at its new timestamp. The trial keeps the original regression checks.
+
+```sh
+for ms in 0 2 8 15 16 17 18 19 21 29 32; do
+    for mac in 720 1080; do
+        ./scripts/test-hatha.sh build/tests 23 "mac-$mac-phone-sensor26-l-stress-lead-$ms"
+    done
+done
+```
+
+### Hip span during a bend
+
+A separate failure occurred when an oblique view cut off the profile hips during a sustained bend. With only the front view, the same hip midpoint can fit either a deep hinge or standing upright. Mirror uses hip width relative to shoulder width to help distinguish the two. A short burst of noisy measurements just before the crop biased that reference. The model straightened and chose the wrong knee depth.
+
+[SharedBody](../Sources/SharedBody.swift) now takes the median of up to nine distinct Mac exposures with paired depth evidence. A rejected hip sample can leave the recent reference intact for up to 450 ms during a measured bend. It cannot add an observation. The [hinge controls](../Tests/HingeChecks.swift) cover both camera sides, three widths, straightening and sustained bends, repeated exposures, and weak or absent hips. The high-level movement is ambiguous again if neither camera provides useful evidence.
+
+For seed 214137, `mac-720-phone-crop-r-field`, frame 582, left knee error fell from 1,312 to 239 mm in the Mac view and 1,388 to 264 mm in the phone view. The phone's chest error fell from 51° to 10°. Phone reprojection error fell from 820 to 96 pixels while the Mac error rose from 41 to 46 pixels. Both ankles were still missing.
+
+### Timing results and limits
+
+The [paired timing record](hatha-v21.4-phase.csv) compares the same seed 23 motion from 21.3 and 21.4 across 11 offsets per camera setup. In three seven-frame windows around the two lunges, missing observations fell from 120 to zero out of 924 scored knee and ankle projections. At frame 818 with the 720 camera, the largest planted right ankle step across offsets fell from 669 to 33 mm. At the original 8 ms offset the phone step fell from 641 to 4 mm. The foot was still 201 mm away from its true position. At frame 1586 with the 1080 camera the Mac's ankle velocity error fell from 28.32 to 1.55 m/s.
+
+The ten-seed run added 193875 and 2572026 to the previous eight seeds. Each version attempted 1,380 camera-free trials with 90 rejected scans, 2,227,680 scored frames and zero detached links. The standard camera mean stayed at 98.7447% of joints within 100 mm. Difficult trials changed from 58.9095% to 58.9165% with clean enrollment and 42.1805% to 42.1856% with field enrollment. The number of unlocated joint observations fell by 9,480. Fully located frames increased by 1,311, but two fewer frames had every joint within 100 mm. Rib crossings stayed at 619 per view.
+
+Remaining synthetic failures to reproduce include the following.
+
+* Seed 22, `mac-720-phone-sensor-l-field`, frame 350. The peak planted step rose from 113 to 226 mm and the 95th percentile pixel error rose from 151 to 193. Only 19 of 560 newly visible knee samples across the full 22 timing traces landed within 100 mm.
+* Seed 3121709, `mac-1080-phone-main26-r-stress`. There were 64 more missing observations and the longest failure increased from 13.23 to 14.03 s.
+* Seed 20261218, `mac-1080-phone-sensor26-r-field`. Mac left ankle error rose from 123 to 386 mm in plank at frame 489. At frame 1328 the phone still missed the right ankle by 1,522 mm. A separate unpublished experiment using a single camera ray reduced this to 541 mm while the pelvis was still about 360 mm off. Check pelvic depth and both sides before extending the fallback.

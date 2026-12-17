@@ -64,10 +64,22 @@ extension HathaChecks {
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         let tests=matrix(seed:seed)
+        // Shift the phone through one Mac interval while preserving exposure
+        // order and thus the per-camera noise sequence. Keep enrollment fixed.
+        var selected=only,phoneLead:Float?
+        if let only,let suffix=only.range(of:"-lead-",options:.backwards),
+           let lead=Int(only[suffix.upperBound...]),(0...32).contains(lead) {
+            selected=String(only[..<suffix.lowerBound])
+            phoneLead=Float(lead)/1000
+        }
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
-        if let only {precondition(tests.contains{$0.label==only},"Unknown Hatha trial")}
-        for (i,test) in tests.enumerated() where i%count==shard && (only==nil || test.label==only) {
+        if let selected {precondition(tests.contains{$0.label==selected},"Unknown Hatha trial")}
+        for (i,base) in tests.enumerated() where i%count==shard && (selected==nil || base.label==selected) {
+            // Keep the original test identity for all regression checks.
+            var test=base
+            if let phoneLead {test.phoneLead=phoneLead}
+            let label=only ?? test.label
             let result=replay(test,record:only != nil)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
@@ -75,12 +87,12 @@ extension HathaChecks {
                       String(test.noise),String(test.selfOcclusion),String(test.seed),
                       test.scan.rawValue,String(test.reframing),String(test.lensBias),String(result.fit),String(result.linked),
                       String(result.reference),result.scanFailure]
-            let row=result.row(test.label)+","+info.joined(separator:",")
+            let row=result.row(label)+","+info.joined(separator:",")
             print("Hatha",row)
             rows.append(row)
             try (rows.joined(separator:"\n")+"\n").write(to:summary,atomically:true,encoding:.utf8)
             if only != nil {
-                try result.csv.write(to:folder.appendingPathComponent(test.label+".csv"),atomically:true,encoding:.utf8)
+                try result.csv.write(to:folder.appendingPathComponent(label+".csv"),atomically:true,encoding:.utf8)
             }
             if test.name.isEmpty {result.validate(test.path)}
             // The first two oblique dropouts lost the forward pitch.
@@ -101,6 +113,26 @@ extension HathaChecks {
                 // the knee. A reversed depth survived the next 40 frames.
                 result.validateWindow(542...585,["left_knee"],under:350)
                 result.validateWindow(542...585,["left_ankle"],under:500)
+            }
+            if seed==214137 && test.label=="mac-720-phone-crop-r-field" {
+                // A noisy final width sample used to turn the chest
+                // upright in a deep hold and send both knees backwards.
+                result.validateWindow(582...591,["left_knee","right_knee"],under:350)
+            }
+            // The phone update between two Mac ticks retired a held leg
+            // just 8 ms before the ankle reappeared. Demand position and
+            // continuity on both sides of each return, in both lenses.
+            if seed==23 && test.label=="mac-720-phone-sensor26-l-stress" {
+                let leg=["right_knee","right_ankle"]
+                result.validateWindow(817...819,leg,under:350,maxVelocityError:1200)
+                result.validateWindow(1585...1587,leg,under:350,maxVelocityError:2500)
+                result.validateWindow(817...823,leg,under:400)
+                result.validateWindow(1585...1591,leg,under:400)
+            }
+            if seed==23 && test.label=="mac-1080-phone-sensor26-l-stress" {
+                result.validateWindow(1585...1587,["right_knee","right_ankle"],under:500,maxVelocityError:2500)
+                result.validateWindow(1585...1591,["right_ankle"],under:150)
+                result.validateWindow(1585...1591,["right_knee"],under:500)
             }
             if seed==20261217 && test.label=="mac-720-phone-crop-l-field" {
                 // Low cobra to tabletop. Both knees must recover as the

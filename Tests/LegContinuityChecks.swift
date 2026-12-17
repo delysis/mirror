@@ -131,6 +131,193 @@ func checkLegContinuity() {
     checkLegCrop(image!,crossing:false)
     checkLegCrop(image!,crossing:true)
     for support in LegSupport.allCases {checkBentLegReturn(image!,support:support)}
+    for shinOnly in [false,true] {checkLegPhase(image!,shinOnly:shinOnly)}
+}
+
+// Mac 30 Hz, phone 15 Hz. The phone can advance the paired model
+// just before the Mac sees a planted ankle after a visual hold expires.
+// Keep the same pixels and trajectory while moving that update across
+// the cutoff. A longer loss must forget depth as well as hide the leg.
+private func checkLegPhase(_ image:CVPixelBuffer,shinOnly:Bool) {
+    typealias P=CameraPoint
+    enum Evidence {case full,knee,ankle,absent,partner,split,unsupported}
+    let size=V2(1280,720),center=size*0.5,origin=P(640,165,0),focal:Float=910,range:Float=3000
+    let optics=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
+    let k=focal/range
+    var peak=V2.zero,step=V2.zero,speed=V2.zero
+    for i in 0...1 {
+        let s:Float=i==0 ? -1:1,name=i==0 ? "right_":"left_",offset=s*Float.pi/2
+        let root=P(s*87,-80,811),mid=P(s*73,-82,374),end=EndAtlas.ankle[i]
+        let hip=P(s*87,504,0)
+        let a=simd_distance(root,mid),b=simd_distance(mid,end)
+        let height=a*cos(0.35)+b*cos(1.12)
+        for skew:Double in [0.002,0.008,0.015,0.021,0.029] {
+            var previous:SharedBody?
+            var last=[(P,P,Double)?](repeating:nil,count:2)
+            for tick in -3...(shinOnly ? 18:49) {
+                // The final recovery is a forward step at the same floor height.
+                let changed=tick==49
+                let thigh:Float=changed ? -1:0.35
+                let shin:Float=changed ? -acos((height-a*cos(thigh))/b):1.12
+                let knee=hip+P(0,cos(thigh),sin(thigh))*a
+                let ankle=knee+P(0,cos(shin),sin(shin))*b
+                func lens(_ phone:Bool,_ time:Double,_ mode:Evidence,
+                          delta:P = .zero,shoe:Bool=true)->(Rig,PoseFrame) {
+                    let yaw=phone ? offset:0,rotation=simd_quatf(angle:-yaw,axis:P(0,1,0))
+                    let basis=rotation*Bone.rotation(0,0,0)
+                    var rig=Rig(scale:k),joints=[String:Landmark](),ends=ExtremityPose()
+                    func mark(_ key:String,_ point:P) {
+                        let p=rotation.act(point)+P(0,(origin.y-center.y)/k,range)
+                        let uv=(center+V2(p.x,p.y)*(focal/p.z))/size
+                        precondition(uv.min()>0 && uv.max()<1)
+                        joints[key]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:0.95)
+                    }
+                    for sign:Float in [-1,1] {
+                        let key=sign<0 ? "right_":"left_"
+                        mark(key+"shoulder",P(160*sign,0,0))
+                        if key != name || ![.partner,.split,.unsupported].contains(mode) {
+                            mark(key+"hip",P(87*sign,504,0))
+                        }
+                        if mode == .partner && key != name {
+                            let mirror=P(-1,1,1)
+                            mark(key+"knee",knee*mirror)
+                            mark(key+"ankle",ankle*mirror)
+                        }
+                    }
+                    rig.transforms[0]=Bone.basis(basis,P(repeating:k),pivot:P(0,-77,1315),target:origin,scale:k)
+                    rig.transforms[130]=Bone.basis(basis,P(repeating:k),pivot:root,target:origin+rotation.act(hip)*k,scale:k)
+                    if mode == .full || mode == .knee {mark(name+"knee",knee)}
+                    if mode == .full || mode == .ankle || mode == .split || (mode == .partner && !phone) {
+                        mark(name+"ankle",ankle+delta)
+                        if shoe {ends.feet[i] = .init(direction:V2(38*s,55))}
+                    }
+                    let map=PoseMap(frameSize:size,joints:joints,extremities:ends)
+                    rig.leg(map,i,s,yaw)
+                    rig.attachExtremities(map,yaw:yaw)
+                    return (rig,PoseFrame(pixelBuffer:image,time:time,personCount:1,joints:joints,extremities:ends,optics:optics))
+                }
+                func solve(_ a:(Rig,PoseFrame),_ b:(Rig,PoseFrame),_ prior:SharedBody?)->SharedBody {
+                    SharedBody(a.0,b.0,front:a.1,other:b.1,frontBody:true,sideBody:true,
+                        offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:prior)!
+                }
+                let now=Double(tick)/30
+                func observed(_ phone:Bool,_ index:Int)->Evidence {
+                    if index<=0 || changed {return .full}
+                    if index==17 && !phone {return shinOnly ? .full:.ankle}
+                    return shinOnly ? .knee:.absent
+                }
+                let mac=lens(false,now,observed(false,tick))
+                if tick==17 && skew==0.021 && !shinOnly {
+                    // The Mac loses this hip. The opposite leg is fully
+                    // observed, but only a fresh stereo pair can lend depth.
+                    let old=16.0/30,late=lens(true,old,.partner)
+                    let gap=solve(lens(false,now,.absent),late,previous)
+                    precondition(!gap.view(phone:false).transforms[18+i].active,"Partner control never expired")
+                    let local=lens(false,old+0.060,.partner)
+                    for stale in [false,true] {
+                        let side=stale ? late:lens(true,old+0.060,.partner)
+                        let t=solve(local,side,gap).view(phone:false).transforms
+                        precondition(t[16+i].active != stale && t[18+i].active != stale,
+                                     "A stale partner restored a leg or fresh support failed")
+                    }
+                }
+                if tick==17 && skew>=0.018 && !shinOnly {
+                    // Only one torso fit has a calibrated ankle ray.
+                    // The corresponding hip is in the other crop.
+                    for phone in [false,true] {
+                        func split(_ last:SharedBody?,_ stamp:Double,_ delta:P = .zero,
+                                   late:Bool=false,hip:Bool=true,shoe:Bool=true)->SharedBody {
+                            let eye=lens(phone,stamp,.split,delta:delta,shoe:shoe)
+                            let crop=lens(!phone,stamp-(late ? 0.060:skew),hip ? .absent:.unsupported)
+                            let (f,g)=phone ? (crop,eye):(eye,crop)
+                            return SharedBody(f.0,g.0,front:f.1,other:g.1,frontBody:!phone,sideBody:phone,
+                                offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:last)!
+                        }
+                        // Both outliers still project within a plausible
+                        // shin length of the old knee, on the wrong side.
+                        let jump=phone ? P(0,0,-520):P(-174*s,0,0)
+                        for bad in [split(previous,now,jump),split(previous,now,late:true),
+                                    split(previous,now,hip:false),split(nil,now)] {
+                            let t=bad.view(phone:false).transforms
+                            precondition(!t[16+i].active && !t[18+i].active && !t[20+i].active,
+                                         "Unsupported ankle ray renewed the leg")
+                        }
+                        let bare=split(previous,now,shoe:false).view(phone:false).transforms
+                        precondition(bare[18+i].active && !bare[20+i].active,"An ankle renewed the shoe")
+                        var prior=previous
+                        for n in 0...5 {
+                            let lift=P(0,-24*Float(n),0)
+                            let live=split(prior,now+Double(n)/15,lift)
+                            prior=live
+                            let t=live.view(phone:false).transforms
+                            precondition(t[16+i].active && t[18+i].active && t[20+i].active &&
+                                simd_distance(t[18+i].camera(end,k),origin+(ankle+lift)*k)<k*3 &&
+                                simd_distance(t[18+i].camera(end,k),t[20+i].camera(end,k))<0.01,
+                                "Split ankle detached or lost a real lift")
+                        }
+                    }
+                }
+                // First score the normal display, then the extra phone
+                // update paired with the same Mac exposure at tick 16.
+                let phoneTick=tick.isMultiple(of:2) ? tick-1:tick
+                for update in (tick==16 ? [phoneTick,17]:[phoneTick]) {
+                    let side=lens(true,Double(update)/30-skew,observed(true,update))
+                    let body=solve(mac,side,previous)
+                    if changed {
+                        // Branch from an identical empty frame with no
+                        // history. After a second, the same ambiguous
+                        // ankle must have the same depth in either case.
+                        let empty=solve(lens(false,48.0/30,.absent),lens(true,47.0/30-skew,.absent),nil)
+                        let lone=lens(false,now,.ankle),hidden=lens(true,now-skew,.absent)
+                        let x=solve(lone,hidden,previous).view(phone:false)
+                        let y=solve(lone,hidden,empty).view(phone:false)
+                        for (id,p) in [(16+i,mid),(18+i,end)] {
+                            let u=x.transforms[id],v=y.transforms[id]
+                            precondition(u.active && v.active && simd_distance(u.camera(p,k),v.camera(p,k))<0.01,
+                                         "A stale leg still decided a monocular return")
+                        }
+                    }
+                    previous=body
+                    for view in 0...1 {
+                        let rig=body.view(phone:view==1),t=rig.transforms
+                        let upper=t[16+i],lower=t[18+i],foot=t[20+i]
+                        let extra=update>tick
+                        let expired=(extra && side.1.time>=0.55) || (34...48).contains(tick)
+                        if expired {
+                            if shinOnly {
+                                let expected=simd_quatf(angle:view==1 ? -offset:0,axis:P(0,1,0)).act(knee)
+                                precondition(simd_distance(upper.camera(mid,k),origin+expected*k)<k*3,
+                                             "The measured knee moved as the shin expired")
+                            }
+                            precondition(upper.active == shinOnly && !lower.active && !foot.active &&
+                                (0..<19).allSatisfy{!t[68+19*i+$0].active},"Displayed an expired leg")
+                            if !extra {last[view]=nil}
+                            continue
+                        }
+                        precondition(upper.active && lower.active && foot.active,"Missing planted leg")
+                        for (x,y,p) in [(t[130],upper,root),(upper,lower,mid),(lower,foot,end)] {
+                            precondition(simd_distance(x.camera(p,k),y.camera(p,k))<0.01,"Detached leg")
+                        }
+                        let r=simd_quatf(angle:view==1 ? offset:0,axis:P(0,1,0))
+                        let u=r.act((upper.camera(mid,k)-origin)/k)
+                        let v=r.act((lower.camera(end,k)-origin)/k)
+                        peak=simd_max(peak,V2(simd_distance(u,knee),simd_distance(v,ankle)))
+                        // Score consecutive Mac displays. The intermediate
+                        // pair is neither a new display nor a zero endpoint.
+                        if extra {continue}
+                        if let (p,q,time)=last[view] {
+                            let travel=V2(simd_distance(u,p),simd_distance(v,q))
+                            step=simd_max(step,travel)
+                            speed=simd_max(speed,travel/Float(1000*(now-time)))
+                        }
+                        last[view]=(u,v,now)
+                    }
+                }
+            }
+        }
+    }
+    print("Leg phase • shin only",shinOnly,"knee/ankle mm",peak,"step mm",step,"speed m/s",speed)
+    precondition(peak.max()<3 && step.max()<2 && speed.max()<0.06,"Planted leg jumped at hold expiry")
 }
 
 private enum LegSupport:CaseIterable {

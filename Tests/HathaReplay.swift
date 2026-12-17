@@ -22,6 +22,7 @@ extension HathaChecks {
         var scan:Scan = .reference
         var reframing=false
         var lensBias:Float=0
+        var phoneLead:Float=0.008
         var label:String {name.isEmpty ? path.rawValue:name}
         func lenses(_ frame:Float)->(Lens,Lens) {
             let ramp=min(1,frame/24),phase=frame*0.021
@@ -170,8 +171,8 @@ extension HathaChecks {
                 let index=max(0,Int(ceil(f/32))-1)
                 return trial.path == .occlusion && index%3==1 && (10...27).contains(Int(f)-index*32)
             }
-            while Float(sideTick)/trial.phoneFPS-0.008<=elapsed {
-                let u=Float(sideTick)/trial.phoneFPS-0.008
+            while Float(sideTick)/trial.phoneFPS-trial.phoneLead<=elapsed {
+                let u=Float(sideTick)/trial.phoneFPS-trial.phoneLead
                 let g=u*20,prior=at(g)
                 let lens=trial.lenses(g).1
                 let side=trial.observation(lens,trial.model(prior,g),start+Double(u),

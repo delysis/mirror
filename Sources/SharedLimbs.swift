@@ -292,6 +292,24 @@ private struct LimbViews {
 }
 
 private extension LimbViews {
+    // A cropped torso in one view can still supply the hip marker
+    // missing from the other. The calibrated lens sees an ankle ray,
+    // but cannot build a local leg without that hip. Retain only the
+    // unobserved depth from a connected previous leg.
+    func splitAnkle(_ name:String,lastKnee:CameraPoint,lastAnkle:CameraPoint,shin:Float)->CameraPoint? {
+        guard let single,abs(front.time-side.time)<=0.05 else {return nil}
+        let phone=single.phone,eye=phone ? 1:0
+        let hips=confidence(name+"hip"),foot=confidence(name+"ankle")
+        guard hips[eye]==0,hips[1-eye]>=0.5,foot[eye]>=0.5,foot[1-eye]==0 else {return nil}
+        let f=phone ? side:front
+        guard let p=f.joints[name+"ankle"] else {return nil}
+        let image=V2(Float(p.x)*Float(f.width),Float(p.y)*Float(f.height))
+        guard let (o,d)=ray(image,phone:phone) else {return nil}
+        let point=atDepth(lastAnkle,origin:o,ray:d,phone:phone)
+        guard (0.55...1.45).contains(simd_distance(point,lastKnee)/shin) else {return nil}
+        return point
+    }
+
     // After a long dropout a single ankle ray has no depth. If the legs
     // overlap in the profile and both feet have the expected separation
     // in the other view, use the visible foot as a one-frame depth prior.
@@ -445,7 +463,8 @@ private extension LimbViews {
         // can separate again after a tangent. An unbounded prior would
         // increasingly reward following the wrong one even when it puts
         // both missing landmarks well inside the other camera's frame.
-        let seen=confidence(name+"knee")+confidence(name+"ankle")
+        let kneeSupport=confidence(name+"knee")
+        let seen=kneeSupport+confidence(name+"ankle")
         let alignment=seen.y==0 ? lateral.z:s*lateral.x+c*lateral.z
         let travelLimit:Float=seen.min()==0 && abs(alignment)<0.55 ? 0.30*thigh:.infinity
         var best:(CameraPoint,CameraPoint)?,cost=Float.infinity
@@ -455,6 +474,10 @@ private extension LimbViews {
             for (ankle,footCost) in points("ankle",knee,shin) {
                 let b=ankle-knee
                 guard (0.55...1.45).contains(simd_length(b)/shin) else {continue}
+                // A knee carried through occlusion is only a depth hint.
+                // Do not choose a root the subsequent hinge cannot use.
+                if kneeSupport == .zero,
+                   !Rig.hingeReachable(simd_distance(hip,ankle),upper:thigh,lower:shin) {continue}
                 // In camera coordinates (right, down, away), ordinary
                 // knee flexion has a positive moment about the hip line.
                 // Use this as a soft vote, alongside travel and abduction.
@@ -473,6 +496,9 @@ private extension LimbViews {
 private struct LimbMotion {
     let prior: Rig
     let dt: Float
+    // One 15 Hz exposure, the longest step the angular limiter accepts.
+    private static let horizon: Float = 0.067
+    var jumpLimit: Float { max(95,dt*4200) }
 
     // Compare observations in their own image planes. A dropped lens
     // removes one constraint, it does not supply a new depth measurement.
@@ -487,7 +513,7 @@ private struct LimbMotion {
             let front=hypot(a.x,a.y),side=hypot(views.c*b.x-views.s*b.z,b.y)
             // A sudden large step in one image, including a height change
             // contradicted by the other, is usually a misplaced landmark.
-            let jump=max(95,dt*4200)
+            let jump=jumpLimit
             if abs(a.y-b.y)>0.30*jump,min(front,side)<0.32*jump,max(front,side)>jump {
                 quality[front>side ? 0:1]=0
             }
@@ -498,25 +524,48 @@ private struct LimbMotion {
         return p+simd_dot(expected-p,ray)*ray
     }
 
+    // Bone.link can stretch just its long axis to match a scan.
+    // Recover that exact direction before constraining the swing.
+    private func frame(_ b: Bone, _ axis: CameraPoint?) -> simd_quatf {
+        let q = b.orientation(1)
+        guard b.active, let axis else { return q }
+        let d = simd_normalize(b.camera(axis, 1) - b.camera(.zero, 1))
+        return simd_quatf(from: q.act(simd_normalize(axis)), to: d) * q
+    }
+
+    // A faster lens may see the leg again just after a slower update
+    // retired it. Keep the last displayed angle for one motion step.
+    // Another blank update can only age this record, never renew it.
+    func hiddenLeg(_ id: Int) -> Rig.LegLimit? {
+        guard let old = prior.hiddenLegs[id], old.age + dt <= Self.horizon else { return nil }
+        return (old.rotation, old.age + dt)
+    }
+
+    func retireLeg(_ id: Int, parent: Int, axis: CameraPoint) -> Rig.LegLimit? {
+        guard dt <= Self.horizon, prior.transforms[id].active, prior.transforms[parent].active else {
+            return hiddenLeg(id)
+        }
+        let q = prior.transforms[parent].orientation(1).inverse * frame(prior.transforms[id], axis)
+        return (q, dt)
+    }
+
     // Transport the previous joint in its moving parent's frame. A whole
     // body turn should consume none of a joint's angular travel allowance.
     func rotation(_ id: Int, parent: Int, in rig: Rig, rate: Float, hold: Bool,
                   axis: CameraPoint? = nil) -> simd_quatf {
-        // Bone.link can stretch just its long axis to match a scan.
-        // Recover that exact direction before constraining the swing.
-        func frame(_ b: Bone) -> simd_quatf {
-            let q = b.orientation(1)
-            guard b.active, let axis else { return q }
-            let d = simd_normalize(b.camera(axis, 1) - b.camera(.zero, 1))
-            return simd_quatf(from: q.act(simd_normalize(axis)), to: d) * q
+        let current = frame(rig.transforms[id], axis)
+        let expected:simd_quatf
+        if prior.transforms[id].active, prior.transforms[parent].active {
+            let transfer = rig.transforms[parent].orientation(1) * prior.transforms[parent].orientation(1).inverse
+            expected = transfer * frame(prior.transforms[id], axis)
+        } else if let limit = hiddenLeg(id) {
+            expected = rig.transforms[parent].orientation(1) * limit.rotation
+        } else {
+            return current
         }
-        let current = frame(rig.transforms[id])
-        guard prior.transforms[id].active, prior.transforms[parent].active else { return current }
-        let transfer = rig.transforms[parent].orientation(1) * prior.transforms[parent].orientation(1).inverse
-        let expected = transfer * frame(prior.transforms[id])
         if hold || dt == 0 { return expected }
         let angle = 2 * acos(min(1, abs(simd_dot(current.vector, expected.vector))))
-        let travel = rate * min(dt, 0.067)
+        let travel = rate * min(dt, Self.horizon)
         guard angle > travel else { return current }
         // Treat a near reversal in one frame as weaker evidence than a
         // slightly over-limit reach. Sustained observations still catch up.
@@ -559,6 +608,7 @@ extension Rig {
         // An asynchronous camera update can leave the pair's latest time
         // unchanged. Do not give a repeated timestamp a fresh motion budget.
         let motion = previous.flatMap { dt >= 0 && dt <= 0.25 ? LimbMotion(prior: $0, dt: dt) : nil }
+        hiddenLegs.removeAll()
         let chest = CameraPoint(0, -77, 1315), pelvis = CameraPoint(0, -80, 811)
         let elbows = [CameraPoint(-212, -69, 1040), CameraPoint(212, -69, 1040)]
         views.assignArms(transforms[0], elbows, lengths:limbs)
@@ -664,12 +714,30 @@ extension Rig {
                     return transfer.act(d)
                 }
                 thigh=offset(upper,mid)
+                // With only an ankle ray, the two possible depths can
+                // be far apart. A just-hidden pose may break that tie,
+                // but cannot supply a missing ankle or keep a shoe alive.
+                var lastAnkle=offset(lower,end).map{start+$0}
+                if !swapped, tip != nil, joint == .zero, distal.min()==0, distal.max()>=0.5, views.projection != nil,
+                   let shin=motion.hiddenLeg(lower) {
+                    let q:simd_quatf
+                    if let leg=motion.hiddenLeg(upper) {
+                        q=pelvis*leg.rotation
+                        thigh=q.act(mid-root)*upperSize.w
+                    } else {
+                        q=transfer*old[upper].orientation(1)
+                    }
+                    if let thigh {lastAnkle=start+thigh+(q*shin.rotation).act(end-mid)*lowerSize.w}
+                }
                 let lastKnee=thigh.map{start+$0}
-                let lastAnkle=offset(lower,end).map{start+$0}
                 if let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
                     lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle) {
                     middle=solve.knee
                     tip=solve.ankle
+                } else if !swapped,joint == .zero,tip==nil,let lastKnee,let lastAnkle,
+                          let observed=views.splitAnkle(name,lastKnee:lastKnee,lastAnkle:lastAnkle,shin:b),
+                          simd_distance(observed,lastAnkle)<=motion.jumpLimit {
+                    tip=observed
                 } else if !swapped,joint == .zero,thigh==nil,tip==nil,
                           let recovered=views.ankleReturn(i,hip:start,
                               span:start-transforms[130].camera(root*CameraPoint(-1,1,1),1),reach:a+b,shin:b) {
@@ -836,6 +904,7 @@ extension Rig {
                 let missing = !transforms[id].active || (j == 0 ? hand && joint == .zero && !inferredElbow : distal == .zero)
                 let hold = bridge(id, missing: missing, pocket: pocket && id == lower)
                 guard transforms[parent].active, hold || !missing else {
+                    if !hand { hiddenLegs[id] = motion.retireLeg(id, parent: parent, axis: axes[j]) }
                     transforms[id] = Bone()
                     continue
                 }

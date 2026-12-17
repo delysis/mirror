@@ -269,12 +269,17 @@ extension Rig {
         }
     }
 
+    static func hingeReachable(_ distance:Float,upper:Float,lower:Float)->Bool {
+        let reach=upper+lower
+        return distance>max(abs(upper-lower),0.16*reach) && distance<1.20*reach
+    }
+
     // Two lengths give a circle of possible elbows or knees. Choose
     // the point nearest the transported upper link, then the preferred bend.
     static func hingePosition(_ start:CameraPoint,_ end:CameraPoint,upper:Float,lower:Float,
                               previous:CameraPoint?,preferred:CameraPoint)->CameraPoint? {
         let axis=end-start,d=simd_length(axis),reach=upper+lower
-        guard d>max(abs(upper-lower),0.16*reach),d<1.20*reach else {return nil}
+        guard hingeReachable(d,upper:upper,lower:lower) else {return nil}
         if d>=reach {return start+axis*(upper/reach)}
         let u=axis/d
         let along=(upper*upper-lower*lower+d*d)/(2*d)

@@ -80,8 +80,16 @@ func checkHingeBranch(_ halfWidth:Float) {
             return Rig(p,map:nil,trim:Trim(),plate:.bones,yaw:phone ? offset:0,monocular:false)
         }
         let main=camera(false),side=camera(true)
-        // Also narrow the detected span by 10% after straightening.
-        for (held,bias) in [(true,Float(1)),(false,1),(false,0.9)] {
+        // Keep the clean controls and a 10% narrow reading after straightening.
+        // Each biased Mac exposure spans three phone ticks. A single weak or
+        // missing hip just before that burst must not erase the clean history.
+        enum Gap {case none,weak,missing}
+        let cases:[(held:Bool,bias:Float,burst:Float,gap:Gap)]=[
+            (true,1,1,.none),(false,1,1,.none),(false,0.9,1,.none),
+            (true,1,0.86,.none),(false,0.9,1.06,.none),
+            (true,1,0.86,.missing),(false,0.9,1.06,.weak)
+        ]
+        for (held,bias,burst,gap) in cases {
             var previous:SharedBody?
             var worst:Float=0
             for tick in 0...89 {
@@ -90,8 +98,10 @@ func checkHingeBranch(_ halfWidth:Float) {
                 if (21...28).contains(tick) {continue}
                 let paired=tick<=20
                 let pitch:Float=paired || held ? angle:0
-                let time=Double(tick)/30
                 func frame(_ phone:Bool)->PoseFrame {
+                    let repeated=paired && !phone && burst != 1 && tick>=15
+                    let time=Double(repeated ? tick-tick%3:tick)/30
+                    let gain=repeated ? burst:(paired ? 1:bias)
                     var joints=[String:Landmark]()
                     for s:Float in [-1,1] {
                         let key=s<0 ? "right_":"left_"
@@ -101,10 +111,15 @@ func checkHingeBranch(_ halfWidth:Float) {
                             let origin=phone ? center:top
                             let pixel=center+(origin-center+p*scale)/(1+d/range)
                             let uv=pixel/size
-                            joints[key+name]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:0.96)
+                            let affected = !phone && tick==14 && s<0 && name=="hip"
+                            if affected && gap == .missing {return}
+                            let confidence:Double=affected && gap == .weak ? 0.42:0.96
+                            joints[key+name]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:confidence)
                         }
                         mark("shoulder",s*160,0,0)
-                        if paired || !phone {mark("hip",s*halfWidth*(paired ? 1:bias),length*cos(pitch),length*sin(pitch))}
+                        if paired || !phone {
+                            mark("hip",s*halfWidth*gain,length*cos(pitch),length*sin(pitch))
+                        }
                     }
                     return PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,joints:joints,optics:optics)
                 }

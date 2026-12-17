@@ -49,21 +49,27 @@ extension HathaChecks {
         private var stale=[0,0],crossings=[0,0],insideSockets=[0,0],entries=[0,0]
         private var viewGap=[Double](repeating:0,count:24)
         private var longestViewGap=Peak()
-        private var errors=[Float?]()
+        private var errors=[(position:Float?,velocity:Float?)]()
         private var hipAngles=[Float]()
         private var hipMisses=[0,0],hipGap=[0.0,0.0]
         private var longestHipGap=Peak()
 
         // Require every named joint in both views throughout a known
         // failure window. Losing an anchor or erasing the link also fails.
-        func validateWindow(_ window:ClosedRange<Int>,_ joints:[String],under limit:Float) {
+        func validateWindow(_ window:ClosedRange<Int>,_ joints:[String],under limit:Float,
+                            maxVelocityError:Float?=nil) {
             precondition(frames>=window.upperBound && errors.count==24*frames)
             for joint in joints {
                 let j=names.firstIndex(of:joint)!
                 for frame in window {
                     for lens in 0...1 {
-                        let error=errors[24*(frame-1)+12*lens+j] ?? .infinity
+                        let sample=errors[24*(frame-1)+12*lens+j]
+                        let error=sample.position ?? .infinity
                         precondition(error<limit,"Lost \(joint) at frame \(frame), lens \(lens): \(error) mm")
+                        if let maxVelocityError,frame>window.lowerBound {
+                            precondition((sample.velocity ?? .infinity)<maxVelocityError,
+                                         "Jump at \(joint), frame \(frame), lens \(lens)")
+                        }
                     }
                 }
             }
@@ -169,7 +175,6 @@ extension HathaChecks {
                     }
                     let world=view.world[j]
                     let error=world.map{simd_distance($0,model[j])}
-                    errors.append(error)
                     let change=local.flatMap{p in previous[index].map{p-$0}}
                     if let local {
                         precondition(simd_length(local).isFinite)
@@ -215,6 +220,7 @@ extension HathaChecks {
                             planted.observe(Double(distance),frame:frames,joint:names[j],lens:label)
                         }
                     }
+                    errors.append((error,velocityError.map{Float($0)}))
                     lastWorld[index]=world
                     if let change {
                         step.append(simd_length(change))
