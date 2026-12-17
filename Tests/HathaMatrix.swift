@@ -19,7 +19,23 @@ extension HathaChecks {
         }
         let macs=HathaDevices.profiles.filter{$0.kind == .mac}
         let phones=HathaDevices.profiles.filter{$0.kind == .phone}
+        // Matched historical runs use the configuration generator's state
+        // as the noise seed. For independent trials, separate the two
+        // streams. Consume exactly one SplitMix64 value per placement so
+        // reference and field calibration still get identical motion noise.
+        var noiseState=ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"].map { value -> UInt64 in
+            guard let n=UInt64(value) else {fatalError("Invalid noise seed")}
+            return n
+        }
         var state=seed
+        func noiseSeed()->UInt64 {
+            guard let start=noiseState else {return state}
+            var x=start &+ 0x9e3779b97f4a7c15
+            noiseState=x
+            x=(x ^ (x>>30)) &* 0xbf58476d1ce4e5b9
+            x=(x ^ (x>>27)) &* 0x94d049bb133111eb
+            return x ^ (x>>31)
+        }
         func draw(_ n:Int)->Int {
             state=state &* 6364136223846793005 &+ 1442695040888963407
             return Int((state>>32)%UInt64(n))
@@ -41,7 +57,7 @@ extension HathaChecks {
                                 separation:sign*Float(69+draw(41)),yaw:Float(draw(15)-7),
                                 pitch:V2(Float(draw(19)-9),Float(draw(23)-11)),
                                 focal:t.focal,phoneFPS:p.fps,macFPS:m.fps,noise:1.75,
-                                selfOcclusion:true,seed:state,name:pair+"-stress")
+                                selfOcclusion:true,seed:noiseSeed(),name:pair+"-stress")
                         tests.append(t)
                         t.name=pair+"-field"
                         t.scan = .field
@@ -75,12 +91,23 @@ extension HathaChecks {
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
         if let selected {precondition(tests.contains{$0.label==selected},"Unknown Hatha trial")}
+        let matchedNoise=ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"]==nil
         for (i,base) in tests.enumerated() where i%count==shard && (selected==nil || base.label==selected) {
             // Keep the original test identity for all regression checks.
             var test=base
             if let phoneLead {test.phoneLead=phoneLead}
             let label=only ?? test.label
-            let result=replay(test,record:only != nil)
+            // Inspect every exposure, including the phone update between
+            // two Mac frames. Keep the display-tick metrics comparable.
+            let window:ClosedRange<Int>?
+            switch (matchedNoise ? seed:0,test.label) {
+            case (23,"mac-center-phone-sensor26-r-stress"):window=1312...1354
+            case (21,"mac-center-phone-sensor-r-stress"):window=1588...1605
+            case (20261217,"mac-720-phone-crop-r-stress"):window=488...562
+            default:window=nil
+            }
+            let audit=window.map {LegAudit(window:$0)}
+            let result=replay(test,record:only != nil,legAudit:audit)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
                       String(test.focal.x),String(test.focal.y),String(test.macFPS),String(test.phoneFPS),
@@ -95,6 +122,57 @@ extension HathaChecks {
                 try result.csv.write(to:folder.appendingPathComponent(label+".csv"),atomically:true,encoding:.utf8)
             }
             if test.name.isEmpty {result.validate(test.path)}
+            let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
+            precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
+                         "Incomplete Hatha trial: \(test.label)")
+            // The recorded failure windows belong to their exact inputs.
+            guard matchedNoise || test.noise==0 else {continue}
+            if let audit {
+                let standard=test.phoneLead==base.phoneLead
+                switch seed {
+                case 23:
+                    // A foreshortened pelvic line used to throw a planted
+                    // foot sideways when the Mac recovered both hips.
+                    audit.validate(side:1,thighUnder:20,shinUnder:35,maxAnkleStep:100)
+                    result.validateWindow(audit.window,["left_ankle"],under:230,maxVelocityError:3200)
+                case 21:
+                    // Check both the depth error and the correction back
+                    // to a visible leg, including intermediate phone ticks.
+                    audit.validate(side:1,thighUnder:65,shinUnder:50,maxMissingThigh:standard ? 0:2,
+                                   maxMissingShin:standard ? 0:2,maxAnkleStep:200)
+                    if standard {
+                        result.validateWindow(audit.window,["left_ankle"],under:360,maxVelocityError:6000)
+                    }
+                default:
+                    // The Mac sees a descending leg while its torso anchor
+                    // is held. Even before the shin returns, the thigh
+                    // should never point into the opposite hemisphere.
+                    audit.validate(side:1,thighUnder:90,shinUnder:90,maxMissingThigh:standard ? 0:2,
+                                   maxMissingShin:standard ? 60:62,maxAnkleStep:120)
+                    if standard {
+                        precondition(result.worst.mm<800)
+                        result.validateWindow(508...526,["left_ankle"],under:650,maxVelocityError:3200)
+                    }
+                }
+            }
+            if test.phoneLead==base.phoneLead {
+                // Even one missing shoulder must not revert a deep fold to
+                // the shoulder-plane scale while the profile still sees it.
+                if seed==20261218 && test.label=="mac-1080-phone-sensor-r-field" {
+                    result.validateWindow(920...934,["right_ankle"],under:275,maxVelocityError:5000)
+                }
+                // Recover a stationary foot without snapping both links
+                // into place or leaving the old depth stuck for the hold.
+                if seed==23 && test.label=="mac-1080-phone-sensor-r-stress" {
+                    result.validateWindow(408...434,["left_ankle"],under:650,maxVelocityError:10000)
+                    result.validateWindow(418...432,["left_ankle"],under:180)
+                }
+                // Both ankle rays returned before either knee. A rejected
+                // local shin used to cost over a meter of depth.
+                if seed==217019 && test.label=="mac-center-phone-sensor-r-stress" {
+                    result.validateWindow(1558...1563,["left_ankle"],under:325,maxVelocityError:7000)
+                }
+            }
             // The first two oblique dropouts lost the forward pitch.
             // In the moving crop a knee reversed depth as the ankle
             // disappeared. Exercise both scan protocols for that trajectory.
@@ -183,9 +261,6 @@ extension HathaChecks {
                 result.validateWindow(868...897,["left_elbow"],under:120)
                 result.validateWindow(1650...1678,["left_elbow"],under:120)
             }
-            let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
-            precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
-                         "Incomplete Hatha trial: \(test.label)")
         }
     }
 }

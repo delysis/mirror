@@ -128,6 +128,9 @@ struct Illumination {
     var guided=false
     var cameraTech=false
     var alignment:Float=1
+    var sheet:LightSheet?
+    var band=false
+    var pulse:Float=0
     var usesPillar:Bool {cameraTech && (opposite>0 || surround>0)}
     init(_ aim:Bearing = .all,depth:Float=0.82,yaw:Float=0,pitch:Float=0) {
         self.depth=depth
@@ -168,5 +171,56 @@ struct Illumination {
         let vector=SIMD3<Float>(xy.x,xy.y,simd_dot(heart.depth,V4(local,0)))
         let d=vector/max(0.0001,simd_length(vector))
         return V4(d,focus)
+    }
+}
+
+extension Cue.Stage {
+    var isSlice: Bool {
+        switch self {
+        case .down,.up,.posterior,.anterior,.rightward,.leftward,.turn,.volume:return true
+        default:return false
+        }
+    }
+}
+
+/// Plane in millimetres about the middle of the thorax. +X is anatomical
+/// left, +Y posterior, +Z superior. A moving hand cuts the plane at its
+/// posed position, even if the bind mesh has it hanging at the thigh.
+struct LightSheet {
+    let normal:CameraPoint
+    let offset:Float
+    var halfWidth:Float=14
+    init(_ stage:Cue.Stage,_ fraction:Float) {
+        let t=clipped(fraction,0,1)
+        switch stage {
+        case .down,.up:
+            normal=CameraPoint(0,0,1)
+            offset=410-1708*(stage == .down ? t:1-t)
+        case .posterior,.anterior:
+            normal=CameraPoint(0,1,0)
+            offset=298*(stage == .posterior ? t:1-t)-169
+        case .rightward,.leftward:
+            normal=CameraPoint(1,0,0)
+            offset=272-544*(stage == .rightward ? t:1-t)
+        case .turn:
+            let angle=t * .pi
+            normal=CameraPoint(cos(angle),sin(angle),0)
+            offset=0
+        case .volume:
+            normal=CameraPoint(-1,0,0)
+            offset=0
+            halfWidth += 920*t*t
+        default:preconditionFailure("No sheet in this cue")
+        }
+    }
+
+    func equation(in rig:Rig)->V4 {
+        let chest=rig.transforms[2],k=rig.scale
+        guard chest.active,k>0 else {return .zero}
+        let center=chest.camera(CameraPoint(0,-79,1224),k)
+        let axis=chest.orientation(k).act(normal)
+        // Dot with camera-space vertices (source pixels) before either lens.
+        let n=axis/(k*halfWidth)
+        return V4(n,-simd_dot(center,n)-offset/halfWidth)
     }
 }

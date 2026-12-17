@@ -246,7 +246,8 @@ final class Session:ObservableObject {
             body.pelvicRock=b.trunk?.pelvicRock
             fusion.update(BodyAxes(f,spatialLevel:body.spatialLevel),
                           BodyAxes(g,spatialLevel:b.trunk?.spatialLevel),
-                          widths:widths,hipRatio:hipRatio,body:body,extra:extra,head:head)
+                          widths:widths,hipRatio:hipRatio,body:body,extra:extra,head:head,
+                          ratio:shape?.torsoLength ?? torsoRatio ?? 1.575)
             pose=fusion.current(max(f.time,g.time))
         }
         snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head,previous:lastBody)
@@ -334,10 +335,72 @@ final class Session:ObservableObject {
     private var tick:Double=0
     private var pillar=PillarResponse()
     private var priorView:(plate:Plate,visible:Bool,guides:Bool,focus:V2?)?
+    // A single, explicitly selected source lights both panes. No setting,
+    // sample, device identifier or local replay survives closing the app.
+    let heartSensor=HeartSensor()
+    @Published private(set) var pulseSource:PulseSource = .off
+    private var videoPulse=VideoPulse()
+    private var videoRate:VideoPulse.Reading?
+    private var playback:IntervalReplay?
+    private var pulseTimer:Timer?
+    private var uptime:Double {ProcessInfo.processInfo.systemUptime}
+
+    func selectPulse(_ source:PulseSource,replay:IntervalReplay?=nil) {
+        guard !isPhone,source != .replay || replay != nil else {return}
+        pulseTimer?.invalidate()
+        pulseTimer=nil
+        heartSensor.stop()
+        resetVideo()
+        playback=source == .replay ? replay:nil
+        pulseSource=source
+        guard source != .off else {return}
+        plate = .radiant
+        visible=true
+        if source == .sensor {heartSensor.start()}
+        // Live camera frames already redraw the view. Sensor and file
+        // playback must also work over the untracked atlas with capture off.
+        if source != .video {
+            let timer=Timer(timeInterval:1/24,repeats:true) {[weak self] _ in
+                guard let self else {return}
+                if let file=self.playback,self.uptime-file.start>=file.duration {
+                    self.selectPulse(.off)
+                } else if !self.held && self.plate == .radiant && self.visible {
+                    self.objectWillChange.send()
+                }
+            }
+            pulseTimer=timer
+            RunLoop.main.add(timer,forMode:.common)
+        }
+    }
+    private func resetVideo() { videoPulse.reset();videoRate=nil }
+    var pulseValues:(bpm:Double?,rmssd:Double?) {
+        let now=uptime
+        switch pulseSource {
+        case .off:return (nil,nil)
+        case .video:
+            guard let v=videoRate,(0..<1).contains(now-v.time) else {return (nil,nil)}
+            return (v.bpm,nil)
+        case .sensor:return (heartSensor.bpm,heartSensor.rmssd)
+        case .replay:
+            let beat=playback?.last(at:now)
+            return (beat?.bpm,beat?.rmssd)
+        }
+    }
+    private var pulseLight:Float {
+        guard !held else {return 0}
+        switch pulseSource {
+        case .off:return 0
+        case .video:return videoRate?.intensity(at:uptime) ?? 0
+        case .sensor:return heartSensor.intensity(at:uptime)
+        case .replay:return playback?.intensity(at:uptime) ?? 0
+        }
+    }
+
     var illumination:Illumination {
         var light=practice?.light(depth:Float(depth)) ?? Illumination(bearing,depth:Float(depth),
             yaw:Float(pan)*Float.pi/180,pitch:Float(pitch)*Float.pi/180)
         if running && light.usesPillar {light.alignment=pillar.value}
+        if light.sheet==nil {light.pulse=pulseLight}
         return light
     }
     @Published var spectrum=true
@@ -588,6 +651,13 @@ final class Session:ObservableObject {
         practice=p
         if previous != p.index {speak()}
     }
+    func positionPlane(_ position:Double) {
+        guard var p=practice,p.cue.stage.isSlice else {return}
+        p.positionPlane(position)
+        reader?.stop()
+        pendingCue=false
+        practice=p
+    }
     func move(_ delta:Int) {
         guard var p=practice else {return}
         pillar=PillarResponse()
@@ -632,6 +702,7 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        resetVideo()
         pillar=PillarResponse()
         cancelSweep()
         if front?.sweeping==true {front?.finishSweep("Timing")}
@@ -771,6 +842,9 @@ final class Session:ObservableObject {
         guard state == .live,!held,raw.time.isFinite else {return}
         if let t=match?.frame.time,raw.time<=t {return}
         if let old=match?.frame,old.width != raw.width || old.height != raw.height {clear()}
+        if pulseSource == .video {
+            videoRate=videoPulse.update(raw.pixelBuffer,face:raw.personCount<=1 ? raw.face:nil,time:raw.time)
+        }
         if isPhone || dual || personal.progress != nil || raw.time-(match?.frame.time ?? 0)>0.4 {
             desk=DeskShoulders()
         }
@@ -1063,7 +1137,11 @@ final class Session:ObservableObject {
     func startOrStop() {
         if running {stop()} else {camera.start()}
     }
-    func stop() {closeSensors();camera.stop()}
+    func stop() {
+        if pulseSource != .off {selectPulse(.off)}
+        closeSensors()
+        camera.stop()
+    }
     func freeze() {
         guard hasFrame else {return}
         setFrozen(!held)
@@ -1071,6 +1149,7 @@ final class Session:ObservableObject {
     }
     private func setFrozen(_ value:Bool) {
         cancelSweep()
+        resetVideo()
         held=value
         if !held {
             clearPair()
@@ -1235,5 +1314,5 @@ final class Session:ObservableObject {
         }
     }
     func endDrag() {dragStart=nil}
-    deinit {timer?.invalidate();practiceTimer?.invalidate()}
+    deinit {timer?.invalidate();practiceTimer?.invalidate();pulseTimer?.invalidate();heartSensor.stop()}
 }

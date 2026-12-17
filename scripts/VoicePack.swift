@@ -11,7 +11,7 @@ import Foundation
         var args=CommandLine.arguments
         let sweep=args.dropFirst().first=="--sweep"
         if sweep {args.remove(at:1)}
-        let cues=sweep ? SweepCue.allCases.map {Cue(.room,"Sweep",$0.rawValue,5)}:Cue.score+Cue.breastplate
+        let cues=sweep ? SweepCue.allCases.map {Cue(.room,"Sweep",$0.rawValue,5)}:Cue.score+Cue.breastplate+Cue.study
         if sweep {
             let manifest=try String(contentsOfFile:"Resources/Sweep.txt",encoding:.utf8)
             guard manifest.split(separator:"\n").map(String.init)==cues.map({$0.text}) else {fail("Sweep cue list mismatch")}

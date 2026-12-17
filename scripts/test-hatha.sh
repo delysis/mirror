@@ -17,6 +17,10 @@ for input in Sources/*.swift Tests/*.swift scripts/test-render.sh; do
 done
 export NSUnbufferedIO=YES
 dir="$out/hatha-$seed"
+if [[ -n "${MIRROR_HATHA_NOISE_SEED+x}" ]]; then
+    [[ "$MIRROR_HATHA_NOISE_SEED" =~ ^[0-9]+$ ]] || { echo "Invalid noise seed" >&2; exit 2; }
+    dir="$dir-noise-$MIRROR_HATHA_NOISE_SEED"
+fi
 if [[ -n "$case_name" ]]; then
     mkdir -p "$dir/$case_name"
     exec "$out/check" --hatha "$dir/$case_name" 0 1 "$seed" "$case_name"

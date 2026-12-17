@@ -11,13 +11,14 @@ struct View {
     float4 beam, field, practice, axis;
     float4 leftReach, rightReach, perspective, coverReach;
     float2 verticalLens, aperture;
-    float4 dome, pillar;
+    float4 dome, pillar, sheet, palms;
 };
 struct Surface {
     float4 pos [[position]];
     float3 normal;
     float front;
     float group [[flat]];
+    float cut;
 };
 
 // Height of each atlas segment's center. Blend the two neighboring
@@ -229,6 +230,7 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     }
     float front=dot(b.depth,float4(p,1));
     float2 xy=imagePoint(b,p);
+    float cut=dot(v.sheet,float4(xy,-front*v.modes.y,1));
     float distance=lensDistance(v,front);
     if(v.perspective.w>0) {
         xy.y+=(v.verticalLens.y-1)*(xy.y-v.verticalLens.x);
@@ -247,9 +249,12 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     // The dedicated back plate exposes the blades and spinal column through
     // the rib cage without turning the person away from their reflection.
     if(v.practice.w>0 && (g==28||g==29||(g>=106&&g<=129))) clip.z*=.19;
-    return {clip*distance,world,front,float(a.p.w+1)};
+    return {clip*distance,world,v.fit.w<0. ? cut:front,float(a.p.w+1),cut};
 }
 fragment half4 storeSurface(Surface in [[stage_in]]) {
+    // Clip *before* depth testing in every layer, so the front of the
+    // rib cage cannot hide a section of the heart farther back.
+    if(abs(in.cut)>1.) discard_fragment();
     float3 n=normalize(in.normal+float3(0,0,0.0000001));
     if(n.z<0) n=-n;
     return half4(half2(n.xy),half(in.front),half(in.group));
@@ -508,6 +513,28 @@ fragment float4 composite(float4 position [[position]],
     float2 d=(p-v.dims.xy*.5)/v.dims.y;
     float3 border=float3(.015,.029,.039);
     float3 night=border+float3(.035,.064,.076)*exp(-3.9*dot(d,d));
+    // fit.w < 0 reserves the section pass even during a dropped pose.
+    if(v.fit.w<0.) {
+        if(all(v.sheet.xyz==0.)) return float4(border*.36,1.);
+        // There is no camera film, halo or second lamp in a section.
+        uint2 at=uint2(p);
+        half4 layers[5]={boneLayer.read(at),softLayer.read(at),lungLayer.read(at),
+                         muscleLayer.read(at),heartLayer.read(at)};
+        float3 light=0.;
+        for(int i=0;i<5;i++) {
+            if(layers[i].w==0) continue;
+            float2 n=float2(layers[i].xy);
+            float rim=smoothstep(.15,1.,dot(n,n));
+            float3 jade=mix(float3(.21,.77,.72),float3(.84,1.,.90),rim);
+            float3 tint=i==4 ? float3(1.,.64,.22):i==0 ? jade:jade*float3(.63,.81,.92);
+            float offset=abs(float(layers[i].z));
+            float center=exp(-offset*offset*28.);
+            float falloff=1.-smoothstep(.35,1.,offset);
+            float diffuse=.73+.27*dot(n,float2(-.6,-.8));
+            light+=tint*(i==0||i==4 ? 1.:.61)*diffuse*(.12+falloff+.54*center);
+        }
+        return float4(border*.36+(1.-exp(-light*1.7))*v.controls.x,1.);
+    }
     // Only the light crosses a portrait feed's side margins.
     bool margin=any(uv<0)||any(uv>1);
     if(margin && v.aperture.y*v.lamp.w*v.controls.x<=0.) return float4(border,1);
@@ -712,11 +739,19 @@ fragment float4 composite(float4 position [[position]],
         // Attenuate toward the edge of the real silhouette, but allow the
         // optical bloom to scatter into the space immediately around it.
         float insideWeight=live ? .51+.49*inside:1.;
+        // Keep the pulse near the source. Never flicker the entire scene.
+        radiance+=gold*(.26*core+.10*glow)*v.fit.w;
         rgb+=radiance*strength*insideWeight*(1.-.77*saturate(rgb));
         float3 shoulder=max(rgb-.71,0.);
         rgb=min(rgb,.71)+.29*(1.-exp(-shoulder/.29));
         if(margin) rgb=mix(border,rgb,v.aperture.y);
         rgb=throughDome(rgb,p,v);
+    }
+    if(any(v.palms!=0.)) {
+        float2 span=v.palms.zw-v.palms.xy;
+        float t=saturate(dot(p-v.palms.xy,span)/max(.01,dot(span,span)));
+        float r=length(p-v.palms.xy-t*span)/mm;
+        rgb+=float3(.94,.70,.31)*(.18*exp(-r*r/500.)+.28*exp(-r*r/38.))*v.controls.x;
     }
     if(v.controls.z>0) {
         float r=v.controls.w*7./v.fit.z;

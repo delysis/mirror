@@ -6,6 +6,87 @@ import ImageIO
 
 /// Offline integration harness. The inputs are synthetic poses and public stills.
 @main struct RenderChecks {
+    static func checkLight(_ save:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        checkVideoPulse()
+        checkHeartSensor()
+        let plain="1000\n980\n1020\n"
+        let file=IntervalReplay(plain,start:10)!
+        precondition(file.last(at:10.99)==nil && file.last(at:11)?.bpm==60)
+        precondition(file.intensity(at:11.05)>0.5 && file.last(at:14)==nil)
+        let raw="time,Live IBI (ms)\r\n"+String(repeating:"0,1000\r\n1,980\r\n",count:20)
+        let valid=IntervalReplay(raw,start:0)!
+        precondition(abs(valid.last(at:37)!.rmssd! - 20)<1e-6)
+        for bad in ["","1000\n\n990","0.86\n0.92","1000\nNaN","Sampled IBI\n890\n900","time,bpm\n0,60\n1,61",
+                    "1000\n?\n900","1000,1100\n1050,1000","rr,ibi\n800,800\n801,801"] {
+            precondition(IntervalReplay(bad,start:0)==nil)
+        }
+        let session=Session()
+        precondition(session.pulseSource == .off && !session.running)
+        session.selectPulse(.replay,replay:valid)
+        session.selectPulse(.video)
+        precondition(!session.running && session.pulseValues.rmssd==nil && session.pulseValues.bpm==nil)
+        session.selectPulse(.off)
+        session.voice=false
+        session.begin(.planes)
+        session.move(2)
+        session.positionPlane(0.3)
+        precondition(session.practice?.paused==true && session.practice?.fraction==0.3)
+        session.finish()
+
+        var p=Practice(.focus)
+        var e=Exposure(plate:.radiant)
+        let w=720,h=900
+        var counts=[Int]()
+        for (index,cue) in p.cues.enumerated() where cue.stage.isSlice {
+            p.jump(index)
+            p.positionPlane(0.5)
+            e.illumination=p.light(depth:0.82)
+            precondition(e.illumination.sheet != nil && e.illumination.strength==0)
+            let mid=try save("section-"+cue.title+"-\(index)",e,w,h)
+            let lit=mid.indices.filter{mid[$0] & 255 > 40}
+            counts.append(lit.count)
+            precondition(lit.count>100)
+            var bright=e
+            bright.power=2.3
+            bright.illumination.pulse=1
+            let again=try save(nil,bright,w,h)
+            precondition(mid==again)
+            if cue.stage == .down {
+                // Prove a horizontal cut is localized at its physical height,
+                // and that moving the sheet moves the section down the body.
+                let top=lit.first!/w,bottom=lit.last!/w
+                precondition(bottom-top<28)
+                p.positionPlane(0.79)
+                e.illumination=p.light(depth:0.82)
+                let low=try save(nil,e,w,h)
+                let first=low.firstIndex{$0 & 255 > 40}!
+                precondition(first/w>bottom+130)
+            }
+        }
+        precondition(counts.count==8 && counts[0]==counts[1] && counts[2]==counts[3] && counts[4]==counts[5])
+        // Losing the skeleton must not expose the camera behind the slice.
+        var buffer:CVPixelBuffer?
+        let attr=[kCVPixelBufferIOSurfacePropertiesKey as String:[:] as [String:Any],
+                  kCVPixelBufferMetalCompatibilityKey as String:true] as CFDictionary
+        precondition(CVPixelBufferCreate(nil,192,224,kCVPixelFormatType_32BGRA,attr,&buffer)==0)
+        let image=buffer!
+        CVPixelBufferLockBaseAddress(image,[])
+        memset(CVPixelBufferGetBaseAddress(image)!,240,CVPixelBufferGetBytesPerRow(image)*224)
+        CVPixelBufferUnlockBaseAddress(image,[])
+        var lost=Exposure(frame:PoseFrame(pixelBuffer:image,time:0,personCount:0,joints:[:]),
+                          plate:.radiant,look:.room,idle:false)
+        lost.illumination=e.illumination
+        let blackout=try save(nil,lost,192,224)
+        precondition(blackout.allSatisfy{$0 & 0x00ffffff < 0x101010})
+        let dark=Exposure(plate:.radiant)
+        var bright=dark
+        bright.illumination.pulse=1
+        let off=try save(nil,dark,w,h),on=try save(nil,bright,w,h)
+        let changed=zip(off,on).filter{$0 != $1}.count
+        precondition(changed>400 && changed<w*h/3)
+        print("PASS local pulse, replay, opt-in and eight isolated sections",counts,changed)
+    }
+
     /// Spin the entire model, without asking a human neck to turn 180 degrees.
     /// The blank frame supplies viewport dimensions for the normal live projection.
     static func backChecks(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
@@ -227,6 +308,7 @@ import ImageIO
         }
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
+        try checkLight(save)
         try domeChecks(save)
         try checkReach(save)
         try checkPerspective(save,resources:resources)

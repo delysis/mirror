@@ -311,3 +311,52 @@ The [summary](hatha-v21.7.csv) separates the ten earlier seeds (21, 22, 23, 2026
 Counts are sums. Course hit rates include a zero for rejected scans. Mean percentiles weight each scored course once. Support rates weight the rounded per-lens hit fractions by sample count. The reference and ordinary device rows repeat the same controls across seeds. They do not represent new independent hardware measurements. The synthetic tracker observes landmarks and silhouettes. No cameras were used.
 
 Across 1,518 trials per version, both rejected 98 scans and scored 2,452,320 frames. No drawn chains detached. Fitted rib crossings fell from 627 per view to zero. The fraction of joints within 100 mm barely changed, from 72.22563% to 72.22807% on the ten repeat seeds and from 74.41188% to 74.41210% on the fresh seed. The worst position error fell from 1,522 to 1,283 mm. The remaining maximum is the left ankle at frame 515 of seed 20261217, `mac-720-phone-crop-r-stress`. Two other maxima persisted on that ankle. The Mac recorded a 477 mm planted step at frame 1318 of seed 23, `mac-center-phone-sensor26-r-stress`, and the phone recorded 16.83 m/s of velocity error at frame 1594 of seed 21, `mac-center-phone-sensor-r-stress`.
+
+## Mirror 21.8 — separating perspective from pelvic rotation
+
+In the front view of a deep fold, the pelvis moves farther from the lens than the shoulders. In the planted-foot failure the camera saw about 74 px between hips. The solver expected 103 px at shoulder depth. With only one hip visible in profile, it interpreted that difference as roughly 44° of rotation and carried the leg sideways.
+
+[PairedPose](../Sources/PairedPose.swift) now uses the same trunk direction as the rendered body. For forward bends it divides the expected frontal span by `1 + depth / range`. The depth fraction comes from the profile chord, torso proportions, shoulder scale and frontal focal length. A conflicting upright front view vetoes the adjustment. Losing one front shoulder alone no longer resets that correction. Hip level continues to use the vertical component of the socket line.
+
+[Leg tracking](../Sources/SharedLimbs.swift) evaluates intermediate depths along a lone profile ray when the two sphere intersections diverge. With a held front torso and a live side fit, the front hip and leg can still establish direction. A link pointing against the image measurement can recover in the sagittal plane through the hip. An ankle direction alone preserves prior bend when available. If the knee is hidden but both ankle rays are fresh, a reachable stereo ankle can supersede the transported knee. This fallback allows a vertical disagreement up to the larger of the ordinary range allowance and 30% of shin length. It remains an estimate.
+
+### What changed in the three largest failures
+
+The values below are maxima over both views inside the listed windows at the usual 8 ms phone lead. The joint is the left ankle throughout. The movement column uses consecutive display ticks within the window.
+
+| Seed and course | Frames | Position error, 21.7 → 21.8 | Movement, 21.7 → 21.8 |
+| --- | --- | --- | --- |
+| 23 `mac-center-phone-sensor26-r-stress` | 1312–1354 | 920 → 142 mm | Planted step 477 → 43 mm |
+| 21 `mac-center-phone-sensor-r-stress` | 1588–1605 | 760 → 311 mm | Velocity error 16.83 → 4.87 m/s |
+| 20261217 `mac-720-phone-crop-r-stress` | 488–562 | 1,283 → 556 mm | Velocity error 2.65 → 2.56 m/s |
+
+The crop still loses 30 of the 75 ankle samples per view at this timing. The other two windows retain every sample. A separate [control](../Tests/HingeChecks.swift) holds a 78° fold and moves the foot 240 mm sideways, then turns the pelvis 24° with both feet planted. It runs on both sides with and without the profile leg. Another control moves a leg through 18° with a 90° knee bend, an inverted local ankle estimate and both knee measurements missing. This isolates recovery given an exact prior bend.
+
+### Between display ticks
+
+```sh
+./scripts/test-hatha.sh build/tests 23 mac-center-phone-sensor26-r-stress-lead-8
+python3 scripts/audit-leg-phase.py build/tests/check > build/tests/leg-phase.csv
+MIRROR_HATHA_NOISE_SEED=97462 ./scripts/test-hatha.sh build/tests 218901
+```
+
+The [timing sweep](hatha-v21.8-phase.csv) varies the phone lead from 0 to 32 ms at 1 ms intervals for each window. Each named trace prints `HathaLeg` rows after scoring both rendered rigs at every submitted exposure, including the phone updates between Mac ticks. The three cases above use their named windows. Other named traces cover the whole motion. A tied timestamp counts toward displacement and direction peaks but contributes no duration or velocity. Missing endpoints break continuity and have separate counts.
+
+In the CSV, fields before the first `mac_ankle` field describe the whole course. Within each lens and joint, `peak_mm`, `speed`, `step_mm` and `missing` refer to display ticks in the window. Blank planted steps indicate no eligible pair. Fields ending in `_n` and the angle and displacement maxima include intermediate updates. Knee angles measure directed thighs, ankle angles measure directed shins, and `step_max_mm` measures change in world position error. The comparison uses the new observer against the 21.7 solver before introducing the regression limits.
+
+Across 33 timings, the crop produced 8,316 thigh and 2,480 shin directions more than 90° from truth in 21.7. Neither occurred in this window in 21.8. The counts sum both views of the shared estimate, including consecutive exposures, so they are correlated. Missing directions stayed at 36 for the thigh and 3,994 for the shin. The worst remaining thigh direction error was 87.33°. Across those same timings the peak planted jump in the seed 23 window fell from 490 to 92 mm. The seed 21 peak velocity error fell from 17.13 to 5.13 m/s.
+
+Two pilot regressions have their own display checks at 8 ms. At frames 920–934 of seed 20261218, `mac-1080-phone-sensor-r-field`, losing the front shoulder baseline briefly reverted the expected hip width from 103 to 148 px. Keeping the profile correction brought the window's peak right ankle velocity error from 11.41 to 3.94 m/s. At frame 1559 of seed 217019, `mac-center-phone-sensor-r-stress`, both cameras saw the left ankle before the knee. A local fit rejected its shin and cost the pair the second ray. Recovering the stereo ankle cut that pilot error from 1,071 to 288 mm. The original 21.7 frame still did better at 186 mm. The full course peak fell from 673 mm in 21.7 to 654 mm in 21.8, now at frame 1211.
+
+### Coverage and remaining errors
+
+The [comparison](hatha-v21.8.csv) repeats the eleven 21.7 seeds and separately runs configuration seed 218901 with noise seed 97462. The original generator reused the configuration stream for pixel noise. The independent mode assigns a SplitMix64 seed to each placement, retaining identical motion noise for matched stress and field cases. The 21.7 source was replayed with that same new input generator. Historical windows remain tied to their original inputs. The cohorts share the same 39 poses and repeat the ordinary reference and device controls.
+
+| Cohort | Frames per version | World joints within 100 mm | Mean per-course p95 world error | Mean per-course p95 hip axis error |
+| --- | ---: | ---: | ---: | ---: |
+| Eleven repeated seeds | 2,452,320 | 72.43 → 72.87% | 156.23 → 151.13 mm | 21.12 → 13.98° |
+| Independent configuration and noise | 226,512 | 73.99 → 74.42% | 158.77 → 154.42 mm | 22.22 → 13.79° |
+
+Across both cohorts, 105 of 1,656 scans were rejected in each version. Neither version detached a drawn link or crossed the rib proxy. The accepted trials still contain large misses. In the repeat set, the largest planted foot step is now 469 mm on the right ankle at frame 976 of 214137, `mac-1080-phone-sensor26-l-stress`. The new noise seed exposes a 1,820 mm right ankle error at frame 1273 of `mac-720-phone-crop-r-field`. In the repeat set, the right ankle in the Mac view also fails the accuracy or availability check throughout seed 172313, `mac-720-phone-main26-l-field`. These tests measure tracking against known synthetic landmarks and masks. They do not measure the camera detector or validate the model on a particular person.
+
+The separate segment audit still finds proxy overlap and floor excursions. For example the largest below-floor distance on the four traced courses fell from 357 to 295 mm on the seed 20261218 trace, while the seed 23 trace went from 240 to 288 mm. The no-crossing result above describes the original benchmark's specific rib test. It does not establish clean contact over the complete anatomy.

@@ -158,6 +158,28 @@ measure posture quality. The practice keeps its pace throughout.
 In the camera-free atlas the fan opens over eight seconds. The lens
 fades as the next cue, **Open**, surrounds the body.
 
+### From the palms to the room
+
+Press **T**, then choose **Focus** in the chapter menu at the left of the score. The 17-minute path works with the camera off. **Planes** jumps straight to the scanner. The left column retains the original Camera Tech chapters and Breastplate. The right column enters the new path at any of its eight practices. The path also visits Heart, Opening and Stillness.
+
+| Start | Chapter | What to explore |
+| --- | --- | --- |
+| 0:00 | Focus | Part the palms slightly. Feel the band between them. On noticing a distraction, silently say “Not”, come back to the gap, then “This”. A line of light appears between two nearby tracked palms. |
+| 1:36 | Planes | Hold both edges of vision at once. Sweep one plane through the body from each of six directions. Turn it through your center and let it thicken into a volume. Include the room, then sound. |
+| 4:58 | Touch | Optionally place one or both hands on the chest. Notice touch, warmth, breath or stillness. |
+| 5:50 | Heart | Imagine looking out from a point deep in the chest. The view turns from the front toward the crown, back and pelvic floor. |
+| 7:40 | Scan | Stay in contact with an easy place. Include both sides of the body. Notice a quieter place without needing to make it feel different. |
+| 9:12 | Soften | Try the smallest intention to move, then let it go. Explore the hip creases and optionally the pelvic floor. Keep breathing freely. Skip anything uncomfortable. |
+| 11:32 | Center | Imagine meeting someone whose opinion matters. Can you feel your center and still be aware of the other person? |
+| 12:44 | Thread | Trace attention up and down a hollow line. Notice ease in both directions. This is a private self-check. The software gives no score. |
+| 13:58 | Current | Sense the belly and heart together. Imagine the arc over the skull and into the mouth. Allow any sensation to spread or fade. |
+| 15:09 | Opening | Let the crown lens open into the surrounding space. |
+| 16:28 | Stillness | Let the image go, feel the ground, and look around. |
+
+**Steer the sheet.** During a sweep or rotation, **L → Plane** pauses that cue and positions the sheet. Close the popover and press Space to resume. Every tissue layer is cut in the same 3D frame before projection and depth testing. The lit band is 28 mm thick in model space during the sweeps. It widens during Volume. Only surfaces within the band are shown. This is a section of the anatomical atlas, so the picture can be dark when the sheet is outside a cropped view or when pose tracking drops out.
+
+**Try the heart light.** Choose **L → Video** during Mac capture, **L → Sensor** for a Bluetooth heart-rate monitor or **L → Replay** for an interval recording. The [heartbeat guide](pulse.md) covers Apple Watch, HeartMath, other devices, and why only measured intervals can give a variability reading.
+
 ### Where the light starts
 
 Camera Tech places the light near the midline inside the left atrium.

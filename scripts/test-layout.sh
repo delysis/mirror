@@ -6,5 +6,5 @@ out="${2:-build/tests}"
 if [[ ! -f "$out/Mirror.metallib" || ! -f "$out/mesh.bin" || ! -f "$out/parts.json" ]]; then
     ./scripts/test-render.sh "$fixtures" "$out"
 fi
-swiftc -j 4 -swift-version 5 -target arm64-apple-macosx14.0 -D MIRROR_LAYOUT_TEST Sources/{Landmark,Body,PairedHead,Registration,Camera,SurfaceDetection,PersonalFit,Scan,Extremities,Spine,Spatial,Motion,Girdle,Cranium,Chain,Spectral,TurnTracker,Excursion,Score,Reader,Practice,Radiance,Renderer,Stability,HipContour,PelvicRock,Standing,SensorFrame,SensorLink,SensorImage,SensorRig,SensorRoom,PairedPose,SharedBody,SharedLimbs,TurnScan,SweepGuide,Session,Interface}.swift Tests/LayoutChecks.swift -o "$out/layout"
+swiftc -j 4 -swift-version 5 -target arm64-apple-macosx14.0 -D MIRROR_LAYOUT_TEST Sources/{Landmark,Body,PairedHead,Registration,Camera,SurfaceDetection,PersonalFit,Scan,Extremities,Spine,Spatial,Motion,Girdle,Cranium,Chain,Spectral,TurnTracker,Excursion,Score,Reader,Practice,Radiance,Renderer,Stability,HipContour,PelvicRock,Standing,SensorFrame,SensorLink,SensorImage,SensorRig,SensorRoom,PairedPose,SharedBody,SharedLimbs,TurnScan,SweepGuide,VideoPulse,HeartSensor,Pulse,Session,Interface}.swift Tests/LayoutChecks.swift -o "$out/layout"
 "$out/layout" "$out" "$fixtures"

@@ -23,6 +23,8 @@ The atlas opens with the camera off. The app runs offline. Press **T** to try Ca
 - **D** opens the [standing check](docs/guide.md#standing). **Level** shows the higher hip. After a full scan, **Rock** estimates forward and backward pelvic tilt in profile. With the Mac alone, turn to the same side you used for the scan. A second camera also measures **Shift**.
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
 - **5** follows the muscles of the back through the nape to the temples and crown, and from the shoulder blades down the backs of the arms. **A** opens the adjustments, including shoulder blade spacing.
+- **T → Focus** starts the [17-minute attention practice](docs/guide.md#from-the-palms-to-the-room). Choose **Planes** in the chapter menu for a moving cross-section of the anatomy. **L → Plane** positions it by hand.
+- **L → Pulse** offers [experimental camera pulse rate, Bluetooth sensors and interval replay](docs/pulse.md). All start off. The light follows a rate or delayed beat intervals. Only measured intervals feed variability.
 - **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.
 - In practice, **Space** pauses, **←** and **→** step through cues and **N** toggles speech. The chapter menu includes a separate Breastplate recitation.
 
@@ -42,7 +44,7 @@ Press **Space** at the first bad frame. Tap **V** to compare the underlying view
 
 ## Narration
 
-The 20 sweep cues, 41 practice cues and 10 recitation cues use [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) and the stock Alba prompt. The bundled 24 kHz clips play through AVAudioPlayer. Playback needs no microphone, speech service or model inference. Each filename comes from the exact cue text. The build checks every clip against its slot in the score.
+The 20 sweep cues, 41 original practice cues, 48 additional attention cues and 10 recitation cues use [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) and the stock Alba prompt. The bundled 24 kHz clips play through AVAudioPlayer. Playback needs no microphone, speech service or model inference. Each filename comes from the exact cue text. The build checks every clip against its slot in the score.
 
 To generate a different local voice, install `uv` and `ffmpeg`. Model downloads are needed on a fresh machine. For a WAV prompt, use a voice you have permission to use and a Pocket TTS checkpoint with voice conditioning.
 

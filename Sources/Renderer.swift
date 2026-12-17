@@ -190,7 +190,7 @@ private struct Uniforms {
     var beam,field,practice,axis:V4
     var leftReach,rightReach,perspective,coverReach:V4
     var verticalLens,aperture:V2
-    var dome,pillar:V4
+    var dome,pillar,sheet,palms:V4
 }
 
 private struct Atlas {
@@ -354,7 +354,9 @@ final class Renderer {
         let heart=bones[2]
         let light=e.illumination
         var lamp=rig.map{light.position($0,layout)} ?? V4.zero
-        let power:Float=e.plate == .radiant && heart.active && !e.scanning ? e.power*light.strength:0
+        let radiant=e.plate == .radiant && !e.scanning
+        let slice=radiant ? light.sheet:nil
+        let power:Float=radiant && heart.active && slice==nil ? e.power*light.strength:0
         lamp.w=power
         var crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
         var root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
@@ -376,7 +378,7 @@ final class Renderer {
         let left=cover(0),right=cover(1)
         let ray=rig.map{light.direction($0)} ?? V4.zero
         let lens=CrownLens(rig,layout,light)
-        var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,1),
+        var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,slice != nil ? -1:radiant ? light.pulse:0),
                        controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
                        modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
                        leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
@@ -389,8 +391,10 @@ final class Renderer {
                        verticalLens:rig?.verticalLens ?? V2(0,1),
                        aperture:V2(lens.radius,lens.visibility),
                        dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y),
-                       pillar:lens.impact(lamp,light.alignment))
-        if e.pinned,let markers=rig?.guides,markers.count==4 {
+                       pillar:lens.impact(lamp,light.alignment),
+                       sheet:rig.flatMap{slice?.equation(in:$0)} ?? .zero,
+                       palms:radiant && light.band ? palmBand(rig,layout,paired:e.paired):.zero)
+        if slice==nil,e.pinned,let markers=rig?.guides,markers.count==4 {
             u.controls.z=1
             u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)
             u.midline=V4(markers[2].x,markers[2].y,markers[3].x,markers[3].y)
@@ -452,7 +456,7 @@ final class Renderer {
         b.setFragmentBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
         b.setFragmentBuffer(constants,offset:0,index:1)
         b.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
-        if e.guides,!e.pinned,let rig {
+        if slice==nil,e.guides,!e.pinned,let rig {
             let lines=e.checks(rig)
             if !lines.isEmpty {
                 b.setRenderPipelineState(guideInk)
@@ -515,4 +519,26 @@ struct MirrorSurface: NSViewRepresentable {
         context.coordinator.snapshot=self
         v.needsDisplay=true
     }
+}
+
+/// Evaluate proximity before projection. A hand in front of the chest and
+/// one behind it can appear to touch in a single view.
+func palmBand(_ rig:Rig?,_ layout:Framing,paired:Bool)->V4 {
+    guard let rig,rig.scale>0 else {return .zero}
+    var points=[CameraPoint](),tips=[V2]()
+    for i in 0...1 {
+        let palm=rig.transforms[14+i]
+        guard palm.active,paired ? rig.handAge[i]<0.20:rig.reach[i].w>0 else {return .zero}
+        let p=(EndAtlas.wrist[i]+EndAtlas.hand[i][2][1])*0.5
+        var center=palm.camera(p,rig.scale)
+        points.append(center)
+        let wrist=palm.camera(EndAtlas.wrist[i],rig.scale)
+        let zoom=rig.reach[i].z
+        center.x=wrist.x+zoom*(center.x-wrist.x)
+        center.y=wrist.y+zoom*(center.y-wrist.y)
+        tips.append(layout.offset+layout.k*rig.projected(center))
+    }
+    let span=simd_distance(points[0],points[1])/rig.scale
+    guard (8...320).contains(span) else {return .zero}
+    return V4(tips[0].x,tips[0].y,tips[1].x,tips[1].y)
 }

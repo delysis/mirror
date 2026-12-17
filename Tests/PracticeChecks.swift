@@ -52,6 +52,18 @@ enum PracticeChecks {
         let viewport=V2(800,850)
         let layout=Framing(view:viewport,source:viewport,focus:nil)
         let rig=e.setup(viewport).0!
+        var hands=Rig(scale:1)
+        func palm(_ i:Int,_ target:CameraPoint)->Bone {
+            let center=(EndAtlas.wrist[i]+EndAtlas.hand[i][2][1])*0.5
+            return .basis(Bone.rotation(0,0,0),.one,pivot:center,target:target,scale:1)
+        }
+        hands.transforms[14]=palm(0,CameraPoint(390,400,100))
+        hands.transforms[15]=palm(1,CameraPoint(410,400,120))
+        hands.handAge = .zero
+        precondition(palmBand(hands,layout,paired:true) != .zero)
+        precondition(palmBand(hands,layout,paired:false) == .zero)
+        hands.transforms[15]=palm(1,CameraPoint(410,400,550))
+        precondition(palmBand(hands,layout,paired:true) == .zero)
         func visibility(_ p:Practice)->Float {
             CrownLens(rig,layout,p.light(depth:0.82)).visibility
         }

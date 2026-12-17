@@ -48,6 +48,50 @@ struct BodyAxes {
         let delta=length*aspect*(-up.y+slope*up.z)
         return abs(bottom.y-top.y-delta)<0.40*length
     }
+    // Reconstruct the superior axis before limiting angular speed. In a
+    // deep hinge the front vertical baseline vanishes and can even reverse.
+    // The lateral camera still sees a signed, nearly full-length chord.
+    static func hinge(front:BodyAxes?,side:BodyAxes,offset:Float,
+                              spans:V2,ratio:Float,fitted:Bool)->CameraPoint? {
+        guard let chord=side.profileChord(offset) else {return nil}
+        let delta=chord.top-chord.bottom,span=simd_length(delta)
+        guard abs(delta.x)>0.48*span else {return nil}
+        let transverse=abs(side.chest.line?.x ?? 0)
+        let ray=delta/span
+        var x:Float=0
+        if let f=front,let a=f.chest.middle,let b=f.hip.middle,
+           min(f.chest.quality,f.hip.quality)>0.37 {
+            x=clipped((a.x-b.x)/(spans.x*ratio),-0.60,0.60)
+        }
+        let z=(x*cos(offset)-ray.x)/sin(offset)
+        let axis=simd_normalize(CameraPoint(x,ray.y,z))
+        // A lagging scale can reject a whole side fit in a deep bend.
+        // Recover only the direction, using a fresh, independently
+        // corroborated profile. Never promote a held rig to a live one.
+        if !fitted || transverse>0.63*spans.y || !(0.55...1.45).contains(span/(spans.y*ratio)) {
+            guard let f=front,abs(f.time-side.time)<=0.09,
+                  let baseline=f.chest.line,baseline.x>f.minimumSpan,
+                  abs(baseline.y)<0.20*baseline.x,f.chest.quality>0.5,
+                  abs(side.profileAcross(offset,span:span/ratio) ?? 1)<0.63,
+                  abs(ray.x)>0.60,f.allowsPitch(axis,length:spans.x*ratio) else {return nil}
+        }
+        return axis
+    }
+
+    // The front lens measures the shoulders at a different range from
+    // the pelvis during a fold. Account for the depth measured in profile
+    // before interpreting a narrow hip line as a turn about the trunk.
+    // Losing a frontal shoulder does not change the measured depth.
+    func hipSpans(_ widths:V2,profile:BodyAxes,offset:Float,ratio:Float)->V2 {
+        guard let optics,abs(time-profile.time)<=0.09,
+              hip.quality>0.5,
+              let up=Self.hinge(front:self,side:profile,offset:offset,
+                                spans:widths,ratio:ratio,fitted:true),up.z<0,
+              allowsPitch(up,length:widths.x*ratio) else {return widths}
+        let depth = -up.z*widths.x*ratio/optics.focal.x
+        return V2(widths.x/(1+depth),widths.y)
+    }
+
     func profileChord(_ yaw:Float)->(top:V2,bottom:V2)? {
         guard abs(cos(yaw))<0.56 else {return nil}
         if let a=chest.middle,let b=hip.middle,min(chest.quality,hip.quality)>0.37 {
@@ -638,22 +682,23 @@ struct PairedPose {
     }
 
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk,
-                         extra:SensorEvidence=SensorEvidence(),head:PairedHead?=nil) {
+                         extra:SensorEvidence=SensorEvidence(),head:PairedHead?=nil,ratio:Float=1.575) {
         guard let offset,abs(a.time-b.time)<=0.15,widths.x>a.minimumSpan,widths.y>b.minimumSpan,
               b.time != lastPhone else {return}
         lastPhone=b.time
         let t=max(a.time,b.time)
         if let latest,t<=latest.time {return}
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t,rays:extra.chest)
-        hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle,rays:extra.hips)
-        reconcile(a,b,widths:widths,hipRatio:hipRatio,offset:offset,time:t,head:head)
+        let pelvis=a.hipSpans(widths,profile:b,offset:offset,ratio:ratio)*hipRatio
+        hips.observe(a.hip,b.hip,widths:pelvis,offset:offset,time:t,reference:chest.angle,rays:extra.hips)
+        reconcile(a,b,widths:widths,pelvis:pelvis,offset:offset,time:t,head:head)
         latest=solution(time:t,offset:offset,hipRatio:hipRatio,body:body)
         single=nil
     }
 
     // Only challenge history on an inconsistent pose. The head can veto
     // a backwards chest but must never steer it during a shoulder glance.
-    private mutating func reconcile(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,
+    private mutating func reconcile(_ a:BodyAxes,_ b:BodyAxes,widths:V2,pelvis:V2,
                                     offset:Float,time t:Double,head:PairedHead?) {
         func delta(_ x:Float)->Float {atan2(sin(x),cos(x))}
         let look=head?.rotation.map { q -> Float in
@@ -665,7 +710,7 @@ struct PairedPose {
         guard backwards || twisted,
               let upper=AxisFilter.independent(a.chest,b.chest,widths:widths,offset:offset),
               look.map({abs(delta($0-upper))<1.35}) ?? true else {conflict=nil;return}
-        let lower=AxisFilter.independent(a.hip,b.hip,widths:widths*hipRatio,offset:offset)
+        let lower=AxisFilter.independent(a.hip,b.hip,widths:pelvis,offset:offset)
         guard lower.map({abs(delta($0-upper))<0.95}) ?? backwards,
               abs(delta(upper-chest.angle))>0.8 || (lower.map{abs(delta($0-hips.angle))>0.8} ?? false)
         else {conflict=nil;return}
@@ -681,7 +726,7 @@ struct PairedPose {
         chest.seed(chest.angle+delta(upper-chest.angle),until:t+0.45)
         hips.seed(chest.angle+delta((lower ?? upper)-upper),until:t+0.45)
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t)
-        hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle)
+        hips.observe(a.hip,b.hip,widths:pelvis,offset:offset,time:t,reference:chest.angle)
         conflict=nil
     }
 

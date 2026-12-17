@@ -5,6 +5,9 @@ import simd
 // The profile shoulder-to-hip vector measures forward bend, not lateral roll.
 func checkHinge() {
     checkObliqueHinge()
+    checkBentAbduction()
+    checkProjectedHipSpan()
+    checkCroppedKnee()
     for halfWidth:Float in [78.3,87,95.7] {
         checkHingeBranch(halfWidth)
     }
@@ -189,6 +192,148 @@ private func checkObliqueHinge() {
             let expected:Float=input == .measured || input == .bridged ? pitch:0
             precondition(abs(atan2(-axis.z,-axis.y)-expected)<0.09,
                          "Unexpected oblique pitch \(input) \(sign) \(axis)")
+        }
+    }
+}
+
+// Stay bent, raise the far foot sideways twice, then turn the pelvis
+// with both feet planted and shoulders fixed. On the second excursion
+// only the frontal detector sees the moving knee and ankle.
+func checkBentAbduction() {
+    typealias H=HathaChecks
+    let neutral=H.sequence()[0],bent=H.Pose("Bent",730,155,78,8)
+    for i in 0...1 {
+        let sign:Float=i==0 ? -1:1
+        let front=H.Lens(yaw:0,range:2600),side=H.Lens(yaw:sign * .pi/2,range:2600)
+        let mac=Session()
+        mac.togglePhone()
+        let phone=mac.phone!
+        mac.transition(.live)
+        phone.transition(.live)
+        defer {mac.transition(.off)}
+        mac.plate = .bones
+        var lateral=V2.zero,twist:Float=0
+        for tick in -65...162 {
+            let pose=neutral.blend(bent,clipped(Float(tick)/25,0,1))
+            var model=H.mannequin(pose)
+            let t=max(0,tick-30),phase=min(t/44,2)
+            let wave=0.5-0.5*cos(Float(t%44) * .pi/22)
+            let yaw:Float=phase==2 ? sign*24*wave:0
+            let pelvis=(model[6]+model[7])*0.5
+            let turn=simd_quatf(angle:yaw*H.rad,axis:H.P(0,1,0))
+            for j in 0...1 {
+                model[6+j]=pelvis+turn.act(model[6+j]-pelvis)
+                var foot=model[10+j]
+                if j==i && phase<2 {foot+=H.P(sign*240,-60,0)*wave}
+                (model[8+j],model[10+j])=H.limb(model[6+j],foot,437,377,1)
+                precondition(simd_distance(foot,model[10+j])<0.01)
+            }
+            func observe(_ lens:H.Lens)->PoseFrame {
+                let f=lens.frame(model,Double(tick+66)/20,pose.hinge,false)
+                var joints=f.joints
+                if phase==1 && lens.yaw != 0 {
+                    joints[H.names[8+i]]=nil
+                    joints[H.names[10+i]]=nil
+                }
+                let optics=CameraOptics(focal:V2(repeating:lens.focal),center:lens.principal,size:V2(1280,720))
+                return PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:1,joints:joints,
+                                 mask:f.mask,face:f.face,head:f.head,optics:optics)
+            }
+            phone.accept(observe(side))
+            mac.accept(observe(front))
+            if tick == -50 {mac.calibrate()}
+            guard tick>=30 else {continue}
+            precondition(mac.calibrated)
+            let pair=HathaGeometry.audit(front,mac.exposure.rig,side,phone.exposure(using:mac).rig,truth:model)
+            for view in [pair.mac,pair.phone] {
+                let p=view.relative
+                guard let a=p[10+i],let b=p[11-i],let r=p[6],let l=p[7] else {fatalError("Lost bent leg")}
+                // The chest stays at x=0. Score both the outward and return paths.
+                lateral=simd_max(lateral,V2(abs(a.x-model[10+i].x),abs(b.x-model[11-i].x)))
+                let aligned=simd_dot(simd_normalize(l-r),simd_normalize(model[7]-model[6]))
+                twist=max(twist,acos(clipped(aligned,-1,1))/H.rad)
+            }
+        }
+        print("Bent abduction",i,"moving and planted ankle x error mm",lateral,"hip axis error deg",twist)
+        precondition(lateral.max()<24 && twist<12,"Lost measured sideways motion or pelvic turn")
+    }
+}
+
+// A nominal-length horizontal side chord can be a bad observation.
+// The upright front view vetoes it, but a real fold shortens the span.
+private func checkProjectedHipSpan() {
+    let widths=V2(320,320),ratio:Float=1.575,focal:Float=910
+    let optics=CameraOptics(focal:V2(repeating:focal),center:V2(640,360),size:V2(1280,720))!
+    func axes(_ delta:V2,_ width:Float)->BodyAxes {
+        var points=[String:Landmark]()
+        for side:Float in [-1,1] {
+            let key=side<0 ? "right_":"left_"
+            let shoulder=V2(640+0.5*side*width,360-0.5*delta.y)
+            let hip=V2(640+0.27*side*width,360+0.5*delta.y)+V2(delta.x,0)
+            for (part,p) in [("shoulder",shoulder),("hip",hip)] {
+                points[key+part]=Landmark(x:Double(p.x)/1280,y:Double(p.y)/720,confidence:0.96)
+            }
+        }
+        return BodyAxes(PoseFrame(pixelBuffer:ScanChecks.base,time:1,personCount:1,joints:points,optics:optics))
+    }
+    let length=ratio*widths.x
+    for sign:Float in [-1,1] {
+        let side=axes(V2(-sign*length,0),0)
+        func spans(_ height:Float)->V2 {
+            axes(V2(0,height),widths.x).hipSpans(widths,profile:side,offset:sign * .pi/2,ratio:ratio)
+        }
+        precondition(spans(length)==widths)
+        precondition(simd_distance(spans(0),V2(widths.x*focal/(focal+length),widths.y))<0.01)
+    }
+}
+
+// A held frontal torso puts the local ankle above its hip while the
+// actual Mac rays still put it below. The phone sees only the trunk.
+// The Mac constrains direction. With both knee detections gone, it
+// cannot distinguish the existing right angle from a straight leg.
+private func checkCroppedKnee() {
+    typealias P=CameraPoint
+    let center=V2(640,360),focal=V2(repeating:900),size=center*2
+    let optics=CameraOptics(focal:focal,center:center,size:size)!
+    let lens=PairedProjection.Lens(anchor:center,principal:center,focal:focal,scale:0.36)
+    for i in 0...1 {
+        let sign:Float=i==0 ? -1:1, name=i==0 ? "right_":"left_"
+        let hip=P(87*sign,-80,811),knee=P(73*sign,-82,374),ankle=EndAtlas.ankle[i]
+        let q=Bone.rotation(0,0,0),h=P(87*sign,110,490)
+        let k=h+P(0,simd_distance(hip,knee),0),f=k+P(0,0,simd_distance(knee,ankle))
+        var base=Rig(scale:1)
+        base.transforms[0]=Bone.basis(Bone.rotation(0,0,-1.35),P(repeating:1),
+            pivot:P(0,-77,1315),target:.zero,scale:1)
+        base.transforms[130]=Bone.basis(q,P(repeating:1),pivot:hip,target:h,scale:1)
+        var prior=base,held=base
+        prior.transforms[16+i]=Bone.link(hip,knee,h,k,basis:q,width:1,scale:1)
+        prior.transforms[18+i]=Bone.link(knee,ankle,k,f,basis:q,width:1,scale:1)
+        held.transforms[18+i]=Bone.basis(q,P(repeating:1),pivot:ankle,target:h-P(0,140,0),scale:1)
+        func mark(_ p:P)->Landmark {
+            let d=p-h
+            let pixel=center+focal*(V2(sign*500,0)+V2(d.x,d.y))/(2500+d.z)
+            return Landmark(x:Double(pixel.x/size.x),y:Double(pixel.y/size.y),confidence:0.96)
+        }
+        // Swing through 18 degrees and back at constant flexion. Simply
+        // freezing the leg would miss the ankle by over 170 mm.
+        for tick in 1...20 {
+            let angle = -Float.pi*Float(min(tick,20-tick))/100
+            let swing=simd_quatf(angle:angle,axis:P(1,0,0))
+            let joint=h+swing.act(k-h),foot=h+swing.act(f-h)
+            let t=Double(tick)/30
+            let mac=PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,
+                joints:[name+"hip":mark(h),name+"ankle":mark(foot)],optics:optics)
+            let phone=PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,joints:[:],optics:optics)
+            var next=base
+            next.mergeLimbs(held,base,offset:sign * .pi/2,front:mac,side:phone,
+                             previous:prior,dt:1.0/30,single:(true,lens))
+            let thigh=next.transforms[16+i],shin=next.transforms[18+i]
+            precondition(thigh.active && shin.active)
+            let a=thigh.camera(knee,1),b=shin.camera(ankle,1)
+            precondition(simd_distance(a,shin.camera(knee,1))<0.01 &&
+                         simd_distance(a,joint)<1 && simd_distance(b,foot)<1,
+                         "An observed ankle direction erased hidden knee flexion")
+            prior=next
         }
     }
 }

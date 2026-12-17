@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import CoreImage
 
 private let boneWhite=Color(red:0.96,green:0.93,blue:0.84)
@@ -224,6 +225,82 @@ private struct RadianceDial:View {
     }
 }
 
+private struct PulseMenu:View {
+    @ObservedObject var s:Session
+    @ObservedObject var sensor:HeartSensor
+    @State private var invalid=false
+    private var state:String {
+        switch sensor.state {
+        case .off:return "Off"
+        case .unavailable:return "Unavailable"
+        case .scanning:return "Searching"
+        case .connecting:return "Connecting"
+        case .connected:
+            guard sensor.bpm != nil else {return "Connected"}
+            return sensor.rrDriven ? "RR":"Pace"
+        }
+    }
+    private func choose(_ source:PulseSource) {
+        invalid=false
+        guard source == .replay else {s.selectPulse(source);return}
+        let dialog=NSOpenPanel()
+        dialog.allowedContentTypes=[.commaSeparatedText,.plainText,.tabSeparatedText]
+        dialog.allowsMultipleSelection=false
+        dialog.canChooseDirectories=false
+        guard dialog.runModal() == .OK,let url=dialog.url else {return}
+        guard let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=2_000_000,
+              let text=try? String(contentsOf:url,encoding:.utf8),
+              let replay=IntervalReplay(text,start:ProcessInfo.processInfo.systemUptime)
+        else {invalid=true;return}
+        s.selectPulse(.replay,replay:replay)
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Label("Pulse",systemImage:"waveform.path.ecg").foregroundStyle(brass)
+                Spacer()
+                if invalid {
+                    Label("Invalid",systemImage:"exclamationmark.triangle")
+                        .help("Use one raw RR or Live IBI value per line in milliseconds, between 300 and 2000.")
+                } else if s.pulseSource == .sensor {
+                    Text(state).help(sensor.rrDriven
+                        ? "Reported intervals replay with a 1.4 second buffer. Exact timing on your body is unknown."
+                        : "With a rate alone the light follows an estimated cadence.")
+                } else if s.pulseSource == .video {
+                    Text(s.running ? "Estimate":"Offline").help("Video needs active Mac capture. Remain still in even light.")
+                }
+            }
+            HStack(spacing:3) {
+                ForEach(PulseSource.allCases,id:\.self) { item in
+                    Button {choose(item)} label:{
+                        Text(item.rawValue).frame(maxWidth:.infinity,minHeight:28)
+                    }.buttonStyle(ToolStyle(active:s.pulseSource==item)).help(item.help).accessibilityHint(item.help)
+                }
+            }
+            if s.pulseSource == .sensor && !sensor.devices.isEmpty {
+                Menu {
+                    ForEach(sensor.devices) { d in
+                        Button(d.name){sensor.select(d.id)}
+                    }
+                } label:{
+                    Text(sensor.devices.first{$0.id==sensor.selected}?.name ?? "Devices")
+                }.disabled(sensor.state != .scanning)
+            }
+            if s.pulseSource != .off {
+                let values=s.pulseValues
+                HStack {
+                    Text(values.bpm.map{String(format:"%.0f bpm",$0)} ?? "— bpm")
+                    Spacer()
+                    if s.pulseSource != .video {
+                        Text(values.rmssd.map{String(format:"RMSSD %.0f ms",$0)} ?? "RMSSD —")
+                            .help("Rolling variability from 30–60 seconds of contiguous intervals. Gaps reset the window.")
+                    }
+                }.font(.system(size:12,design:.monospaced)).foregroundStyle(patina)
+            }
+        }.font(.system(size:12,weight:.medium))
+    }
+}
+
 private struct Lamplight:View {
     @ObservedObject var s:Session
     private func dial(_ title:String,_ value:Binding<Double>,_ limits:ClosedRange<Double>,_ units:String)->some View {
@@ -244,6 +321,12 @@ private struct Lamplight:View {
             }
             dial("Glow",$s.power,0...2.3,"%")
             dial("Depth",$s.depth,0...1,"%").help("Move the source deeper toward the back of the heart")
+            Divider()
+            PulseMenu(s:s,sensor:s.heartSensor)
+            if let p=s.practice,p.cue.stage.isSlice {
+                dial("Plane",Binding(get:{s.practice?.fraction ?? 0},set:{s.positionPlane($0)}),0...1,"%")
+                    .help("Move the sheet through this sweep. Resume with Space.")
+            }
             if s.practice==nil {
                 Divider()
                 HStack(spacing:5) {
@@ -277,6 +360,16 @@ private struct ScoreBar:View {
         let seconds=Int(ceil(p.remaining))
         return String(format:"%d:%02d",seconds/60,seconds%60)
     }
+    private func chapterList(_ chaptersToShow:[Chapter])->some View {
+        VStack(alignment:.leading,spacing:3) {
+            ForEach(chaptersToShow,id:\.self) { c in
+                if c == .prayer {Divider().frame(width:162)}
+                Button {chapters=false;s.begin(c)} label: {
+                    Label(c.rawValue,systemImage:c.symbol).frame(width:142,height:32,alignment:.leading).padding(.horizontal,10)
+                }.buttonStyle(ToolStyle(active:p.cue.chapter==c,tint:brass))
+            }
+        }
+    }
     var body:some View {
         VStack(spacing:0) {
             GeometryReader { g in
@@ -295,16 +388,13 @@ private struct ScoreBar:View {
                         Text(p.cue.chapter.rawValue).lineLimit(1).fixedSize()
                         Image(systemName:"chevron.down").font(.system(size:9,weight:.bold))
                     }.font(.system(size:12.5,weight:.medium)).frame(width:124,height:32)
-                }.buttonStyle(ToolStyle(active:true,tint:brass)).help("Camera Tech • Chapters")
+                }.buttonStyle(ToolStyle(active:true,tint:brass)).help("Practice chapters • Focus starts the attention sequence")
                 .popover(isPresented:$chapters,arrowEdge:.top) {
-                    VStack(alignment:.leading,spacing:3) {
-                        ForEach(Chapter.allCases,id:\.self) { c in
-                            if c == .prayer {Divider()}
-                            Button {chapters=false;s.begin(c)} label: {
-                                Label(c.rawValue,systemImage:c.symbol).frame(width:142,height:32,alignment:.leading).padding(.horizontal,10)
-                            }.buttonStyle(ToolStyle(active:p.cue.chapter==c,tint:brass))
-                        }
-                    }.padding(9).frame(width:180).preferredColorScheme(.dark)
+                    HStack(alignment:.top,spacing:8) {
+                        chapterList(Chapter.allCases.filter{ch in !Cue.study.contains{$0.chapter==ch}})
+                        Divider()
+                        chapterList(Chapter.allCases.filter{ch in Cue.study.contains{$0.chapter==ch}})
+                    }.fixedSize().padding(9).preferredColorScheme(.dark)
                 }
                 HStack(spacing:2) {
                     Tool("backward.end.fill","Previous • ←"){s.move(-1)}.keyboardShortcut(.leftArrow,modifiers:[])

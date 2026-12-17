@@ -34,7 +34,7 @@ struct PairedProjection {
     // Subtract the projected shoulder midpoint before intersecting rays.
     // x - u*z = deltaU / scale, with u the absolute normalized image ray.
     // The second equation has its own local x = c*x - s*z, z = s*x + c*z.
-    func locate(_ left:V2,_ right:V2)->CameraPoint? {
+    func locate(_ left:V2,_ right:V2,verticalTolerance:Float=48)->CameraPoint? {
         let a=(left-mac.principal)/mac.focal,b=(right-phone.principal)/phone.focal
         let p=(left-mac.anchor)/mac.scale,q=(right-phone.anchor)/phone.scale
         let coefficient=c-s*b.x,denominator=s+c*b.x-a.x*coefficient
@@ -45,7 +45,7 @@ struct PairedProjection {
         let y1=p.y*mac.focal.x/mac.focal.y+a.y*z
         let y2=q.y*phone.focal.x/phone.focal.y+b.y*otherZ
         let point=CameraPoint(x,0.5*(y1+y2),z)
-        guard abs(y1-y2)<max(48,0.12*simd_length(point)),simd_length(point)<1650 else {return nil}
+        guard abs(y1-y2)<max(verticalTolerance,0.12*simd_length(point)),simd_length(point)<1650 else {return nil}
         return point
     }
 
@@ -359,6 +359,32 @@ private extension LimbViews {
         return ankle
     }
 
+    // With only a profile torso fit, a cropped front view may still
+    // see a hip and leg. Its held chest anchor can invert the visible
+    // link. Intersect the distal ray with the sagittal plane through
+    // the hip ray, using a unit hip range (only direction is needed).
+    func croppedLeg(_ name:String,_ end:String,lateral:CameraPoint,estimate:CameraPoint)->CameraPoint? {
+        guard single?.phone==true,abs(front.time-side.time)<=0.05,
+              let k=front.compatibleOptics,front.time-(k.inferredAt ?? front.time)<=0.1,
+              confidence(name+"hip").x>=0.5,confidence(name+end).x>=0.5,
+              confidence(name+end).y==0 else {return nil}
+        func ray(_ key:String)->CameraPoint? {
+            guard let p=front.joints[name+key] else {return nil}
+            let uv=(V2(Float(p.x)*Float(front.width),Float(p.y)*Float(front.height))-k.center)/k.focal
+            return CameraPoint(uv.x,uv.y,1)
+        }
+        guard let h=ray("hip"),let v=ray(end) else {return nil}
+        let screen=estimate-h*estimate.z
+        guard simd_dot(screen,v-h)<0 else {return nil}
+        let align=simd_dot(v,lateral)
+        guard abs(align)>0.10 else {return nil}
+        let d=simd_dot(h,lateral)/align
+        guard (0.5...1.5).contains(d) else {return nil}
+        let axis=d*v-h
+        guard simd_length(axis)>0.05 else {return nil}
+        return simd_normalize(axis)
+    }
+
     // A cropped knee or ankle still constrains a ray. Intersect that
     // ray with the sphere swept out by its fixed-length parent link.
     // Keep both roots until the whole bend can be evaluated.
@@ -419,16 +445,23 @@ private extension LimbViews {
                 guard crop,abs(alignment)<(clear ? 0.76:0.55) else {return []}
             }
             var candidates=[(closest-d,crop ? clipped(near,0,180):0),(closest+d,crop ? clipped(far,0,180):0)]
-            // At profile the lateral component is poorly conditioned. A
-            // small change in camera scale can split a tangent into two
-            // widely separated solutions. Also test the previous lateral
-            // offset, charging its reprojection residual after normalization.
-            if abs(alignment)>0.76,let prior=key=="knee" ? lastKnee:lastAnkle {
-                let p=closest+ray*(simd_dot(prior-closest,lateral)/alignment)
-                let lengthError=abs(simd_distance(p,root)-length)
-                if lengthError<length*0.32 {
-                    candidates.append((p,0.75*lengthError+(crop ? clipped(margin(p),0,180):0)))
+            // Near tangency a tiny change in scale can separate the two
+            // roots by most of a bone length. Test intermediate depths at
+            // the prior lateral position and, for a profile alone, in the
+            // sagittal plane of the parent joint. Charge the length error
+            // because each candidate will be projected back onto the link.
+            if abs(alignment)>0.76 {
+                func addPlane(through point:CameraPoint) {
+                    let p=closest+ray*(simd_dot(point-closest,lateral)/alignment)
+                    let error=abs(simd_distance(p,root)-length)
+                    if error<length*0.32 {
+                        candidates.append((p,0.75*error+(crop ? clipped(margin(p),0,180):0)))
+                    }
                 }
+                if phone,confidence(name+"knee").x==0,confidence(name+"ankle").x==0 {
+                    addPlane(through:root)
+                }
+                if let prior=key=="knee" ? lastKnee:lastAnkle {addPlane(through:prior)}
             }
             return candidates
         }
@@ -489,6 +522,16 @@ private extension LimbViews {
                 let score=kneeCost+footCost+0.15*min(travel,travelLimit)+0.45*across+300*max(0,-0.08-bend)
                 if score<cost {best=(knee,ankle);cost=score}
             }
+        }
+        // With no observed knee, the last shin sphere can reject a
+        // reachable stereo ankle. Allow a height discrepancy bounded
+        // by shin length and solve the knee from the two fixed links.
+        if best==nil,kneeSupport == .zero,seen.min()>0.5,let projection,let lastKnee,
+           abs(front.time-side.time)<=0.05,
+           let p=pixel(front,"ankle"),let q=pixel(side,"ankle"),
+           let ankle=projection.locate(p,q,verticalTolerance:0.30*shin),
+           Rig.hingeReachable(simd_distance(hip,ankle),upper:thigh,lower:shin) {
+            return (lastKnee,ankle)
         }
         // The profile can see a planted ankle while neither camera
         // sees the knee. Both offsets must have retained their depth
@@ -713,6 +756,7 @@ extension Rig {
         let b = simd_distance(mid, end) * lowerSize.w
         var middle = views.point(upper, mid, joint)
         var tip = views.point(lower, end, distal)
+        let folded = !hand && start.z>0.75*simd_length(start)
         var carriedAnkle: (point:CameraPoint, basis:simd_quatf)?
         var inferredElbow=false
         var upperBasis:simd_quatf?,lowerBasis:simd_quatf?
@@ -778,6 +822,16 @@ extension Rig {
                     allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle
+                    // With no measured knee, a new stereo target can
+                    // rotate both links at once. Bound their combined
+                    // correction in the moving pelvis frame.
+                    if joint == .zero,distal.min()>0.5,let lastAnkle,let ankle=tip {
+                        let d=ankle-lastAnkle
+                        if simd_length(d)>motion.jumpLimit {
+                            let limited=lastAnkle+simd_normalize(d)*motion.jumpLimit
+                            if Self.hingeReachable(simd_distance(limited,start),upper:a,lower:b) {tip=limited}
+                        }
+                    }
                 } else if !swapped,joint == .zero,tip==nil,let lastKnee,let lastAnkle,
                           let observed=views.splitAnkle(name,lastKnee:lastKnee,lastAnkle:lastAnkle,shin:b),
                           simd_distance(observed,lastAnkle)<=motion.jumpLimit {
@@ -790,11 +844,37 @@ extension Rig {
                     middle=motion.legPoint(views,upper,mid,&joint,expected:lastKnee)
                     tip=motion.legPoint(views,lower,end,&distal,expected:lastAnkle)
                 }
+                if !swapped,folded {
+                    let lateral=pelvis.act(CameraPoint(1,0,0))
+                    func direction(_ key:String,_ target:CameraPoint?)->CameraPoint? {
+                        guard let target else {return nil}
+                        return views.croppedLeg(name,key,lateral:lateral,estimate:target-start)
+                    }
+                    let knee=direction("knee",middle),ankle=direction("ankle",tip)
+                    if let knee {middle=start+a*knee}
+                    // A single ray does not establish full extension.
+                    // Preserve the last flexion when both knees are lost.
+                    if let ankle {
+                        let reach=joint == .zero ? lastAnkle.map{simd_distance($0,start)}:nil
+                        tip=start+(reach ?? a+b)*ankle
+                    }
+                    if knee != nil || ankle != nil {
+                        upperBasis=old[upper].active ? transfer*old[upper].orientation(1):pelvis
+                    }
+                }
                 if tip==nil,let lastAnkle,joint != .zero,!swapped {
                     carriedAnkle=(lastAnkle,transfer*old[lower].orientation(1))
                 }
             }
             if joint == .zero,let ankle=tip,distal != .zero {
+                // An ankle ray alone cannot set knee flexion. For a
+                // standing leg, gently bias the bend toward the positive
+                // hinge direction while the knee remains hidden. Only the
+                // pole changes, leaving the observed ankle unconstrained.
+                if distal.x==0,distal.y>0.5,LimbViews.upright(ankle-start),let old=thigh,let motion {
+                    let pole=simd_cross(ankle-start,pelvis.act(CameraPoint(1,0,0)))
+                    thigh=old+pole*min(0.24,4.5*motion.dt)
+                }
                 middle=Self.hingePosition(start,ankle,upper:a,lower:b,previous:thigh,
                                           preferred:pelvis.act(CameraPoint(0,-1,0)))
             }
@@ -884,7 +964,14 @@ extension Rig {
             // with keeping the heel under its previous horizontal position.
             // Neither estimate feeds back into the observed thigh.
             if let carriedAnkle {
-                let d=carriedAnkle.point-bend
+                let oldShin=carriedAnkle.basis.act(end-mid)*lowerSize.w
+                var d=carriedAnkle.point-bend
+                // The rotation limit below can reject a new knee long
+                // after this point. Keep an unseen shin from compensating
+                // for the entire rejected swing in the opposite direction.
+                if let motion,folded,simd_distance(d,oldShin)>motion.jumpLimit {
+                    d=oldShin
+                }
                 if simd_length(d)>0.35*b {
                     let down=transforms[130].orientation(1).act(CameraPoint(0,0,-1))
                     let drop=simd_dot(d,down),horizontal=d-drop*down

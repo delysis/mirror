@@ -7,13 +7,14 @@ struct Practice {
     private(set) var paused=false
     private(set) var complete=false
     let prayer:Bool
-    var cues:[Cue] {prayer ? Cue.breastplate:Cue.score}
+    let cues:[Cue]
     var cue:Cue {cues[index]}
     var fraction:Double {min(1,elapsed/cue.duration)}
     var progress:Double { (Double(index)+fraction)/Double(cues.count) }
     var remaining:Double { cues.dropFirst(index).reduce(-elapsed){$0+$1.duration} }
     init(_ chapter:Chapter = .room) {
         prayer=chapter == .prayer
+        cues=prayer ? Cue.breastplate : Cue.study.contains{$0.chapter==chapter} ? Cue.path:Cue.score
         index=cues.firstIndex{$0.chapter==chapter} ?? 0
     }
     mutating func toggle() {
@@ -27,6 +28,11 @@ struct Practice {
         complete=next>=cues.count
         if complete {elapsed=cue.duration;paused=true}
         else if wasComplete {paused=false}
+    }
+    mutating func positionPlane(_ position:Double) {
+        guard !complete,position.isFinite,cue.stage.isSlice else {return}
+        paused=true
+        elapsed=clipped(position,0,1)*cue.duration
     }
     mutating func advance(_ dt:Double,speaking:Bool) {
         guard !paused,dt>0,dt.isFinite else {return}
@@ -59,11 +65,18 @@ struct Practice {
         } else if prior.aim == .all && c.aim != .all {a.focus=t}
         a.region=c.region
         let soften=Float(exp(-elapsed/5.4))
-        a.accent=c.effort ? 0.5+0.48*ramp(2):c.chapter == .release ? 0.15+0.79*soften:0.27
+        a.accent=c.effort ? 0.5+0.48*ramp(2):(c.chapter == .release || c.chapter == .soften) ? 0.15+0.79*soften:0.27
         if c.region == .none {a.accent=0}
         a.strength=c.chapter == .room ? 0.27:c.chapter == .release ? 0.38:0.96
         if c.chapter == .heart && prior.chapter == .release {a.strength=0.38+0.58*t}
+        if c.chapter == .focus {
+            a.band=true
+            a.strength=0.14
+        }
         switch c.stage {
+        case .down,.up,.posterior,.anterior,.rightward,.leftward,.turn,.volume:
+            a.sheet=LightSheet(c.stage,Float(fraction))
+            a.strength=0
         case .plain:break
         case .widen:a.lens=ramp(8)
         case .expand:
