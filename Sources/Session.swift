@@ -101,6 +101,51 @@ private struct GuideScale {
     }
 }
 
+// In a desk crop the shoulder pair supplies both center and scale. When
+// fingers cross one socket, a single bad lateral marker can move both.
+// Keep the uncovered side and both vertical observations (including a
+// shrug). Check the width against upper-face motion since the last clear
+// pair. The raw camera frame still drives the diagnostic rings.
+private struct DeskShoulders {
+    private var clear:(time:Double,width:Float,eyes:Float?,dense:Float?)?
+
+    mutating func filtered(_ f:PoseFrame)->PoseFrame {
+        let size=V2(Float(f.width),Float(f.height))
+        let map=PoseMap(frameSize:size,joints:f.joints)
+        guard f.personCount==1,map.joint("right_hip")==nil || map.joint("left_hip")==nil,
+              let r=map.joint("right_shoulder",0.35),let l=map.joint("left_shoulder",0.35),
+              l.x-r.x>45,abs(l.y-r.y)<0.36*(l.x-r.x) else {clear=nil;return f}
+        let width=l.x-r.x,down=perpendicular(l-r)
+        let left=f.extremities.coversCap(l,down:down)
+        let right=f.extremities.coversCap(r,down:down)
+        let eyes=map.joint("left_eye").flatMap { a in map.joint("right_eye").map{simd_distance(a,$0)} }
+        let dense=f.face.map { simd_distance($0.leftEye,$0.rightEye)/cos($0.yaw) }
+        guard abs(f.face?.yaw ?? f.head?.yaw ?? 0)<0.55 else {clear=nil;return f}
+        if !left && !right {
+            clear=(f.time,width,eyes,dense)
+            return f
+        }
+        guard left != right,let ref=clear,(0...4).contains(f.time-ref.time) else {return f}
+        func ratio(_ now:Float?,_ old:Float?)->Float? {
+            guard let now,let old,min(now,old)>9 else {return nil}
+            return now/old
+        }
+        let zoom=ratio(dense,ref.dense) ?? ratio(eyes,ref.eyes)
+        guard zoom != nil || f.time-ref.time<0.35 else {return f}
+        let expected=ref.width*(zoom ?? 1)
+        guard expected.isFinite,(0.70...1.30).contains(width/expected),
+              abs(width-expected)>0.035*expected else {return f}
+        let name=left ? "left_shoulder":"right_shoulder"
+        guard let mark=f.joints[name] else {return f}
+        let x=left ? r.x+expected:l.x-expected
+        guard x>=0,x<size.x else {return f}
+        var joints=f.joints
+        joints[name]=Landmark(x:Double(x/size.x),y:mark.y,confidence:mark.confidence)
+        return PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:f.personCount,joints:joints,
+                         mask:f.mask,face:f.face,head:f.head,extremities:f.extremities,spatial:f.spatial)
+    }
+}
+
 struct GuideReading {
     var scale:Float?
     var head:Float?
@@ -115,6 +160,7 @@ final class Session:ObservableObject {
     private let source:CameraSource
     private var profileTracker=ProfileTracker()
     private var stability=Stability()
+    private var desk=DeskShoulders()
     private var fusion=PairedPose()
     private var recent=[Match]()
     private var snapshot:PairSnapshot?
@@ -225,7 +271,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v18"
+    private static let profileKey="mirror.profile.v19"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -344,10 +390,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v18") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror17") {
+            if !prefs.bool(forKey:"mirror.migrated.v19") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror18") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v17"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v18"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -356,7 +402,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v18")
+                prefs.set(true,forKey:"mirror.migrated.v19")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -511,6 +557,7 @@ final class Session:ObservableObject {
         standing=Standing()
         profileTracker.reset()
         stability=Stability()
+        desk=DeskShoulders()
         torsoRatio=nil
         guideScale=GuideScale()
         match=nil
@@ -619,10 +666,14 @@ final class Session:ObservableObject {
     func expire(at time:Double) {
         if !held,let frame=match?.frame,time-frame.time>0.85 { clear() }
     }
-    func accept(_ f:PoseFrame) {
-        guard state == .live,!held,f.time.isFinite else {return}
-        if let t=match?.frame.time,f.time<=t {return}
-        if let old=match?.frame,old.width != f.width || old.height != f.height {clear()}
+    func accept(_ raw:PoseFrame) {
+        guard state == .live,!held,raw.time.isFinite else {return}
+        if let t=match?.frame.time,raw.time<=t {return}
+        if let old=match?.frame,old.width != raw.width || old.height != raw.height {clear()}
+        if isPhone || dual || personal.progress != nil || raw.time-(match?.frame.time ?? 0)>0.4 {
+            desk=DeskShoulders()
+        }
+        let f=isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
             clearPair()
@@ -694,7 +745,7 @@ final class Session:ObservableObject {
         }
         // In a short detector gap, continue the preceding matte only for
         // the fade interval. Never retain previous RGB images for tracking.
-        var frame=f
+        var frame=raw
         var envelope:HeadEnvelope?
         if let pose=tracked {
             let size=V2(Float(f.width),Float(f.height)),origin=pose.projection.origin
@@ -900,7 +951,7 @@ final class Session:ObservableObject {
         held=value
         if !held {
             clearPair()
-            fusion.resetMotion();stability=Stability();profileTracker.reset()
+            fusion.resetMotion();stability=Stability();desk=DeskShoulders();profileTracker.reset()
             tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()
         }
         else if progress != nil {personal.cancelCalibration()}
@@ -944,6 +995,7 @@ final class Session:ObservableObject {
         stability=Stability()
         standing=Standing()
         guideScale=GuideScale()
+        desk=DeskShoulders()
         fixed=nil
         trim=Trim()
         sizeFactor=1;headFactor=1
@@ -965,7 +1017,7 @@ final class Session:ObservableObject {
         return Silhouette.read(f.mask,size:map.frameSize) {mask in
             Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
                 headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,
-                scapula:Float(controls.scapula),pairedHead:head)
+                scapula:Float(controls.scapula),pairedHead:head,monocular:pair == nil)
         }
     }
 

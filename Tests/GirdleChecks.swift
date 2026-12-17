@@ -144,6 +144,74 @@ import simd
         let ended=motion.update(rest,projection,yaw:0,time:1.42,mask:nil,shape:nil,spatial:nil,raw:rest.joints)
         check(ended.arm[0].upperDepth==nil && ended.arm[0].lowerDepth==nil,"stale arm depth")
     }
+    // Reproduce the cropped Mac view. Fingers meet a shoulder and become
+    // the top of its mask. Open lips also engage TurnTracker's sleeve check.
+    static func fingerOverlap(_ sign:Float) {
+        var reg=Registration(),fit=PersonalFit(),turn=TurnTracker(),motion=Motion(),stability=Stability()
+        func buffer(_ type:OSType)->CVPixelBuffer {
+            var pixel:CVPixelBuffer?
+            precondition(CVPixelBufferCreate(nil,1000,600,type,nil,&pixel)==0)
+            return pixel!
+        }
+        let camera=buffer(kCVPixelFormatType_32BGRA),matte=buffer(kCVPixelFormatType_OneComponent8)
+        let size=V2(1000,600),center=V2(500,364)
+        let i=sign<0 ? 0:1,side=sign<0 ? "right_":"left_"
+        var tick=0
+        func step(_ tip:Int,lift:Int=0)->V2 {
+            tick+=1
+            var joints=[String:Landmark]()
+            func mark(_ name:String,_ p:V2) {
+                let q=(center+p)/size
+                joints[name]=Landmark(x:Double(q.x),y:Double(q.y),confidence:0.98)
+            }
+            mark("neck",V2(0,-Float(lift)/2))
+            mark("left_shoulder",V2(150,i==1 ? -Float(lift):0))
+            mark("right_shoulder",V2(-150,i==0 ? -Float(lift):0))
+            let eyes=center-V2(0,190)
+            let face=FaceFit(leftEye:eyes+V2(29,0),rightEye:eyes-V2(29,0),chin:eyes+V2(0,96),
+                             yaw:0,pitch:0,gape:tick>82 ? 10:0)
+            var hand=[V2?](repeating:nil,count:21)
+            let wrist=V2(sign*Float(tip+146),-18)
+            hand[0]=center+wrist
+            mark(side+"wrist",wrist)
+            mark(side+"elbow",V2(sign*295,187))
+            for d in 1...4 {
+                for j in 0...3 {
+                    hand[d*4+1+j]=center+V2(sign*Float(tip+(3-j)*22),Float(-72+(d-1)*15))
+                }
+            }
+            CVPixelBufferLockBaseAddress(matte,[])
+            let row=CVPixelBufferGetBytesPerRow(matte)
+            let bytes=CVPixelBufferGetBaseAddress(matte)!.assumingMemoryBound(to:UInt8.self)
+            memset(bytes,0,row*600)
+            for y in (313-lift)..<600 {
+                memset(bytes+y*row+(i==0 ? 297:500),255,204)
+                if y>=313 {memset(bytes+y*row+297,255,407)}
+            }
+            let left=i==0 ? 500-tip-146:500+tip
+            for y in 284..<345 {memset(bytes+y*row+left,255,146)}
+            CVPixelBufferUnlockBaseAddress(matte,[])
+            var f=PoseFrame(pixelBuffer:camera,time:Double(tick)/30,personCount:1,joints:joints,mask:matte,face:face)
+            f.extremities.hands[i] = .init(points:hand)
+            let r=reg.update(joints:joints,people:1,width:f.width,height:f.height,time:f.time)!
+            let q=fit.update(f,fit:r)!
+            let t=turn.update(f,refined:q,partial:r.partial,aspect:nil,eyes:nil)!
+            let pose=stability.update(f,fit:t,shape:nil,side:false)!
+            stability.accept(pose,at:f.time)
+            var map=PoseMap(frameSize:size,joints:pose.joints,face:face,extremities:f.extremities)
+            map.trunk=Silhouette.read(matte,size:size) {
+                motion.update(map,pose.projection,yaw:pose.yaw,time:f.time,mask:$0,shape:nil,spatial:nil,raw:joints)
+            }
+            return Rig(pose.projection,map:map,trim:Trim(),plate:.bones).guides[i]
+        }
+        for _ in 0..<25 {_=step(233)}
+        let rest=step(233)
+        var peak:Float=0,raised:Float=0
+        for t in 0..<90 {peak=max(peak,simd_distance(rest,step(max(80,233-8*t))))}
+        for _ in 0..<25 {raised=rest.y-step(80,lift:32).y}
+        print("Finger overlap",sign,"peak socket drift",peak,"shrug",raised)
+        check(peak<2 && abs(raised-32)<4,"Hand moved the shoulder or blocked a real shrug")
+    }
     static func vision(_ folder:String) throws {
         let detector=SpatialDetector(),context=CIContext()
         let directory=URL(fileURLWithPath:folder,isDirectory:true)
@@ -174,6 +242,7 @@ import simd
         try movement()
         #if !PRIOR
         independence()
+        for sign:Float in [-1,1] {fingerOverlap(sign)}
         if CommandLine.arguments.count>1 {try vision(CommandLine.arguments[1])}
         print("PASS",count,"shoulder, clavicle, blade, elbow and wrist checks")
         #endif

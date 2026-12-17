@@ -348,6 +348,7 @@ struct Motion {
                 }
             }
             let before=(old?.shoulders[i] ?? .zero)*(width/max(1,span))
+            if map.extremities.coversCap(shoulder,down:v*width) {offset=before}
             let rapid=simd_distance(before,offset)>0.04*width
             state.shoulders[i]=before+(offset-before)*gain(rapid ? 0.027:0.073)
             state.arm[i]=ArmEstimate.measure(map,i,shoulder+state.shoulders[i],k,posture,shape,

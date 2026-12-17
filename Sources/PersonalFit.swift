@@ -16,6 +16,25 @@ private func middle(_ xs: [Float]) -> Float? {
     return (s[s.count / 2] + s[(s.count - 1) / 2]) * 0.5
 }
 
+extension ExtremityPose {
+    // The foreground mask merges hands and clothing. In the band sampled
+    // above the socket either hand can supply a false sleeve edge.
+    func coversCap(_ socket:V2,down:V2)->Bool {
+        let center=socket-down*0.10
+        let radius2=simd_length_squared(down)*0.26*0.26
+        return hands.contains { hand in
+            hand?.points.contains { point in
+                point.map {simd_distance_squared($0,center)<radius2} ?? false
+            } ?? false
+        }
+    }
+
+    func coversShirt(_ origin:V2,across:V2)->Bool {
+        let down=perpendicular(across)
+        return coversCap(origin-across*0.5,down:down) || coversCap(origin+across*0.5,down:down)
+    }
+}
+
 struct Silhouette {
     let data: UnsafePointer<UInt8>
     let width, height, row: Int
@@ -339,7 +358,8 @@ struct PersonalFit {
     private mutating func refine(_ f:PoseFrame, fit:TorsoFit, size:V2, mask:Silhouette?) -> RefinedFit {
         let origin = fit.origin.v, across = fit.horizontal.v*320, down = perpendicular(across)
         let span = simd_length(across)
-        let o = Self.observe(mask,frame:f,origin:origin,across:across)
+        let covered=f.extremities.coversShirt(origin,across:across)
+        let o = Self.observe(covered ? nil:mask,frame:f,origin:origin,across:across)
         let rawHeight = simd_length(fit.down.v)*503/span
         let narrow = o.sideways || (!fit.partial && rawHeight>2)
         let estimate = narrow ? Float(1) : clipped(1 + 0.76*((o.width ?? 1.355)/1.355-1),0.91,1.085)
@@ -352,8 +372,12 @@ struct PersonalFit {
 
         // Prevent a previous user's proportions from feeding back into a new scan.
         let active=sweep == nil ? profile:nil
-        var breadth = estimate
-        if let p = active, !narrow {
+        // With the hips out of frame, a sleeve and the rib cage often
+        // share a contour. Keep the scanned shoulder correction across
+        // reacquisition. Clothing must not seed the new distance estimate.
+        let desk = fit.partial && !narrow && o.eyeSpan != nil
+        var breadth = desk ? (active?.breadth ?? 1) : estimate
+        if let p = active, !narrow, !desk {
             // Estimate span from the same shirt contour and face scale that
             // were observed during calibration. Never inflate a narrow turn.
             var sum = p.breadth, weight:Float = 1
@@ -383,7 +407,14 @@ struct PersonalFit {
            simd_distance(origin,h.origin)<span*0.41, simd_distance(h.across,across)<span*0.32 {
             last = h
             let g = Float(1 - exp(-(f.time-h.time)/0.105))
-            if !narrow {
+            if covered {
+                // Carry only the relative contour correction. The measured
+                // shoulder line still follows a shrug, roll or step forward.
+                breadth=h.breadth
+                lateral=h.lateral
+                vertical=h.vertical
+                slope=h.slope
+            } else if !narrow {
                 breadth = h.breadth+(breadth-h.breadth)*g
                 lateral = h.lateral+(lateral-h.lateral)*g
                 vertical = h.vertical+(vertical-h.vertical)*g
@@ -457,7 +488,13 @@ struct PersonalFit {
             }
             let wrist = observed(key+"wrist",0.32)
             let elbow = refine(key+"elbow",from:shoulder,radius:radius(0,0.118),confidence:wrist == nil ? 0.53:0.32)
-            _ = refine(key+"wrist",from:elbow,radius:radius(2,0.082),confidence:0.32)
+            // A valid wrist is an independent endpoint. Losing its parent
+            // removes the sleeve axis for refinement, not the measurement.
+            if cropped,elbow == nil,let wrist,mask?.inside(wrist) != false {
+                joints[key+"wrist"]=f.joints[key+"wrist"]
+            } else {
+                _ = refine(key+"wrist",from:elbow,radius:radius(2,0.082),confidence:0.32)
+            }
             // Vision sometimes places the missing elbow just inside the crop.
             // Require both a short reach and bottom-edge contact to replace it.
             let truncated = elbow.map {size.y-$0.y < 0.088*span && simd_distance($0,shoulder)<0.71*span} ?? true

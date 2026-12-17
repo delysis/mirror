@@ -18,6 +18,7 @@ struct ArmEstimate {
     var upperDepth:Depth?
     var lowerDepth:Depth?
     var palmZoom:Float?
+    var elbowHint:V2?
 
     // A single splayed finger or a bent wrist is a poor ruler. Estimate
     // the image scale along the palm, across it and along the fingers,
@@ -111,6 +112,12 @@ struct ArmEstimate {
             faded.upper*=decay;faded.lower*=decay
             faded.upperDepth=nil;faded.lowerDepth=nil
             faded.palmZoom=zoom
+            if let last=faded.elbowHint {
+                // A tracked wrist still constrains the arm while the
+                // elbow is below the crop. Age out unsupported holds.
+                let hint=wrist != nil || measured != nil ? last:last*decay
+                faded.elbowHint=simd_length_squared(hint)>0.000001 ? hint:nil
+            }
             return faded
         }
         let axis=e-base
@@ -144,7 +151,7 @@ struct ArmEstimate {
             elevation:smooth(old?.elevation,elevation,0.055),
             reach:smooth(old?.reach,reach,0.071),
             medial:smooth(old?.medial,medial,0.077),upperDepth:proximal,lowerDepth:distal,
-            palmZoom:zoom)
+            palmZoom:zoom,elbowHint:observed.map{($0-base)/humerus})
     }
 
     static func projectedElbow(_ m:PoseMap,_ name:String)->V2? {
@@ -155,6 +162,79 @@ struct ArmEstimate {
 }
 
 extension Rig {
+    // A palm can be tracked independently of a body elbow. In a single
+    // view, its size is evidence of a forward reach but cannot measure
+    // flexion. Pick a bounded reach, then solve the elbow on the circle
+    // where the two scanned segment lengths intersect. Never feed this
+    // estimate back as a measurement to either camera.
+    mutating func bridgeReach(_ map:PoseMap,_ i:Int,_ arm:ArmEstimate) {
+        let name=i==0 ? "right_":"left_"
+        guard !transforms[12+i].active,map.joint(name+"elbow",0.28)==nil,
+              map.joint(name+"shoulder",0.35) != nil else {return}
+        let sign:Float=i==0 ? -1:1
+        let gh=Self.glenohumeral[i],e=CameraPoint(sign*212,-69,1040),w=EndAtlas.wrist[i]
+        let shoulder=transforms[28+i].camera(gh,scale)
+        let a=simd_distance(gh,e)*limbs[i].w*scale,b=simd_distance(e,w)*limbs[2+i].w*scale
+        let hand=map.extremities.hands[i],origin=hand?.points.first ?? nil
+        guard let wrist=map.joint(name+"wrist",0.27) ?? origin else {return}
+        let base=V2(shoulder.x,shoulder.y)
+        let delta=wrist-base
+        let span=simd_length(delta)
+        let zoom=arm.palmZoom ?? 1
+        guard a>0,b>0,span<(a+b)*0.995 else {return}
+        if let origin,simd_distance(wrist,origin)>0.35*b*zoom {return}
+        let visible=ArmEstimate.magnification(hand,i,scale,limbs[4+i])
+        let enlarged=(visible ?? 1)>1.14 && zoom>1.10
+        // An ordinary palm by the face can still belong to an elbow just
+        // beyond the crop. Follow the last upper arm or sleeve direction
+        // while the wrist moves. Avoid inferring from a lone cold wrist.
+        let edge=map.frameSize.y-shoulder.y
+        let sleeve=ArmEstimate.projectedElbow(map,name)
+        let cropped=edge<1.06*a && edge>0 && (visible != nil || arm.elbowHint != nil || sleeve != nil)
+        guard cropped || enlarged else {return}
+        let hint=arm.elbowHint ?? .zero
+        let extensionRatio=clipped(1-0.30/(zoom*zoom),0.76,0.98)
+        let reachDistance=max((a+b)*extensionRatio,span*1.005)
+        var forward=sqrt(max(0,reachDistance*reachDistance-span*span))
+        var pole=CameraPoint(sign*0.32+hint.x,1+hint.y,0)
+        let weight=cropped ? clipped((zoom-1.12)/0.55,0,1):1
+        if weight<1 {
+            // Project the preferred elbow into the forearm's reach disk.
+            // Complete both links in depth, without lengthening either
+            // bone just to put an unobserved joint outside the image.
+            var direction=sleeve.map{($0-base)/a} ?? hint
+            if direction.y<0.03 {direction=V2(sign*0.19,1)}
+            let goal=simd_normalize(direction)*a
+            let toGoal=goal-delta
+            let p=delta+toGoal*min(1,b/max(0.001,simd_length(toGoal)))
+            if simd_length_squared(p)<=a*a+0.01*a {
+                let dz=sqrt(max(0,a*a-simd_length_squared(p)))
+                let fore=sqrt(max(0,b*b-simd_length_squared(p-delta)))
+                // Blend depth and bend direction before solving. Crossing
+                // the palm-size threshold must not jump between two arms.
+                let t=weight*weight*(3-2*weight)
+                forward=(dz+fore)*(1-t)+forward*t
+                pole=CameraPoint(p.x,p.y,-dz)*((1-t)/a)+pole*t
+            }
+        }
+        let end=CameraPoint(wrist.x,wrist.y,shoulder.z-forward)
+        let distance=simd_distance(end,shoulder)
+        guard distance>0.001 else {return}
+        let axis=(end-shoulder)/distance
+        let along=(distance*distance+a*a-b*b)/(2*distance)
+        let radius=sqrt(max(0,a*a-along*along))
+        let radial=pole-axis*simd_dot(pole,axis)
+        guard simd_length_squared(radial)>0.000001 else {return}
+        let elbow=shoulder+axis*along+simd_normalize(radial)*radius
+        let blade=transforms[28+i].orientation(scale)
+        transforms[10+i]=Bone.link(gh,e,shoulder,elbow,basis:blade,width:scale*limbs[i].x,scale:scale)
+        transforms[12+i]=Bone.link(e,w,elbow,end,basis:transforms[10+i].orientation(scale),
+                                   width:scale*limbs[2+i].x,scale:scale)
+        let share=clipped((shoulder.z-elbow.z)/max(0.001,shoulder.z-end.z),0,1)
+        reach[i]=V4(1/(1-share*(1-1/zoom)),zoom,1,1)
+        arms[i]=V4(elbow.x,elbow.y,wrist.x,wrist.y)
+    }
+
     // Native BodyParts3D pivots in millimetres. Keep the small asymmetry.
     static let sternoclavicular=[CameraPoint(-17.12,-137.31,1314.78),CameraPoint(16.22,-137.13,1315.17)]
     static let acromioclavicular=[CameraPoint(-144.04,-67.68,1346.83),CameraPoint(143.03,-67.02,1346.30)]

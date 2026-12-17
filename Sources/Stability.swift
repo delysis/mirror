@@ -16,9 +16,12 @@ struct Stability {
     private var prior:State?
     private struct Reference {
         let span,eyes,shoulders:Float
-        let dense:Bool
     }
-    private var reference:Reference?
+    // Face landmarks and body landmarks have different eye baselines.
+    // A switch between them must not reset the range to a moving shoulder.
+    private var faceReference:Reference?
+    private var poseReference:Reference?
+    private var lastRange:Double = -.infinity
     private var raisedUntil:Double = -.infinity
     private(set) var confirmedCrop=false
 
@@ -121,16 +124,25 @@ struct Stability {
             }
             let raised=f.time<raisedUntil
             let cropped=measured==nil
-            if cropped && raised {fixed=true}
+            if cropped && (raised || f.time-lastRange<0.45) {fixed=true}
             let yaw=f.face?.yaw ?? f.head?.yaw ?? 0
-            if let left,let right,abs(fit.yaw)<0.62,abs(yaw)<0.66,
-               let l=f.face?.leftEye ?? point("left_eye"),
-               let r=f.face?.rightEye ?? point("right_eye") {
-                let eyes=simd_distance(l,r)/cos(yaw)
+            if let left,let right,abs(fit.yaw)<0.62,abs(yaw)<0.66 {
                 let width=simd_distance(left,right)/cos(fit.yaw)
-                let dense=f.face != nil
-                if eyes>9,width>42 {
-                    if cropped,let old=prior,let ref=reference,ref.dense==dense {
+                let face=f.face.map{simd_distance($0.leftEye,$0.rightEye)/cos(yaw)}
+                let pose=point("left_eye").flatMap { l in
+                    point("right_eye").map { simd_distance(l,$0)/cos(yaw) }
+                }
+                func anchor(_ eyes:Float?,_ saved:Reference?)->Reference? {
+                    guard let eyes,eyes>9,width>42,!raised,(!cropped || saved==nil) else {return saved}
+                    return Reference(span:log(span),eyes:eyes,shoulders:width)
+                }
+                faceReference=anchor(face,faceReference)
+                poseReference=anchor(pose,poseReference)
+                if width>42 {
+                    let dense=(face ?? 0)>9 && faceReference != nil
+                    if cropped,let old=prior,let ref=dense ? faceReference:poseReference,
+                       let eyes=dense ? face:pose,eyes>9 {
+                        lastRange=f.time
                         let eye=ref.span+log(eyes/ref.eyes)
                         let across=ref.span+log(width/ref.shoulders)
                         // Limit the proposed move to the interval supported
@@ -147,9 +159,7 @@ struct Stability {
                         }
                         target=clipped(target,low,high)
                         fixed=target==old.logSpan
-                    } else if !raised {
-                        reference=Reference(span:log(span),eyes:eyes,shoulders:width,dense:dense)
-                    }
+                    } else if (face ?? 0)>9 || (pose ?? 0)>9 {lastRange=f.time}
                 }
             }
         }

@@ -110,6 +110,20 @@ struct HeadEnvelope {
     let axis:V2
     let incomplete:Bool
 
+    // An upright hand merging with the hairline can supply a very
+    // consistent but false outer edge across every brow sample.
+    static func coveredTemple(_ ends:ExtremityPose,center:V2,across:V2)->Bool {
+        let half=across*0.5
+        let r2=simd_length_squared(across)*0.25*0.25
+        return ends.hands.contains { hand in
+            hand?.points.contains { point in
+                guard let point else {return false}
+                let offset=point-center
+                return min(simd_length_squared(offset-half),simd_length_squared(offset+half)) < r2
+            } ?? false
+        }
+    }
+
     /// At the top of the image Vision can fit an entire small face into
     /// the visible patch. Its eyes and chin then agree with one another but
     /// disagree with both the torso and the width of the head in the matte.
@@ -176,7 +190,13 @@ struct HeadEnvelope {
             }
             let widths:[Float]=[-0.40,-0.22,0,0.20,0.37].compactMap {cross(mid+normal*(gap*$0))?.w}.sorted()
             guard widths.count>=3 else {return nil}
-            let width=widths[widths.count/2]
+            // A wider matte alone must not demote a good face to a partial
+            // detection. Eye spacing follows a real approach in either mode.
+            let orbitalWidth=gap*(174/60.84)/cos(fit.head?.yaw ?? fit.yaw)
+            var width=widths[widths.count/2]
+            if width>orbitalWidth,coveredTemple(f.extremities,center:mid,across:axis*orbitalWidth) {
+                width=orbitalWidth
+            }
             guard width>gap*2.08,width<gap*3.40,width>span*0.32,width<span*0.79 else {return nil}
             let tops=[Float]([-0.13,0,0.13]).compactMap {offset -> Float? in
                 m.edge(from:mid+axis*(width*offset),along:-normal*width,limit:1.05)
@@ -233,7 +253,7 @@ struct Rig {
     var reach=[V4](repeating:V4(1,1,1,0),count:2)
     let scale:Float
     init(scale:Float) {self.scale=scale}
-    init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0,pairedHead:PairedHead?=nil) {
+    init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0,pairedHead:PairedHead?=nil,monocular:Bool=true) {
         if let bands=shape?.bands,bands.count==33 {self.bands=bands}
         if let limbs=shape?.limbs,limbs.count==12 {self.limbs=limbs}
         let q=p.applying(trim)
@@ -276,7 +296,12 @@ struct Rig {
                 transforms[25]=JawTravel.opening(pairedHead.gape).applied(to:transforms[1])
             }
             for i in 0...1 {attachSide(m,torso,shoulderFrame,state,i,scapula)}
-            if plate.showsLimbs || plate == .back {attachExtremities(m,yaw:heading,armsOnly:plate == .back)}
+            if plate.showsLimbs || plate == .back {
+                if monocular {
+                    for i in 0...1 {bridgeReach(m,i,state.arm[i])}
+                }
+                attachExtremities(m,yaw:heading,armsOnly:plate == .back)
+            }
         }
         finishSurfaces(plate)
     }

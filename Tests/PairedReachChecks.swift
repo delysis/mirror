@@ -50,7 +50,7 @@ func checkPairedReach() {
                                 joints:joints,extremities:ends)
             let map=PoseMap(frameSize:V2(1280,720),joints:joints,extremities:ends)
             let projection=Projection(origin:center,right:V2(k,0),down:V2(0,k))
-            return (Rig(projection,map:map,trim:Trim(),plate:.bones,yaw:angle),frame)
+            return (Rig(projection,map:map,trim:Trim(),plate:.bones,yaw:angle,monocular:false),frame)
         }
         for offset:Float in [-.pi/2,.pi/2] {
             var previous:SharedBody?

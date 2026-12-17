@@ -26,10 +26,10 @@ final class Application:NSObject,NSApplicationDelegate,NSWindowDelegate {
             NSApp.mainMenu=main
             let space=NSScreen.main?.visibleFrame.size ?? NSSize(width:1280,height:800)
             let w=min(max(1040,space.width*0.85),1280)
-            let h=min(max(530,space.height*0.9),w*9/16+124)
+            let h=min(max(530,space.height*0.9),w*9/16+MirrorInterface.chromeHeight)
             let frame=NSRect(x:0,y:0,width:w,height:h)
             let window=NSWindow(contentRect:frame,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
-            window.title="Transparency Mirror 18"
+            window.title="Transparency Mirror 19"
             window.titlebarAppearsTransparent=true
             window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none
@@ -41,6 +41,8 @@ final class Application:NSObject,NSApplicationDelegate,NSWindowDelegate {
             window.delegate=self
             if CommandLine.arguments.contains("--pair") {
                 session.togglePhone()
+            }
+            if session.dual || CommandLine.arguments.contains("--bones") {
                 session.plate = .bones
                 session.guides=true
                 session.stance=true

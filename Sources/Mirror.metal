@@ -228,7 +228,9 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     float3 n=float3(a.normal.xyz)*(1.0f/32767);
     // Atlas axes change handedness when mapped to a top-left image.
     float3 world=-(n.x*cross(y,z)+n.y*cross(z,x)+n.z*cross(x,y));
-    float4 clip=float4(uv*float2(2,-2)+float2(-1,1),saturate(0.5-front/1200),1);
+    // Extended arms and near palms can exceed 600 atlas mm in front of
+    // the torso. Keep their surfaces distinct in the float depth buffer.
+    float4 clip=float4(uv*float2(2,-2)+float2(-1,1),saturate(0.5-front/4096),1);
     // The dedicated back plate exposes the blades and spinal column through
     // the rib cage without turning the person away from their reflection.
     if(v.practice.w>0 && (g==28||g==29||(g>=106&&g<=129))) clip.z*=.19;

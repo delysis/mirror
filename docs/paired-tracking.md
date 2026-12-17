@@ -4,7 +4,74 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 19
+
+In the Mac-only [reach replay](../Tests/ForwardReachChecks.swift), two
+open palms remain visible while their elbows are missing. Mirror 18 drew
+the hand from the palm tracker even when the body fit had dropped the
+whole arm. Mirror 19 uses an enlarged palm and a tracked shoulder to
+estimate a forward reach. The elbow lies on the intersection of two
+spheres centered on the shoulder and wrist, with radii taken from the
+upper arm and forearm lengths. Recent elbow motion guides the bend.
+The hand stays attached at the tracked wrist. One camera cannot determine
+the exact elbow position in this pose. The estimate stays out of the
+paired solve.
+
+When an elbow drops below the Mac crop, the wrist detector can still
+supply an endpoint. The fit preserves that measurement even when it
+cannot trace the sleeve. A nearby lower edge and evidence from a hand,
+sleeve or recent upper arm allow the same two-link solve at ordinary palm
+size. As the palm approaches, the solver blends the estimated depth
+and bend direction before placing the elbow. The replay checks a hand
+beside the head, a moving wrist by the ribs, a short dropout and the
+measured arm on the other side.
+
+The shoulder tests separate two effects. In the
+[outline replay](../Tests/GirdleChecks.swift), fingertips extend the
+silhouette above fixed shoulder markers. The tracker keeps the last
+outline correction while the cap is covered. In the
+[marker replay](../Tests/ForwardReachChecks.swift), a covered shoulder
+also moves sideways in the detector. With the hips out of frame, a recent
+clear shoulder span and eye spacing can constrain that lateral error.
+The uncovered shoulder, changes in distance and vertical shrugs still
+drive the model. The gold rings continue to show the original readings.
+
+The [distance replay](../Tests/StabilityChecks.swift) varies shoulder
+spacing below the arm-raise threshold. The cropped fit keeps separate
+eye-spacing references for the face and body detectors and briefly
+holds its last scale when their evidence disappears. With a frontal
+face and cropped hips, the initial shoulder correction comes from the
+saved scan or a neutral ratio. The shirt test changes the outline
+after both a confidence dip and a tracking interruption.
+
+The [temple replay](../Tests/CraniumChecks.swift) merges tracked hands
+with the sides of a synthetic head. While fingers are near the temples,
+the tracker bounds the silhouette estimate using eye spacing and ignores
+upward scale corrections from those contaminated edges. This depends on
+usable hand and eye landmarks.
+
 ## Mirror 18
+
+### Why the pelvis could lock after Rescan
+
+A controlled replay changed only the Mac shoulder labels on the final
+scan frame. In Mirror 17 the chest initialized facing backward. The
+tracker then interpreted correct shoulder labels as reversed to preserve
+that heading. The raw hip heading remained near zero, but the twist limit
+pulled the rendered pelvis toward the incorrect chest. Moving the bad
+reading one frame later avoided the lock.
+
+| Simulated phone angle | Mirror 17 chest | Mirror 17 displayed pelvis | Mirror 18 chest and pelvis |
+|---|---:|---:|---:|
+| −65° | 137.32° | 69.71° | 0.43° |
+| −71° | 145.71° | 78.10° | 0.32° |
+| +75° | −152.03° | −84.42° | −0.25° |
+| +90° | 180.00° | 112.39° | 0.00° |
+
+Both bones received the same camera rotation. The false twist stayed at
+the 1.18-radian limit (67.61°) across these placements. The original live
+capture lacked raw landmark history, so this replay identifies a mechanism
+that matches the displayed angles without proving the exact live input.
 
 [Paired heading](../Sources/PairedPose.swift) starts from the facing
 direction established by a neutral scan. A short pause retains the last

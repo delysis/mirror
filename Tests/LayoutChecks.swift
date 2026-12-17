@@ -114,7 +114,7 @@ import Vision
         let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
         for (w,h,tag) in tests {
             let guided=["practice","guide","prayer"].contains(tag)
-            let height=h-(guided ? 143:124)
+            let height=h-Int(MirrorInterface.chromeHeight)-(guided ? 17:0)
             if guided {
                 s.transition(.off)
                 s.voice=false

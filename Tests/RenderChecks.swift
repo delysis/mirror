@@ -83,6 +83,8 @@ import ImageIO
             checkHeadingRecovery()
             checkLimbMotion()
             checkPairedReach()
+            checkCoveredShoulder()
+            checkShirtRange()
             try BrainChecks.main()
             checkCropContinuity()
             checkTurnScan()
@@ -120,6 +122,7 @@ import ImageIO
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
         try checkReach(save)
+        try checkForwardReach(save)
         let portrait=pairedPortrait()
         try save("paired-head-front",portrait.0,540,620)
         try save("paired-head-profile",portrait.1,540,620)

@@ -115,7 +115,8 @@ import simd
     static func cropped(_ calibrated:Bool) {
         var filter=Stability(),tick=0,drift=V2.zero,lag=V2.zero
         let origin=V2(640,470),rest:Float=312
-        func sample(_ gap:Float,_ raised:Bool=false,zoom:Float=1,eyes:Bool=true)->V2 {
+        func sample(_ gap:Float,_ raised:Bool=false,zoom:Float=1,eyes:Bool=true,
+                    sparse:Bool=false,weak:Bool=false)->V2 {
             let span=rest*zoom,width=span*gap,time=Double(tick)/30
             tick+=1
             var joints=[String:Landmark]()
@@ -123,8 +124,10 @@ import simd
                 let name=sign<0 ? "right_":"left_"
                 func mark(_ part:String,_ p:V2) {
                     let xy=(origin+p)/size
-                    joints[name+part]=Landmark(x:Double(xy.x),y:Double(xy.y),confidence:0.96)
+                    let weakShoulder=weak && sign<0 && part=="shoulder"
+                    joints[name+part]=Landmark(x:Double(xy.x),y:Double(xy.y),confidence:weakShoulder ? 0.39:0.96)
                 }
+                if sparse {mark("eye",V2(sign*0.087,-0.6)*span)}
                 mark("shoulder",V2(sign*width/2,0))
                 mark("elbow",V2(sign*0.66,raised ? -0.68:0.62)*span)
             }
@@ -143,6 +146,15 @@ import simd
             return simd_abs(V2(simd_length(p.right)*320,simd_length(p.down)*503/ratio)/span-1)
         }
         for _ in 0..<18 {_=sample(1)}
+        // Arms move in front of the trunk, below the shoulder caps. A
+        // brief face loss, detector handoff or confidence dip must not
+        // turn the change in shoulder spacing into a change in distance.
+        for i in 0..<72 {
+            let moving=i%12<6
+            let gap:Float=moving ? (i%24<12 ? 1.15:0.83):1
+            drift=simd_max(drift,sample(gap,eyes:!moving || i>=48,
+                                        sparse:i>=24,weak:moving && i>=48))
+        }
         for i in 0..<120 {
             let gap:Float=i<45 ? 0.72:i<70 ? 1.21:i<100 ? 0.84:1
             drift=simd_max(drift,sample(gap,i<70,eyes:!(20..<59).contains(i)))

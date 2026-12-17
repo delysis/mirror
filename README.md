@@ -12,7 +12,7 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 18.app"
+open "build/Transparency Mirror 19.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.

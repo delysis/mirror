@@ -1,4 +1,4 @@
-# Transparency Mirror 18
+# Transparency Mirror 19
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -167,8 +167,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 18
-imports a valid v17 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 19
+imports a valid v18 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -221,6 +221,11 @@ hand supplies forearm roll. When the camera sees the knuckles, Mirror
 compares their spacing and the lengths of the palm and fingers with the
 fitted hand. A reach toward the lens makes the arm widen gradually from
 the shoulder to the wrist. Each camera has its own view of this change.
+With the Mac alone, Mirror can estimate a hidden elbow from a visible
+hand or a moving wrist and the fitted arm lengths. The elbow position
+is approximate. A hand near the temples can cover the head outline,
+so Mirror also checks eye spacing before enlarging the skull.
+
 A rising heel with a visible forefoot bends
 the toe group. The two forearm bones share a transform.
 
@@ -300,7 +305,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 18.app"
+    open "build/Transparency Mirror 19.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

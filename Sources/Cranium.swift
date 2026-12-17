@@ -272,6 +272,12 @@ extension Rig {
                 let mid=widths.sorted()[widths.count/2]
                 if widths.filter({abs($0-mid)<0.10*mid}).count>=3 {
                     target=clipped(relative,max(0.76,mid*0.84),min(1.83,mid*1.13))
+                    // A near skull already measured from the face need not
+                    // grow to fill a pair of palms. Keep tiny-crop recovery.
+                    if relative>1,target>relative,
+                       HeadEnvelope.coveredTemple(m.extremities,center:center,across:u*(relative*expected)) {
+                        target=relative
+                    }
                 }
             }
         }

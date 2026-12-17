@@ -35,6 +35,7 @@ private struct ToolStyle:ButtonStyle {
     }
 }
 private struct Tool:View {
+    @Environment(\.controlSize) private var size
     let symbol:String
     let tip:String
     var active=false
@@ -44,7 +45,8 @@ private struct Tool:View {
     }
     var body:some View {
         Button(action:action) {
-            Image(systemName:symbol).font(.system(size:15,weight:.medium)).frame(width:34,height:32)
+            Image(systemName:symbol).font(.system(size:size == .small ? 13:15,weight:.medium))
+                .frame(width:size == .small ? 30:34,height:size == .small ? 24:32)
         }
         .buttonStyle(ToolStyle(active:active))
         .help(tip).accessibilityLabel(tip)
@@ -201,12 +203,12 @@ private struct RadianceDial:View {
     }
     var body:some View {
         ZStack {
-            Circle().trim(from:0,to:0.75).stroke(brass.opacity(0.22),style:StrokeStyle(lineWidth:2.4,lineCap:.round)).rotationEffect(.degrees(135))
-            Circle().trim(from:0,to:0.75*amount).stroke(brass,style:StrokeStyle(lineWidth:2.4,lineCap:.round)).rotationEffect(.degrees(135))
-            Circle().fill(boneWhite).frame(width:4.6,height:4.6).offset(y:-14).rotationEffect(.degrees(-135+270*amount))
-            Image(systemName:"sun.max.fill").font(.system(size:14)).foregroundStyle(brass)
+            Circle().trim(from:0,to:0.75).stroke(brass.opacity(0.22),style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(135))
+            Circle().trim(from:0,to:0.75*amount).stroke(brass,style:StrokeStyle(lineWidth:2,lineCap:.round)).rotationEffect(.degrees(135))
+            Circle().fill(boneWhite).frame(width:4,height:4).offset(y:-10).rotationEffect(.degrees(-135+270*amount))
+            Image(systemName:"sun.max.fill").font(.system(size:11)).foregroundStyle(brass)
                 .opacity(0.4+0.6*amount).shadow(color:brass.opacity(amount),radius:4)
-        }.frame(width:28,height:28).padding(5)
+        }.frame(width:20,height:20).padding(.horizontal,5).padding(.vertical,2)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance:2).onChanged { event in
             if starting==nil {starting=s.power}
@@ -554,6 +556,9 @@ struct SensorPanel:View {
 }
 
 struct MirrorInterface:View {
+    // Stay within the native drag region even on systems with a shorter bar.
+    static let titleBarHeight=NSWindow.frameRect(forContentRect:.zero,styleMask:.titled).height
+    static let chromeHeight=titleBarHeight+62+2
     let renderer:Renderer
     @ObservedObject var s:Session
     @State private var tuning=false
@@ -565,7 +570,7 @@ struct MirrorInterface:View {
         HStack(spacing:2) {
             RadianceDial(s:s)
             Button {glow.toggle()} label: {
-                Image(systemName:"chevron.down").font(.system(size:10,weight:.bold)).frame(width:18,height:32)
+                Image(systemName:"chevron.down").font(.system(size:10,weight:.bold)).frame(width:18,height:24)
             }.buttonStyle(ToolStyle(active:glow,tint:brass))
                 .help("Heart depth and direction • L").keyboardShortcut("l",modifiers:[])
                 .popover(isPresented:$glow,arrowEdge:.bottom){Lamplight(s:s)}
@@ -573,7 +578,7 @@ struct MirrorInterface:View {
                 HStack(spacing:6) {
                     Image(systemName:"sparkles")
                     Text("Practice").font(.system(size:12,weight:.medium))
-                }.frame(width:85,height:32)
+                }.frame(width:85,height:24)
             }.buttonStyle(ToolStyle(active:s.practice != nil,tint:brass))
                 .disabled(s.scanProgress != nil)
                 .help(s.practice==nil ? "Camera Tech • Guided relaxation and attention • T":"End practice • T")
@@ -583,19 +588,14 @@ struct MirrorInterface:View {
 
     private var header:some View {
         HStack(spacing:4) {
-            ViewThatFits(in:.horizontal) {
-                Text("Transparency Mirror").fixedSize()
-                Text("Mirror").fixedSize()
-            }.font(.system(size:20,weight:.medium,design:.serif))
-                .foregroundStyle(boneWhite).lineLimit(1)
-            Tool("info.circle","Anatomy and narration credits") {source.toggle()}
-                .popover(isPresented:$source,arrowEdge:.bottom) {credits}
-            Spacer(minLength:4)
             HStack(spacing:8) {
                 Circle().fill(s.running ? (s.activeFit == nil || s.held ? .orange : patina) : s.state == .off ? boneWhite.opacity(0.48):ember).frame(width:6,height:6)
                 Text(s.status.uppercased()).font(.system(size:10.5,weight:.medium,design:.monospaced))
                     .tracking(1.5).foregroundStyle(boneWhite.opacity(0.88)).lineLimit(1).fixedSize()
-            }.help(s.statusHelp).padding(.trailing,11)
+            }.help(s.statusHelp)
+            Tool("info.circle","Anatomy and narration credits") {source.toggle()}
+                .popover(isPresented:$source,arrowEdge:.bottom) {credits}
+            Spacer(minLength:12)
             if s.state == .denied {
                 Tool("gearshape","Camera privacy settings"){s.cameraSettings()}
             }
@@ -615,14 +615,14 @@ struct MirrorInterface:View {
                     }
                     Text(s.scanProgress != nil ? "Cancel" : s.calibrationFailed ? "Retry":s.calibrated ? "Rescan":"Scan")
                         .font(.system(size:12,weight:.medium))
-                }.frame(width:78,height:32)
+                }.frame(width:78,height:24)
             }.buttonStyle(ToolStyle(active:s.progress != nil || s.calibrated))
                 .help(s.scanProgress != nil ? "Cancel calibration • K" : s.dual ? "Face the Mac • K for both angles • Shift K to refine with a slow turn • Q for front only":"Front, side, then front again • K   /   Front only • Q")
                 .keyboardShortcut("k",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil)
             if s.dual {
                 Button {if s.sweeping {s.dismissSweep()} else {s.startSweep()}} label: {
                     Label("Sweep",systemImage:"rotate.3d")
-                        .font(.system(size:12,weight:.medium)).frame(width:78,height:32)
+                        .font(.system(size:12,weight:.medium)).frame(width:78,height:24)
                 }.buttonStyle(ToolStyle(active:s.sweeping || s.canSweep,tint:s.sweeping ? brass:patina))
                     .keyboardShortcut("k",modifiers:.shift).disabled(!s.sweeping && !s.canSweep)
                     .help(s.sweeping ? "Cancel Sweep • Shift K":"After a paired scan, turn slowly each way and face forward again • Shift K")
@@ -656,14 +656,15 @@ struct MirrorInterface:View {
             Button {s.startOrStop()} label: {
                 HStack(spacing:8) {
                     Image(systemName:s.running ? "stop.fill":"video.fill").font(.system(size:13))
-                    Text(s.running ? "Stop":s.dual ? "Pair":"Camera").font(.system(size:13,weight:.semibold))
-                }.frame(width:103,height:34)
+                    Text(s.running ? "Stop":s.dual ? "Pair":"Camera").font(.system(size:12,weight:.semibold))
+                }.frame(width:90,height:24)
             }.buttonStyle(ToolStyle(strong:true,tint:s.running ? ember:boneWhite))
                 .padding(.leading,8).help(s.running ? "Stop capture • C":s.dual ? "Start Mac and iPhone cameras • C":"Start the built-in camera • C")
                 .keyboardShortcut("c",modifiers:[])
         }
-        .padding(.leading,90).padding(.trailing,18)
-        .frame(height:60).background(midnight)
+        .controlSize(.small)
+        .padding(.leading,88).padding(.trailing,12)
+        .frame(height:Self.titleBarHeight).background(midnight)
     }
 
     private var credits:some View {

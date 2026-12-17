@@ -383,7 +383,8 @@ struct TurnTracker {
                 let q = current.projection
                 let span = simd_length(q.right)*320
                 guard span>12, span.isFinite else {return nil}
-                let shirt = Chest.sample(mask,at:q.origin,across:q.right*320)
+                let shirt = f.extremities.coversShirt(q.origin,across:q.right*320) ? nil
+                    : Chest.sample(mask,at:q.origin,across:q.right*320)
                 let u = unit(q.right), v = perpendicular(u)
                 let texture = GarmentTexture.sample(f,center:q.origin,axis:u,span:span)
                 let measured=frame.point("left_shoulder").flatMap {a in
@@ -440,6 +441,10 @@ struct TurnTracker {
         }
         let nearPair = center.map {simd_distance($0,p.origin)<0.54*s} == true &&
             (pair.map {simd_length($0)<1.40*s && simd_dot($0,u) > -0.16*s} == true)
+        // A hand touching the shirt can pass the cap symmetry check even
+        // though the apparent slope belongs to a finger. Keep the measured
+        // pair, and neither steer nor update the shirt reference from it.
+        if nearPair, f.extremities.coversShirt(seed,across:u*s) {chest=nil}
         let person = validHead || closeShoulder || nearPair || refined != nil
         var caps = chest?.midpoint(u,s,h.capDepth ?? 0.17)
         let connected = !person && f.time-h.identified>2.5 && abs(last.yaw)>0.64 &&
