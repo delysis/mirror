@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Metal
+import Vision
 
 /// Exercise the real bars with SwiftUI's offline ImageRenderer.
 /// AppKit-hosted Metal views do not implement SwiftUI's static rendering pass.
@@ -56,6 +57,18 @@ import Metal
     }
     @MainActor static func main() throws {
         _=NSApplication.shared
+        // Render a dummy pairing payload at the size used in the popover.
+        // Never capture or write out a real session key.
+        let text="mirror1:192.168.100.230:65535:"+Data(repeating:123,count:32).base64EncodedString()
+        let qr=SensorPanel.qr(text)!
+        let code=Image(decorative:qr,scale:1).interpolation(.none).resizable().scaledToFit()
+            .padding(21).background(Color.white).frame(width:246,height:246)
+        let scan=VNDetectBarcodesRequest()
+        scan.symbologies=[.qr]
+        let bitmap=ImageRenderer(content:code).cgImage!
+        try VNImageRequestHandler(cgImage:bitmap).perform([scan])
+        precondition(scan.results?.first?.payloadStringValue==text)
+        print("PASS pairing QR round trip at display size")
         let out=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let renderer=try Renderer(resources:out)
         let s=Session()

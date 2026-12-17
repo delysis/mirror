@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CoreImage
 
 private let boneWhite=Color(red:0.96,green:0.93,blue:0.84)
 private let patina=Color(red:0.47,green:0.88,blue:0.8)
@@ -59,7 +60,7 @@ private struct GuideStrip:View {
     // arrows in the same reflected coordinates as the anatomy.
     private func angle(_ value:Float?)->String {
         guard let value,value.isFinite else {return "—"}
-        let degrees=Int((value*180/Float.pi).rounded())
+        let degrees=Int((atan2(sin(value),cos(value))*180/Float.pi).rounded())
         if degrees==0 {return "0°"}
         return (degrees>0 ? "←":"→")+String(abs(degrees))+"°"
     }
@@ -326,7 +327,7 @@ private struct StandingBar:View {
                  "Next standing cue • →"){index=(index+1)%cues.count}
                 .keyboardShortcut(.rightArrow,modifiers:[])
             Divider().frame(height:30)
-            measure("Level",reading.level,"Higher hip in the front view",level:true)
+            measure("Level",reading.level,"Higher hip • Uses the clearest available view",level:true)
             if s.dual {
                 measure(reading.relative ? "Δ Lean":"Lean",reading.lean,"Shoulder over hip in profile • Positive is forward • Δ from scan")
                 measure(reading.relative ? "Δ Head":"Head",reading.head,"Ear over shoulder in profile • Positive is forward • Δ from scan")
@@ -350,7 +351,7 @@ private struct CameraPane:View {
     @ObservedObject var controls:Session
     let quiet:Bool
     private var isPhone:Bool {stream !== controls}
-    private var retry:Bool {isPhone && !stream.running && controls.state == .live}
+    private var retry:Bool {isPhone && controls.room==nil && !stream.running && controls.state == .live}
     @ViewBuilder private var image:some View {
         #if MIRROR_LAYOUT_TEST
         if let img=NSImage(contentsOfFile:LayoutChecks.canvas) {
@@ -367,7 +368,7 @@ private struct CameraPane:View {
     private var badge:some View {
         HStack(spacing:7) {
             Image(systemName:isPhone ? "iphone":"laptopcomputer")
-            Text(isPhone ? "iPhone":"Mac")
+            Text(isPhone ? (controls.room?.primary?.rawValue.capitalized ?? "iPhone"):"Mac")
             Circle().fill(stream.hasFrame ? patina:brass).frame(width:6,height:6)
             Text(stream.status).foregroundStyle(boneWhite.opacity(0.82))
         }.font(.system(size:12,weight:.medium))
@@ -403,6 +404,52 @@ private struct CameraPane:View {
     }
 }
 
+struct SensorPanel:View {
+    @ObservedObject var room:SensorRoom
+    let close:()->Void
+    private static let context=CIContext()
+    static func qr(_ code:String)->CGImage? {
+        let params:[String:Any]=["inputMessage":Data(code.utf8),"inputCorrectionLevel":"M"]
+        guard let image=CIFilter(name:"CIQRCodeGenerator",parameters:params)?.outputImage else {return nil}
+        let enlarged=image.transformed(by:CGAffineTransform(scaleX:6,y:6))
+        return context.createCGImage(enlarged,from:enlarged.extent)
+    }
+    var body:some View {
+        VStack(spacing:16) {
+            HStack {
+                Label("Sensors",systemImage:"iphone.radiowaves.left.and.right")
+                    .font(.system(size:17,weight:.medium,design:.serif))
+                Spacer()
+                Text(String(room.count)+"/3").font(.system(.caption,design:.monospaced))
+                Tool("power","Disconnect phones and retire this code",active:true,close)
+            }
+            Group {
+                if let code=room.code,let qr=Self.qr(code) {
+                    Image(decorative:qr,scale:1).interpolation(.none).resizable().scaledToFit()
+                        .padding(21).background(Color.white,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityLabel("Pair Mirror Sensor").help("Scan with Mirror Sensor on the same local network")
+                } else if room.failed {
+                    Label("Offline",systemImage:"wifi.slash").foregroundStyle(ember)
+                        .help("Connect to a local network, then restart pairing")
+                } else {ProgressView().controlSize(.small)}
+            }.frame(width:246,height:246)
+            HStack(spacing:0) {
+                ForEach(SensorRole.allCases,id:\.rawValue) { role in
+                    let live=room.active.contains(role)
+                    let depth=room.depth.contains(role)
+                    VStack(spacing:6) {
+                        Image(systemName:depth ? "sensor.tag.radiowaves.forward":live ? "iphone":"circle.dotted")
+                            .font(.system(size:18))
+                        Text(role.rawValue.capitalized).font(.system(size:12,weight:.medium))
+                    }.frame(maxWidth:.infinity)
+                        .foregroundStyle(live ? patina:boneWhite.opacity(0.48))
+                        .help(depth ? "Receiving depth":live ? "Receiving landmarks":"No stream")
+                }
+            }
+        }.foregroundStyle(boneWhite).frame(width:246).padding(20).background(midnight)
+    }
+}
+
 struct MirrorInterface:View {
     let renderer:Renderer
     @ObservedObject var s:Session
@@ -410,6 +457,7 @@ struct MirrorInterface:View {
     @State private var source=false
     @State private var quiet=false
     @State private var glow=false
+    @State private var sensors=false
     private var practiceTools:some View {
         HStack(spacing:2) {
             RadianceDial(s:s)
@@ -431,7 +479,7 @@ struct MirrorInterface:View {
     }
 
     private var header:some View {
-        HStack(spacing:7) {
+        HStack(spacing:4) {
             Text("Transparency Mirror").font(.system(size:20,weight:.medium,design:.serif))
                 .foregroundStyle(boneWhite).lineLimit(1).fixedSize()
             Tool("info.circle","Anatomy and narration credits") {source.toggle()}
@@ -478,7 +526,17 @@ struct MirrorInterface:View {
             Tool("figure.stand","Standing check • D",active:s.stance){s.stance.toggle()}
                 .keyboardShortcut("d",modifiers:[]).disabled(s.practice != nil)
             Tool("iphone",s.dual ? "Remove the iPhone view • U":"Add iPhone via Continuity Camera • U",active:s.dual){s.togglePhone()}
-                .keyboardShortcut("u",modifiers:[]).disabled(s.held && !s.dual)
+                .keyboardShortcut("u",modifiers:[]).disabled(s.room != nil || (s.held && !s.dual))
+            Tool("qrcode","Mirror Sensor • Local pairing • J",active:s.room != nil) {
+                if s.room==nil {s.openSensors()}
+                sensors.toggle()
+            }.keyboardShortcut("j",modifiers:[])
+                .disabled(s.room==nil && (s.held || s.progress != nil))
+                .popover(isPresented:$sensors,arrowEdge:.bottom) {
+                    if let room=s.room {
+                        SensorPanel(room:room) {sensors=false;s.closeSensors()}
+                    }
+                }
             Button {s.startOrStop()} label: {
                 HStack(spacing:8) {
                     Image(systemName:s.running ? "stop.fill":"video.fill").font(.system(size:13))

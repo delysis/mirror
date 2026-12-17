@@ -1,4 +1,4 @@
-# Transparency Mirror 11
+# Transparency Mirror 12
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -11,7 +11,8 @@ one shoulder in Bones, and spreading your fingers in Whole.
 
 ## Second angle
 
-Lock the iPhone and set it on its side, with the rear cameras facing you.
+For [Mirror Sensor](sensors.md) with optional LiDAR, press **J**.
+For Continuity Camera, lock the iPhone and set it on its side, with the rear cameras facing you.
 Leave Wi-Fi and Bluetooth enabled on both devices. Press **U** or click
 the iPhone icon to add the second view. **C** starts the pair. The Mac
 appears on the left and the iPhone on the right. Both views are mirrored.
@@ -61,8 +62,8 @@ the contact of both feet, leave a little freedom in the knees and see how
 little effort it takes to let your crown rise. Try the same turn or first
 step before and after. Keep whichever version feels easier.
 
-The Level arrows on the standing bar identify the higher hip in the front
-view. The separate G strip shows rotation. From the side, Lean follows
+The Level arrows identify the higher hip. When linked, the view with
+the widest visible hip separation carries more weight. The separate G strip shows rotation. From the side, Lean follows
 the shoulder relative to the hip and Head follows the ear relative to
 the shoulder. Positive angles mean farther forward. A delta means change
 from the paired scan. Keep the cameras in place for this comparison.
@@ -127,8 +128,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 11
-imports a valid v10 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 12
+imports a valid v11 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -203,7 +204,8 @@ N       Narration during practice
 L       Heart direction and depth
 [ / ]   Heart radiance
 C       Start or stop capture
-U       Add or remove the iPhone view
+U       Add or remove the Continuity Camera view
+J       Pair Mirror Sensor phones
 D       Standing check
 K       Scan or cancel
 Q       Quick scan from the front
@@ -252,7 +254,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 11.app"
+    open "build/Transparency Mirror 12.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

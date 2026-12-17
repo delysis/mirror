@@ -123,7 +123,7 @@ struct Motion {
 
     mutating func update(_ map:PoseMap,_ p:Projection,yaw:Float,time t:Double,mask:Silhouette?,
                          shape:ScanShape?,spatial:SpatialPose?,raw:[String:Landmark],source:PoseFrame?=nil,
-                         pairedYaw:Float?=nil,pairedHip:Float?=nil) -> Trunk {
+                         pairedYaw:Float?=nil,pairedHip:Float?=nil,pairedRoll:Float?=nil) -> Trunk {
         let frame=map.frameSize, k=simd_length(p.right), width=max(1,k*320)
         let u=unit(p.right),v=perpendicular(u)
         let dt=t-time
@@ -154,8 +154,15 @@ struct Motion {
         let quality=clipped(evidence?.quality ?? 0,0,1)
         var center=expected, hipRoll=old?.hipRoll ?? 0, confidence:Float=0
         var natural:Float=frontal ?? (174.0/320), projected:Float?
-        let oldDirection=V2(cos(hipRoll),sin(hipRoll))
-        let half=oldDirection*(width*natural*0.5*cos(nearHip))
+        // A turn compresses the horizontal distance between the sockets.
+        // The lift of one hip remains visible even at profile.
+        let half:V2
+        if let pairedRoll {
+            let radius=width*(shape?.hipSpan ?? natural)*0.5
+            half=V2(cos(nearHip)*cos(pairedRoll),sin(pairedRoll))*radius
+        } else {
+            half=V2(cos(hipRoll),sin(hipRoll))*(width*natural*0.5*cos(nearHip))
+        }
         if let l=left,let r=right {
             // The order of the sockets reverses when the wearer turns
             // past profile. Preserve both endpoints in the camera plane.

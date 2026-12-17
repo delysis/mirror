@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import simd
 
@@ -168,6 +169,8 @@ enum PairedChecks {
                     return atan2(-bone.depth.x*rig.scale,bone.dx.x)/rad
                 }
                 let pelvis=yaw(130),chest=yaw(0)
+                precondition(rig.transforms[130].dz.y < -0.8*rig.scale,
+                             "Phone-only pelvis lost its upright atlas basis")
                 let error=max(abs(pelvis-expected),abs(hipYaw/rad-expected))
                 precondition(abs(chest+sign*Float(placement))<8 && error<(held ? 7:14),
                              "Phone only: expected \(expected)°, got rig \(pelvis)°, guide \(hipYaw/rad)°, chest \(chest)°")
@@ -210,7 +213,190 @@ enum PairedChecks {
         print("PASS paired turns and independent hip twist • placement",placement,"sign",sign,"max error in degrees",maximum)
     }
 
+    // A lateral hip lift changes the distance from shoulders to hip center
+    // without changing camera distance. Rotate about one fixed socket.
+    static func rollChecks() {
+        let rad=Float.pi/180
+        var passed=true
+        for sign:Float in [-1,1] {
+            let mac=Session()
+            mac.togglePhone()
+            let phone=mac.phone!
+            mac.transition(.live)
+            phone.transition(.live)
+            defer {mac.transition(.off)}
+            mac.stance=true
+            mac.guides=true
+            mac.plate = .bones
+            let front=ScanChecks.fixture(yaw:0,shoulders:142)
+            let side=ScanChecks.fixture(yaw:sign * .pi/2,shoulders:92)
+            var tick=0
+            func step(_ degrees:Float,_ missing:Bool=false) {
+                let t=Double(tick)/30
+                tick+=1
+                let angle=degrees*rad
+                func pose(_ f:PoseFrame,_ width:Float,_ profile:Bool)->PoseFrame {
+                    var joints=f.joints
+                    // Profile overlap can nearly erase vertical disparity
+                    // while preserving the midpoint. Once the front loses
+                    // a hip, supply a clean profile to exercise the fallback.
+                    let gain:Float=profile && !missing ? 0.15:1
+                    for direction:Float in [-1,1] {
+                        let name=direction>0 ? "left_hip":"right_hip"
+                        let j=joints[name]!
+                        let dy=0.27*width*sin(angle)*(sign+direction*gain)
+                        let dx:Float=profile ? 0:0.27*width*(cos(angle)-1)*(sign+direction)
+                        joints[name]=Landmark(x:j.x+Double(dx)/Double(f.width),
+                                              y:j.y+Double(dy)/Double(f.height),confidence:j.confidence)
+                        if missing && !profile && direction==sign {joints[name]=nil}
+                    }
+                    return PoseFrame(pixelBuffer:f.pixelBuffer,time:profile ? t-0.018:t,
+                                     personCount:1,joints:joints,mask:f.mask,face:f.face,head:f.head)
+                }
+                phone.accept(pose(side,92,true))
+                mac.accept(pose(front,142,false))
+            }
+            for _ in 0..<18 {step(0)}
+            mac.calibrate()
+            for _ in 0..<55 {step(0)}
+            precondition(mac.calibrated && mac.stanceReading.relative)
+            let rest=V2(mac.exposure.rig!.scale,phone.exposure(using:mac).rig!.scale)
+            for missing in [false,true] {
+                var drift=V2.zero
+                for target:Float in [14,-14] {
+                    func sample(_ degrees:Float)->V2 {
+                        step(degrees,missing)
+                        precondition(mac.guideReading?.linked==true && phone.guideReading?.linked==true)
+                        func roll(_ rig:Rig,_ i:Int)->Float {
+                            let pelvis=rig.transforms[130]
+                            precondition(pelvis.active)
+                            let l=pelvis.camera(CameraPoint(87,-80,811),rig.scale)
+                            let r=pelvis.camera(CameraPoint(-87,-80,811),rig.scale)
+                            let d=l-r
+                            drift[i]=max(drift[i],abs(rig.scale/rest[i]-1))
+                            return atan2(d.y,hypot(d.x,d.z))/rad
+                        }
+                        return V2(roll(mac.exposure.rig!,0),roll(phone.exposure(using:mac).rig!,1))
+                    }
+                    for i in 1...21 {_=sample(target*Float(i)/21)}
+                    for _ in 0..<15 {_=sample(target)}
+                    let rendered=sample(target)
+                    let level=mac.stanceReading.level.map{$0/rad}
+                    print("Socket roll • side",sign,"missing",missing,"target",target,
+                          "rendered",rendered,"Level",level as Any,"scale drift",drift)
+                    if abs((level ?? 90)-target)>3 {passed=false}
+                    for i in 0...1 {
+                        if abs(rendered[i]-target)>4 || drift[i]>0.03 {passed=false}
+                    }
+                    for i in (0..<21).reversed() {_=sample(target*Float(i)/21)}
+                    for _ in 0..<12 {_=sample(0)}
+                }
+            }
+        }
+        precondition(passed,"Hip lift lost socket roll, Level or constant scale")
+    }
+
+    // A collapsed detector box and a real walk toward the Mac should have
+    // very different consequences even with high-confidence joint labels.
+    static func scaleChecks() {
+        let mac=Session()
+        mac.togglePhone()
+        let phone=mac.phone!
+        mac.transition(.live)
+        phone.transition(.live)
+        defer {mac.transition(.off)}
+        mac.plate = .bones
+        let front=ScanChecks.fixture(yaw:0,shoulders:142)
+        let profile=ScanChecks.fixture(yaw:.pi/2,shoulders:92)
+        var tick=0
+        func feed(_ a:PoseFrame,_ b:PoseFrame) {
+            func now(_ f:PoseFrame,_ delay:Double)->PoseFrame {
+                PoseFrame(pixelBuffer:f.pixelBuffer,time:Double(tick)/30-delay,personCount:1,
+                          joints:f.joints,mask:f.mask,face:f.face,head:f.head)
+            }
+            phone.accept(now(b,0.02))
+            mac.accept(now(a,0))
+            tick+=1
+        }
+        for _ in 0..<18 {feed(front,profile)}
+        mac.calibrate()
+        for _ in 0..<55 {feed(front,profile)}
+        precondition(mac.calibrated && mac.stanceReading.relative)
+        func dimensions(_ rig:Rig)->V2 {
+            let shoulder=rig.transforms[0].point(0,1315,y:-77)
+            let hip=rig.transforms[130].point(0,811,y:-80)
+            return V2(rig.scale,simd_distance(hip,shoulder))
+        }
+        let rest=dimensions(mac.exposure.rig!)
+        let other=dimensions(phone.exposure(using:mac).rig!)
+        var worst=V2.zero,sideDrift=V2.zero
+        func measure(_ a:PoseFrame,_ b:PoseFrame)->V2 {
+            feed(a,b)
+            guard let main=mac.exposure.rig,let side=phone.exposure(using:mac).rig else {
+                fatalError("Scale change erased a rig")
+            }
+            sideDrift=simd_max(sideDrift,simd_abs(dimensions(side)/other-1))
+            return dimensions(main)/rest
+        }
+        // Only the two shoulder and two hip observations shrink for 600 ms.
+        // Neither the face, silhouette, other joints nor profile has moved.
+        var joints=front.joints
+        let left=joints["left_shoulder"]!,right=joints["right_shoulder"]!
+        let x=(left.x+right.x)/2,y=(left.y+right.y)/2
+        for key in ["left_shoulder","right_shoulder","left_hip","right_hip"] {
+            let j=joints[key]!
+            joints[key]=Landmark(x:x+(j.x-x)*0.48,y:y+(j.y-y)*0.48,confidence:j.confidence)
+        }
+        let bad=PoseFrame(pixelBuffer:front.pixelBuffer,time:0,personCount:1,joints:joints,
+                          mask:front.mask,face:front.face,head:front.head)
+        var recovered=V2.zero
+        for i in 0..<38 {
+            recovered=measure(i<18 ? bad:front,profile)
+            worst=simd_max(worst,simd_abs(recovered-1))
+        }
+        // The side camera sees translation at fixed depth. Shift its whole
+        // silhouette as well as landmarks, head and face by 4 px per frame.
+        func translated(_ dx:Int)->PoseFrame {
+            let src=profile.mask!,dst=ScanChecks.buffer(640,360,kCVPixelFormatType_OneComponent8)
+            precondition(CVPixelBufferLockBaseAddress(src,.readOnly)==0)
+            precondition(CVPixelBufferLockBaseAddress(dst,[])==0)
+            let n=dx/2
+            for row in 0..<360 {
+                let input=CVPixelBufferGetBaseAddress(src)!+row*CVPixelBufferGetBytesPerRow(src)
+                let output=CVPixelBufferGetBaseAddress(dst)!+row*CVPixelBufferGetBytesPerRow(dst)
+                memset(output,0,n)
+                memcpy(output+n,input,640-n)
+            }
+            CVPixelBufferUnlockBaseAddress(dst,[])
+            CVPixelBufferUnlockBaseAddress(src,.readOnly)
+            let delta=V2(Float(dx),0)
+            let head=profile.head.map{HeadBox(center:$0.center+delta,size:$0.size,yaw:$0.yaw,pitch:$0.pitch)}
+            let shifted=profile.joints.mapValues{
+                Landmark(x:$0.x+Double(dx)/Double(profile.width),y:$0.y,confidence:$0.confidence)
+            }
+            return PoseFrame(pixelBuffer:profile.pixelBuffer,time:0,personCount:1,joints:shifted,
+                             mask:dst,face:profile.face?.moved(by:delta),head:head)
+        }
+        var approach=V2.zero,final=V2.zero
+        for i in 1...30 {
+            let zoom:Float=1/(1-0.2*Float(i)/30)
+            final=measure(ScanChecks.fixture(yaw:0,shoulders:142*zoom),translated(4*i))
+            approach=simd_max(approach,simd_abs(final/zoom-1))
+        }
+        let position=phone.exposure(using:mac).rig!.transforms[0].point(0,1315,y:-77)
+        print("Paired scale and projected trunk • transient error",worst,"recovered",recovered,
+              "approach error",approach,"final",final,"phone drift",sideDrift,"phone x",position.x)
+        for i in 0...1 {
+            precondition(worst[i]<0.15 && abs(recovered[i]-1)<0.06,"Mac shrank with detector")
+            precondition(approach[i]<0.10 && abs(final[i]-1.25)<0.07,"Mac ignored approach")
+            precondition(sideDrift[i]<0.06,"Side view inherited Mac scale")
+        }
+        precondition(abs(position.x-760)<15,"Phone missed lateral travel")
+    }
+
     static func run() {
+        scaleChecks()
+        rollChecks()
         rotations(-1,cropped:true)
         rotations(1,cropped:true)
         rotations(-1)

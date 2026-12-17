@@ -12,13 +12,14 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 11.app"
+open "build/Transparency Mirror 12.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.
 
 - **U** adds an iPhone [second angle](docs/guide.md#second-angle) through Continuity Camera. **C** starts or stops both views. Keep facing the Mac for a paired scan. A link in the guide strip means both views share chest and pelvic rotation.
-- **D** opens the [standing check](docs/guide.md#standing). Compare **Level** from the front with **Shift** and **Rock** in profile. Use the arrows to explore how much effort it takes to stand comfortably.
+- **J** pairs [Mirror Sensor](docs/sensors.md) with up to three phones. Each phone processes its own view. LiDAR adds distance measurements on supported models. Video is optional.
+- **D** opens the [standing check](docs/guide.md#standing). Compare **Level** across both views with **Shift** and **Rock** in profile. Use the arrows to explore how much effort it takes to stand comfortably.
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
 - **5** follows the muscles of the back through the nape to the temples and crown. **A** opens the adjustments, including shoulder blade spacing.
 - **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.

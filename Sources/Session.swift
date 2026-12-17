@@ -84,18 +84,20 @@ final class Session:ObservableObject {
         if let pose=pairedPose {
             value.paired=true
             value.turn=pose.hipsObserved ? pose.hips:nil
+            value.level=pose.levelObserved ? pose.hipRoll:nil
         }
         return value
     }
     var isPhone:Bool {source == .phone}
     var pairedScan:Bool {scanStatus?.paired == true}
     @Published private(set) var phone:Session?
+    @Published private(set) var room:SensorRoom?
     var dual:Bool {phone != nil}
     private var tracker=Registration()
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v11"
+    private static let profileKey="mirror.profile.v12"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -177,10 +179,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v11") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror10") {
+            if !prefs.bool(forKey:"mirror.migrated.v12") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror11") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v10"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v11"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -189,7 +191,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v11")
+                prefs.set(true,forKey:"mirror.migrated.v12")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -201,30 +203,57 @@ final class Session:ObservableObject {
             guard let self else {return}
             self.transition(state)
             // Ask for permission only once. A failing phone never owns the Mac lifecycle.
-            if state == .live {self.phone?.camera.start()}
+            if state == .live,self.room==nil {self.phone?.camera.start()}
         }
         camera.onFrame = { [weak self] f in self?.accept(f) }
     }
-    func togglePhone() {
-        guard source == .mac else {return}
+    private func replacePhone(_ enabled:Bool) {
         if pairedScan {personal.cancelCalibration()}
         standing=Standing()
         fusion=PairedPose()
-        if let phone {
-            phone.stop()
-            self.phone=nil
-        } else {
+        phone?.stop()
+        phone=nil
+        if enabled {
             let other=Session(source:.phone)
             other.front=self
             other.plate=plate
             other.guides=guides
             other.personal=PersonalFit(saved:personal.saved)
             phone=other
-            if state == .live {other.camera.start()}
+            if state == .live {
+                if room == nil {other.camera.start()} else {other.transition(.live)}
+            }
         }
     }
+    func togglePhone() {
+        guard source == .mac,room==nil else {return}
+        replacePhone(!dual)
+    }
+    func openSensors() {
+        guard source == .mac,room==nil,progress==nil,!held else {return}
+        let sensors=SensorRoom()
+        attachSensors(sensors)
+        sensors.start()
+    }
+    func attachSensors(_ sensors:SensorRoom) {
+        replacePhone(false)
+        room=sensors
+        sensors.onSwitch={ [weak self] role in self?.replacePhone(role != nil) }
+        sensors.onPrimary={ [weak self] frame,time in
+            guard let self,self.state == .live,!self.held,let phone=self.phone,
+                  let pose=frame.pose(time:time) else {return}
+            if phone.state != .live {phone.transition(.live)}
+            phone.accept(pose)
+        }
+    }
+    func closeSensors() {
+        guard let room else {return}
+        room.stop()
+        self.room=nil
+        replacePhone(false)
+    }
     func retryPhone() {
-        guard state == .live,let phone,!phone.running else {return}
+        guard room==nil,state == .live,let phone,!phone.running else {return}
         phone.camera.start()
     }
     func begin(_ chapter:Chapter = .room) {
@@ -331,11 +360,13 @@ final class Session:ObservableObject {
             guideScale=priorScale
             if let phoneScale {phone?.guideScale=phoneScale}
             personal.beginScan(frontOnly:frontOnly,paired:dual)
+            if pairedScan {room?.rig.reset()}
             phone?.measuringRock=pairedScan
         }
         objectWillChange.send()
     }
     func forget() {
+        room?.rig.reset()
         personal.clearCalibration()
         phone?.personal.clearCalibration()
         scapula=0
@@ -371,6 +402,10 @@ final class Session:ObservableObject {
         let concurrent=other.map {abs($0.frame.time-f.time)<=0.15 && $0.frame.personCount==1} ?? false
         let shared=concurrent && base?.progress==nil ? base?.fusion.current(f.time):nil
         let viewOffset=isPhone ? (offset ?? 0):0
+        if isPhone,let role=front?.room?.primary,offset==nil || front?.pairedScan==true {
+            let ratio=personal.shape?.torsoLength ?? front?.torsoRatio ?? 503.0/320
+            tracked=axes.registered(f,tracked,ratio:ratio,yaw:role.azimuth)
+        }
         if let offset,concurrent,base?.progress==nil,other?.fit != nil {
             let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
             let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
@@ -382,6 +417,15 @@ final class Session:ObservableObject {
             }
         }
         tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
+        if let base,base.progress==nil,concurrent,let local=tracked,let other,let second=other.fit {
+            let ratio=personal.shape?.torsoLength ?? base.torsoRatio ?? 503.0/320
+            tracked=base.fusion.constrain(local,axes,other:BodyAxes(other.frame),
+                                         second:second,phone:isPhone,ratio:ratio)
+        }
+        if isPhone,let sensors=front?.room,let role=sensors.primary,let local=tracked,
+           front?.progress==nil {
+            tracked=sensors.rig.constrain(local,role:role,time:f.time)
+        }
         let sample=StandingSample(f,tracked,side:isPhone,offset:offset)
         let upright=side?.standing.map {abs(f.time-$0.time)<=0.15 && abs($0.lean ?? 2)<0.34} ?? !dual
         if !isPhone,upright,personal.shape?.torsoLength==nil,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
@@ -442,7 +486,7 @@ final class Session:ObservableObject {
                 return motion.update(m,pose.projection,yaw:pose.yaw,time:f.time,mask:mask,
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
                                      pairedYaw:shared.map{$0.chest+viewOffset},
-                                     pairedHip:shared.map{$0.hips+viewOffset})
+                                     pairedHip:shared.map{$0.hips+viewOffset},pairedRoll:shared?.hipRoll)
             }
         } else {motion=Motion();expansion=Excursion()}
         if guides,practice == nil,fixed == nil {
@@ -484,10 +528,14 @@ final class Session:ObservableObject {
             if f.personCount>1 || (side?.frame.personCount ?? 0)>1 || (paired && before>0 && scanStatus?.count==0) {
                 standing=Standing()
                 phone?.clearRock()
+                if paired {room?.rig.reset()}
             }
             if accepted,let side,let mainFit=tracked,let secondFit=side.fit,
                f.personCount==1,side.frame.personCount==1 {
                 fusion.calibrate(axes,BodyAxes(side.frame),front:mainFit,side:secondFit)
+                if paired || (fusion.offset==nil && abs(mainFit.yaw)<0.20) {
+                    room?.rig.calibrate(time:f.time,ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320)
+                }
             }
             if accepted {
                 standing.update(time:f.time,front:sample,side:side?.standing,
@@ -501,8 +549,13 @@ final class Session:ObservableObject {
         if !isPhone,let side,let tracked,let sideFit=side.fit,let body=trunk,
            f.personCount==1,side.frame.personCount==1,progress==nil {
             let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
-            fusion.update(axes,BodyAxes(side.frame),widths:widths,hipRatio:shape?.hipSpan ?? 174.0/320,
-                          body:body)
+            let hipRatio=shape?.hipSpan ?? 174.0/320
+            var extra=SensorEvidence()
+            if let room,let role=room.primary {
+                extra=room.rig.evidence(time:f.time,primary:role,
+                    ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320,hipRatio:hipRatio)
+            }
+            fusion.update(axes,BodyAxes(side.frame),widths:widths,hipRatio:hipRatio,body:body,extra:extra)
         }
         match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
                     standing:sample,currentMask:f.mask != nil)
@@ -572,7 +625,7 @@ final class Session:ObservableObject {
     func startOrStop() {
         if running {stop()} else {camera.start()}
     }
-    func stop() { camera.stop() }
+    func stop() {closeSensors();camera.stop()}
     func freeze() {
         guard hasFrame else {return}
         setFrozen(!held)

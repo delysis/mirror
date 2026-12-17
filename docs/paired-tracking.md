@@ -4,6 +4,12 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 12
+
+The coupled distance check compares apparent zoom to lateral travel in the other camera. The roll estimate weights each image by the squared horizontal separation of the hip markers and their confidence. The same estimate drives Level and the rendered hip sockets. When the Mac loses the torso, the phone continues applying the atlas-to-camera rotation to the pelvis. Relative torso twist uses the shortest signed angle and a bounded range.
+
+The [three-phone replay](../Tests/SensorSessionChecks.swift) passes synthetic [Mirror Sensor](sensors.md) packets through the production scan and pose filters. When both main hip lines disappear, the opposite side and rear still supply a signed hip direction. Joint measurements time out independently of the phone connection.
+
 ## Mirror 11
 
 The cropped-view replay in [PairedChecks](../Tests/PairedChecks.swift) keeps the phone on the hips and gives the Mac only the nose and shoulders. The chest turns 42° while the pelvis stays still, then the pelvis turns 14°. The phone runs one frame behind. The replay repeats after clearing motion history while preserving calibration, then removes the Mac observations entirely and turns the pelvis 20° each way.
