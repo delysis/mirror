@@ -60,6 +60,24 @@ measures the tilt of that line. The Mac uses it to shorten the projected
 torso even if the hips move out of view. The scale percentages are relative
 to each camera’s own starting position.
 
+## Sweep
+
+With both cameras live, face the Mac and press **K** for a neutral scan.
+Keep your shoulders and hips in both pictures. When the two bars finish,
+press **Shift K** or choose **Sweep** in Adjustments.
+
+1. **Turn** slowly about 50° in either direction. Turn shoulders and hips
+   together. Leave a little space between your elbows and ribs.
+2. **Reverse** through the center and about 50° to the other side.
+3. **Return** to the Mac and pause there for a beat.
+
+Allow roughly 10–15 seconds. The bar fills as Mirror sees different angles.
+If it stalls, slow down through the middle of the turn. **Fitted** means
+the check passed. **Retry** leaves your previous profile intact. Press
+**Escape** or **K** to cancel. A new neutral scan replaces this refinement.
+The torso measurements stay on this Mac. The camera angle belongs to this
+setup and is estimated again in a new session.
+
 ## Standing
 
 **D** opens the standing check. Follow the arrows at your own pace. Feel

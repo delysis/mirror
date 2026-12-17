@@ -268,8 +268,13 @@ private struct Adjustments: View {
             row("Glow",$s.power,0.0...2.1)
             HStack {
                 Button {s.calibrate(frontOnly:true)} label: {Label("Quick",systemImage:"person.crop.rectangle")}
-                    .disabled(!s.hasFrame || s.held || s.fixed != nil || s.progress != nil || s.practice != nil)
+                    .disabled(!s.hasFrame || s.held || s.fixed != nil || s.scanProgress != nil || s.practice != nil)
                     .help("Front only • Keep your shoulders visible • Q")
+                if s.dual {
+                    Button {s.startSweep()} label: {Label("Sweep",systemImage:"rotate.3d")}
+                        .disabled(!s.canSweep)
+                        .help("After a paired scan, turn slowly each way and face forward again • Shift K")
+                }
                 Spacer()
                 if let shape=s.shape {
                     Label(String(shape.frontViews),systemImage:"person.fill")
@@ -472,7 +477,7 @@ struct MirrorInterface:View {
                     Text("Practice").font(.system(size:12,weight:.medium))
                 }.frame(width:85,height:32)
             }.buttonStyle(ToolStyle(active:s.practice != nil,tint:brass))
-                .disabled(s.progress != nil)
+                .disabled(s.scanProgress != nil)
                 .help(s.practice==nil ? "Camera Tech • Guided relaxation and attention • T":"End practice • T")
                 .keyboardShortcut("t",modifiers:[])
         }
@@ -499,7 +504,7 @@ struct MirrorInterface:View {
                 .keyboardShortcut(.space,modifiers:[]).disabled(!s.hasFrame)
             Button {s.calibrate()} label: {
                 HStack(spacing:6) {
-                    if let f=s.progress {
+                    if let f=s.scanProgress {
                         ZStack {
                             Circle().stroke(patina.opacity(0.25),lineWidth:2)
                             Circle().trim(from:0,to:f).stroke(patina,lineWidth:2).rotationEffect(.degrees(-90))
@@ -507,14 +512,17 @@ struct MirrorInterface:View {
                     } else {
                         Image(systemName:s.calibrationFailed ? "arrow.clockwise":s.calibrated ? "checkmark.circle":"person.crop.rectangle")
                     }
-                    Text(s.progress != nil ? "Cancel" : s.calibrationFailed ? "Retry":s.calibrated ? "Rescan":"Scan")
+                    Text(s.scanProgress != nil ? "Cancel" : s.calibrationFailed ? "Retry":s.calibrated ? "Rescan":"Scan")
                         .font(.system(size:12,weight:.medium))
                 }.frame(width:78,height:32)
             }.buttonStyle(ToolStyle(active:s.progress != nil || s.calibrated))
-                .help(s.progress != nil ? "Cancel calibration • K" : s.dual ? "Face the Mac • Side camera at hip height • K for both angles • Q for front only":"Front, side, then front again • K   /   Front only • Q")
+                .help(s.scanProgress != nil ? "Cancel calibration • K" : s.dual ? "Face the Mac • K for both angles • Shift K to refine with a slow turn • Q for front only":"Front, side, then front again • K   /   Front only • Q")
                 .keyboardShortcut("k",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil)
+            Button(""){s.startSweep()}.frame(width:0,height:0).opacity(0)
+                .keyboardShortcut("k",modifiers:.shift).disabled(!s.canSweep)
+                .accessibilityHidden(true)
             Button(""){s.calibrate(frontOnly:true)}.frame(width:0,height:0).opacity(0)
-                .keyboardShortcut("q",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil || s.progress != nil)
+                .keyboardShortcut("q",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil || s.scanProgress != nil)
                 .accessibilityHidden(true)
             Tool(s.fixed == nil ? "pin":"pin.fill","Pin the torso and drag either shoulder ring • P",active:s.fixed != nil){s.pin()}
                 .keyboardShortcut("p",modifiers:[]).disabled(!s.canPin)
@@ -561,7 +569,19 @@ struct MirrorInterface:View {
     }
 
     @ViewBuilder private var scanDisplay:some View {
-        if let scan=s.scanStatus {
+        if let stage=s.sweepStage {
+            HStack(spacing:12) {
+                Image(systemName:stage=="Fitted" ? "checkmark.circle.fill":stage=="Retry" ? "arrow.clockwise":"rotate.3d")
+                Text(stage).fontWeight(.medium)
+                if let value=s.scanProgress {
+                    ProgressView(value:value).progressViewStyle(.linear).tint(patina).frame(width:136)
+                }
+            }
+            .foregroundStyle(stage=="Retry" ? brass:patina)
+            .font(.system(size:14)).padding(.horizontal,20).padding(.vertical,14)
+            .background(midnight.opacity(0.93),in:RoundedRectangle(cornerRadius:14))
+            .padding(.bottom,25).allowsHitTesting(false)
+        } else if let scan=s.scanStatus {
             let step:Int=scan.stage == .front ? 0:scan.stage == .side ? 1:2
             let labels=scan.paired ? ["Mac","iPhone"]:scan.frontOnly ? ["Front"]:["Front","Side","Return"]
             HStack(spacing:16) {
@@ -663,7 +683,7 @@ struct MirrorInterface:View {
         }
         .background(midnight).ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .onExitCommand {if s.practice != nil {s.finish();quiet=false} else if s.progress != nil {s.calibrate()} else if quiet {quiet=false} else if s.held {s.freeze()}}
+        .onExitCommand {if s.practice != nil {s.finish();quiet=false} else if s.scanProgress != nil {s.calibrate()} else if quiet {quiet=false} else if s.held {s.freeze()}}
         .onKeyPress(keys:["[","]"]) { key in
             s.plate = .radiant;s.visible=true
             s.power=min(2.3,max(0,s.power+(key.characters=="[" ? -0.08:0.08)))

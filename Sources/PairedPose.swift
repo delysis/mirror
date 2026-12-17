@@ -312,6 +312,13 @@ struct PairedPose {
     private(set) var offset:Float?
     private(set) var latest:Solution?
 
+    // Session-only camera placement. The next new frame pair uses it for
+    // both axes. Keep the range anchors and the current motion history.
+    mutating func refineOffset(_ angle:Float) {
+        guard let old=offset,old*angle>0,abs(sin(angle))>0.72 else {return}
+        offset=angle
+    }
+
     mutating func resetMotion() {
         latest=nil;lastPhone=nil
         ranges=[nil,nil]

@@ -133,6 +133,20 @@ final class Session:ObservableObject {
     }
     @Published var spectrum=true
     var scanStatus:ScanStatus? {personal.scanStatus}
+    // A moving scan observes the live paired solve. It must not switch off
+    // fusion or clear the standing references as a new neutral scan would.
+    private var sweep:TurnScan?
+    private var sweepResult:(stage:String,until:Double)?
+    var sweeping:Bool {sweep != nil}
+    var scanProgress:Double? {sweep?.progress ?? progress}
+    var sweepStage:String? {sweep?.stage ?? sweepResult?.stage}
+    var canSweep:Bool {
+        guard !held,fixed==nil,practice==nil,scanProgress==nil,
+              let shape,shape.sideViews>0,shape.torsoLength != nil,
+              let a=match?.frame,let b=phone?.match?.frame,
+              a.personCount==1,b.personCount==1,abs(a.time-b.time)<=0.15 else {return false}
+        return fusion.offset != nil
+    }
     var shape:ScanShape? {personal.shape}
     @Published var trim=Trim()
     @Published var opacity=0.95
@@ -208,6 +222,7 @@ final class Session:ObservableObject {
         camera.onFrame = { [weak self] f in self?.accept(f) }
     }
     private func replacePhone(_ enabled:Bool) {
+        cancelSweep()
         if pairedScan {personal.cancelCalibration()}
         standing=Standing()
         fusion=PairedPose()
@@ -257,6 +272,7 @@ final class Session:ObservableObject {
         phone.camera.start()
     }
     func begin(_ chapter:Chapter = .room) {
+        cancelSweep()
         if practice == nil {priorView=(plate,visible,guides,focus)}
         if progress != nil {personal.cancelCalibration()}
         if held {freeze()}
@@ -332,6 +348,8 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        cancelSweep()
+        front?.cancelSweep()
         clearRock()
         front?.standing=Standing()
         front?.fusion=PairedPose()
@@ -351,7 +369,40 @@ final class Session:ObservableObject {
         turns.reset();motion=Motion();expansion=Excursion()
         personal.resetTracking()
     }
+    func startSweep() {
+        guard canSweep,let shape,let offset=fusion.offset else {return}
+        sweepResult=nil
+        sweep=TurnScan(shape:shape,offset:offset)
+        objectWillChange.send()
+    }
+    private func cancelSweep() {
+        sweep=nil
+        sweepResult=nil
+    }
+    private func collectSweep(_ f:PoseFrame,_ side:PoseFrame?) {
+        if let result=sweepResult,f.time>result.until {sweepResult=nil}
+        guard sweeping else {return}
+        guard let side,f.time-side.time<0.85,f.personCount<=1,side.personCount<=1,
+              fusion.offset != nil else {
+            sweep=nil
+            sweepResult=("Retry",f.time+3)
+            return
+        }
+        let result=sweep?.observe(f,side)
+        guard result != nil || sweep?.failed==true else {return}
+        sweep=nil
+        guard let result,personal.refineShape(result.shape),let data=personal.saved else {
+            sweepResult=("Retry",f.time+3)
+            return
+        }
+        fusion.refineOffset(result.offset)
+        phone?.personal=PersonalFit(saved:data)
+        preferences?.set(data,forKey:Self.profileKey)
+        sweepResult=("Fitted",f.time+3)
+    }
     func calibrate(frontOnly:Bool=false) {
+        if sweeping {cancelSweep();objectWillChange.send();return}
+        sweepResult=nil
         if progress != nil {personal.cancelCalibration();standing=Standing();phone?.clearRock()}
         else if hasFrame && !held && fixed == nil {
             let priorScale=guideScale
@@ -384,6 +435,7 @@ final class Session:ObservableObject {
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
             fixed=nil;dragStart=nil
+            front?.cancelSweep()
             fusion=PairedPose();front?.fusion=PairedPose()
         }
         let sampling=personal.progress != nil
@@ -561,6 +613,12 @@ final class Session:ObservableObject {
             }
             fusion.update(axes,BodyAxes(side.frame),widths:widths,hipRatio:hipRatio,body:body,extra:extra)
         }
+        if !isPhone {
+            // A carried matte is for rendering only.
+            var rawSide=side?.frame
+            if side?.currentMask != true {rawSide?.mask=nil}
+            collectSweep(f,rawSide)
+        }
         match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
                     standing:sample,currentMask:f.mask != nil)
         // Keep a close-up attached to the body across changes in distance.
@@ -636,6 +694,7 @@ final class Session:ObservableObject {
         phone?.setFrozen(held)
     }
     private func setFrozen(_ value:Bool) {
+        cancelSweep()
         held=value
         if !held {
             fusion.resetMotion();stability=Stability();profileTracker.reset()
@@ -649,6 +708,7 @@ final class Session:ObservableObject {
         }
     }
     func pin() {
+        cancelSweep()
         if progress != nil {personal.cancelCalibration()}
         if fixed != nil {fixed=nil;dragStart=nil;return}
         guard canPin,let f=match?.frame else {return}
@@ -672,6 +732,7 @@ final class Session:ObservableObject {
         focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
     }
     func reset() {
+        cancelSweep()
         phone?.reset()
         fusion=PairedPose()
         clearRock()

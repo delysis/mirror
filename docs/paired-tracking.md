@@ -4,6 +4,16 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 13
+
+The [crop replay](../Tests/CropContinuityChecks.swift) checks the scale
+shown during Hold and after the shoulders return. The distance filter now
+keeps the projection accepted by the paired solve, including its vertical
+scale. The last measured distance survives a shoulder dropout while both
+pelvis centers and the opposite chest remain visible. The [thorax test](../Tests/RestShapeChecks.swift)
+checks the actual bone transforms as live spine estimates change.
+[Sweep](mannequin.md) refines the camera angle and torso sections across a turn.
+
 ## Mirror 12
 
 The coupled distance check compares apparent zoom to lateral travel in the other camera. The roll estimate weights each image by the squared horizontal separation of the hip markers and their confidence. The same estimate drives Level and the rendered hip sockets. When the Mac loses the torso, the phone continues applying the atlas-to-camera rotation to the pelvis. Relative torso twist uses the shortest signed angle and a bounded range.

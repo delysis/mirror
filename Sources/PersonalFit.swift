@@ -195,6 +195,15 @@ struct PersonalFit {
             profile = decoded
         }
     }
+    // A turn refines the cross sections. Keep the neutral scan's shoulder
+    // insets, eye spacing and length references, including during collection.
+    mutating func refineShape(_ shape:ScanShape)->Bool {
+        guard progress==nil,var candidate=profile,candidate.shape != nil else {return false}
+        candidate.shape=shape
+        guard candidate.valid else {return false}
+        profile=candidate
+        return true
+    }
     /// Run after turn tracking so side views can use its recovered frontal
     /// scale. Keep the previous profile until every requested stage succeeds.
     mutating func beginScan(frontOnly:Bool = false,paired:Bool = false) {

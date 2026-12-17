@@ -78,6 +78,8 @@ import ImageIO
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
             checkCropContinuity()
+            checkTurnScan()
+            checkSweepSession()
             checkSideGuide()
             checkSensorRig()
             checkSensorImages()
