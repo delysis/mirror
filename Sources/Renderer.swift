@@ -7,11 +7,20 @@ import SwiftUI
 struct Framing {
     let k:Float
     let offset:V2
-    init(view:V2, source:V2, focus:V2?, portrait:Float?=nil) {
+    init(view:V2, source:V2, focus:V2?, portrait:Float?=nil, paired:Bool=false, centerX:Float?=nil) {
         let fit=min(view.x/source.x,view.y/source.y)
         guard let focus else {
-            k=fit
-            offset=(view-source*fit)*0.5
+            // Fill a tall split pane with the sensor's full vertical field.
+            // Keep a dead zone in the middle so the crop stays still at rest.
+            let scale=paired ? min(view.y/source.y,fit*2.1):fit
+            k=scale
+            var off=(view-source*scale)*0.5
+            if paired,off.x<0,let centerX {
+                let shift=(centerX-source.x*0.5)*scale
+                let dead=view.x*0.12
+                off.x -= clipped(shift-clipped(shift,-dead,dead),off.x,-off.x)
+            }
+            offset=off
             return
         }
         k=portrait.map{max(fit,min(view.y/($0*1.48),view.x/($0*1.15)))} ?? fit*1.90
@@ -47,6 +56,7 @@ struct Exposure {
     var pinned=false
     var illumination=Illumination()
     var excursion:Float=0
+    var paired=false
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -103,7 +113,7 @@ struct Exposure {
             return Framing(view:size,source:src,focus:head.point(0,1510,y:-97),
                            portrait:max(12,length*215))
         }
-        return Framing(view:size,source:src,focus:scanning ? nil:focus)
+        return Framing(view:size,source:src,focus:scanning ? nil:focus,paired:paired,centerX:rig.map{$0.transforms[0].point(0,1315,y:-77).x})
     }
 
     func setup(_ size: V2) -> (Rig?, V2) {

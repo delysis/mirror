@@ -1,4 +1,4 @@
-# Transparency Mirror 7
+# Transparency Mirror 8
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -18,12 +18,43 @@ appears on the left and the iPhone on the right. Both views are mirrored.
 If the phone disconnects, use Retry on the right. **U** returns to one
 camera. **C** stops both. The camera choice resets when the app closes.
 
-Frame your hips and shoulders from both angles. Try **6** and **G** to
-compare the skeleton and landmarks. **B** cycles the camera background.
-Space freezes the latest frame in each pane. Each camera has its own
-clock and tracking history. A wireless feed can lag. The two fits share
-body proportions while the Mac handles scanning. The second angle is
-for visual comparison and contributes no depth to the Mac fit.
+Place the phone beside you, close to a right angle from the Mac. Level
+the cameras and frame shoulders and hips in both. For a full standing
+check, include the feet. **K** collects both outlines together. Stay facing
+the Mac until the Mac and iPhone bars fill. Each section uses width from
+the front and depth from the side. A dropped, repeated or unmatched
+frame cannot advance the scan. If the phone loses you, check its framing
+or press **U** and repeat **K** for the single camera scan.
+
+The two streams arrive separately. The app compares local arrival times
+within 150 milliseconds and normalizes each view by its own scale. The
+side view can recover scale from the length of your torso even when your
+shoulders overlap. The front fit uses the side view's change in lean and,
+when the hip landmarks agree, its evidence of a turn. Space freezes the
+latest frame from each camera.
+
+## Standing
+
+**D** opens the standing check. Follow the arrows at your own pace. Feel
+the contact of both feet, leave a little freedom in the knees and see how
+little effort it takes to let your crown rise. Try the same turn or first
+step before and after. Keep whichever version feels easier.
+
+The Hips arrows on the standing bar identify the higher hip in the front
+view. The separate G strip shows rotation. From the side, Lean follows
+the shoulder relative to the hip and Head follows the ear relative to
+the shoulder. Positive angles mean farther forward. A delta means change
+from the paired scan. Keep the cameras in place for this comparison.
+
+Rock follows a visible waistband in profile. A positive change means the
+front of the band has dipped. For a reading, keep the belt line visible
+from the side during the scan and afterward. A loose shirt can move on
+its own. A dash means the reference or the current measurement is missing.
+These angles describe the image. The check asks you how open or at ease
+you feel. You can repeat **K** to choose a new starting stance.
+
+[Cambridge University Hospitals on comfortable standing](https://www.cuh.nhs.uk/patient-information/myth-busting-about-posture-core-stability-and-lifting/) ·
+[Clinical measures of pelvic tilt](https://pmc.ncbi.nlm.nih.gov/articles/PMC8486407/)
 
 ## Practice
 
@@ -62,7 +93,7 @@ Wear something close-fitting, leave a little air between your arms and
 flanks, and step back far enough to see your feet. Keep the same distance
 from the camera throughout the scan.
 
-Press K or click Scan. Follow the three progress bars. Face forward and
+With only the Mac camera, press K or click Scan. Follow the three progress bars. Face forward and
 hold for about a second. Turn your whole body to either side and hold.
 Come back to the front. The checkmark appears when the profile is saved.
 A shirt with a visible seam or print gives the turn tracker more to follow.
@@ -73,8 +104,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 7
-imports a valid v6 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 8
+imports a valid v7 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -149,6 +180,7 @@ L       Heart direction and depth
 [ / ]   Heart radiance
 C       Start or stop capture
 U       Add or remove the iPhone view
+D       Standing check
 K       Scan or cancel
 Q       Quick scan from the front
 1–5     Torso, Heart, Breath, Viscera, Back
@@ -196,7 +228,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 7.app"
+    open "build/Transparency Mirror 8.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

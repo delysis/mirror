@@ -7,6 +7,8 @@ private struct Match {
     var fit:TrackingFit?
     var envelope:HeadEnvelope?
     var trunk:Trunk?
+    var standing:StandingSample?
+    var currentMask:Bool
 }
 
 // Keep the fit check independent of framing, manual trim and the saved scan.
@@ -48,13 +50,21 @@ struct GuideReading {
 final class Session:ObservableObject {
     private let camera:MirrorCamera
     private let source:CameraSource
+    private var profileTracker=ProfileTracker()
+    private var standing=Standing()
+    private var torsoRatio:Float?
+    private weak var front:Session?
+    @Published var stance=false
+    var stanceReading:StanceReading {standing.reading}
+    var isPhone:Bool {source == .phone}
+    var pairedScan:Bool {scanStatus?.paired == true}
     @Published private(set) var phone:Session?
     var dual:Bool {phone != nil}
     private var tracker=Registration()
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v7"
+    private static let profileKey="mirror.profile.v8"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -132,10 +142,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v7") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror6") {
+            if !prefs.bool(forKey:"mirror.migrated.v8") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror7") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v6"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v7"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -144,7 +154,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v7")
+                prefs.set(true,forKey:"mirror.migrated.v8")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -162,11 +172,14 @@ final class Session:ObservableObject {
     }
     func togglePhone() {
         guard source == .mac else {return}
+        if pairedScan {personal.cancelCalibration()}
+        standing=Standing()
         if let phone {
             phone.stop()
             self.phone=nil
         } else {
             let other=Session(source:.phone)
+            other.front=self
             other.plate=plate
             other.guides=guides
             other.personal=PersonalFit(saved:personal.saved)
@@ -254,6 +267,10 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        front?.standing=Standing()
+        standing=Standing()
+        profileTracker.reset()
+        torsoRatio=nil
         guideScale=GuideScale()
         match=nil
         lastMask=nil;lastContour=nil
@@ -266,12 +283,14 @@ final class Session:ObservableObject {
         personal.resetTracking()
     }
     func calibrate(frontOnly:Bool=false) {
-        if progress != nil {personal.cancelCalibration()}
+        if progress != nil {personal.cancelCalibration();standing=Standing()}
         else if hasFrame && !held && fixed == nil {
             let priorScale=guideScale
+            let phoneScale=phone?.guideScale
             reset()
             guideScale=priorScale
-            personal.beginScan(frontOnly:frontOnly)
+            if let phoneScale {phone?.guideScale=phoneScale}
+            personal.beginScan(frontOnly:frontOnly,paired:dual)
         }
         objectWillChange.send()
     }
@@ -294,12 +313,28 @@ final class Session:ObservableObject {
         if f.personCount>1 {fixed=nil; dragStart=nil}
         let sampling=personal.progress != nil
         let refined=personal.update(f,fit:fit)
-        let tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
+        var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
-        if sampling { personal.scanFrame(f,tracked:tracked) }
+        if isPhone {
+            let ratio=front?.torsoRatio ?? personal.shape?.torsoLength
+            if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio) {tracked=profile}
+        }
+        let sample=StandingSample(f,tracked,side:isPhone)
+        if !isPhone,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
+            let last=torsoRatio ?? personal.shape?.torsoLength ?? ratio
+            torsoRatio=last+clipped(ratio-last,-0.10,0.10)*0.12
+        }
+        let side=phone?.match
+        let paired=pairedScan
+        let before=scanStatus?.count ?? 0
+        if sampling {
+            personal.scanFrame(f,tracked:tracked,sideFrame:side?.frame,
+                               sideFit:side?.currentMask == true ? side?.fit:nil)
+        }
         if sampling && personal.progress==nil && !personal.failed,let data=personal.saved {
             preferences?.set(data,forKey:Self.profileKey)
             phone?.personal=PersonalFit(saved:data)
+            torsoRatio=personal.shape?.torsoLength ?? torsoRatio
         }
         // In a short detector gap, continue the preceding matte only for
         // the fade interval. Never retain previous RGB images for tracking.
@@ -349,7 +384,21 @@ final class Session:ObservableObject {
             if f.personCount>1 {guideScale=GuideScale()}
             else {guideScale.observe(f,tracked)}
         }
-        match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk)
+        if !isPhone {
+            let accepted = !paired || (scanStatus?.count ?? 0)>before || (progress==nil && !personal.failed)
+            if f.personCount>1 || (side?.frame.personCount ?? 0)>1 || (paired && before>0 && scanStatus?.count==0) {
+                standing=Standing()
+            }
+            if accepted {
+                standing.update(front:sample,side:side?.standing,sideFrame:side?.frame,
+                                sideFit:side?.fit,sampling:paired,torso:&trunk)
+            }
+            if paired && progress==nil {
+                if personal.failed {standing=Standing()} else {standing.finishScan()}
+            }
+        }
+        match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
+                    standing:sample,currentMask:f.mask != nil)
         // Keep a close-up attached to the body across changes in distance.
         if let current=focus,let tracked,fixed==nil {
             let next=tracked.projection.applying(applied).at(0,focusHeight)
@@ -373,6 +422,7 @@ final class Session:ObservableObject {
         case .authorizing: return "Permission"
         case .starting: return "Starting"
         case .live:
+            if pairedScan {return "Pairing"}
             if let scan=scanStatus {
                 switch scan.stage {case .front:return "Front"; case .side:return "Side"; case .returning:return "Return"}
             }
@@ -394,6 +444,7 @@ final class Session:ObservableObject {
     }
     var statusHelp:String {
         switch status {
+        case "Pairing":return "Face the Mac with the iPhone to one side • Keep both hips and shoulders in view"
         case "Atlas": return "Reference anatomy • Camera off"
         case "Profile":return "Using the current turn and the last frontal proportions"
         case "Holding":return "Following the silhouette through a gap in the joint detections"
@@ -455,6 +506,8 @@ final class Session:ObservableObject {
     }
     func reset() {
         phone?.reset()
+        profileTracker.reset()
+        standing=Standing()
         guideScale=GuideScale()
         fixed=nil
         trim=Trim()
@@ -471,18 +524,24 @@ final class Session:ObservableObject {
         var rig:Rig?
         if let f=match?.frame,let p=activeFit {
             let t=match?.fit
+            var trunk=match?.trunk
+            if isPhone,let front,let main=front.match,abs(main.frame.time-f.time)<=0.15,
+               front.stanceReading.paired {
+                trunk?.pelvicRock=front.stanceReading.rock
+            }
             let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
-                            face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:match?.trunk)
+                            face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:trunk)
             rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
                 return Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
                            headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,scapula:Float(controls.scapula))
             }
         }
+        let scanning=controls.progress != nil
         return Exposure(frame:match?.frame,rig:rig,plate:plate,look:controls.look,
                         guides:guides || fixed != nil,idle:!running && source == .mac,
-                        opacity:progress != nil ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
-                        light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:progress != nil,pinned:fixed != nil,illumination:controls.illumination,
-                        excursion:progress==nil && fixed==nil ? expansion.value:0)
+                        opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
+                        light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,
+                        excursion:progress==nil && fixed==nil ? expansion.value:0,paired:controls.dual)
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
         guard let f=match?.frame,let p=activeFit,progress==nil else {return}

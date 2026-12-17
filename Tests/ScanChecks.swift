@@ -4,7 +4,10 @@ import simd
 
 /// Synthetic silhouettes have known, independently controllable widths and
 /// thicknesses. The optional final two tests exercise public image fixtures.
-@main enum ScanChecks {
+#if !MIRROR_COMBINED
+@main
+#endif
+enum ScanChecks {
     static var count=0
     static func check(_ ok:Bool,_ label:String) {
         precondition(ok,label)
@@ -145,7 +148,84 @@ import simd
         check(run.body.saved==nil && !run.body.calibrated,"erase")
         return shape
     }
+    // Simulate independent camera clocks, frame rates and pixels per shoulder
+    // span. The profile resolver supplies the frontal basis in each view.
+    static func pairedScan(frontSpan:Float,sideSpan:Float,yaw:Float,depth:Float) {
+        let front=fixture(yaw:0,waist:0.86,shoulders:frontSpan)
+        let side=fixture(yaw:yaw,depth:depth,shoulders:sideSpan)
+        func frame(_ f:PoseFrame,_ time:Double,people:Int=1) -> PoseFrame {
+            PoseFrame(pixelBuffer:f.pixelBuffer,time:time,personCount:people,joints:f.joints,
+                      mask:f.mask,face:f.face,head:f.head,extremities:f.extremities)
+        }
+        func fit(_ f:PoseFrame,_ span:Float,_ angle:Float,bridging:Bool=false) -> TrackingFit {
+            let p=Projection(origin:V2(640,153),right:V2(span/320,0),down:V2(0,span/320))
+            return TrackingFit(projection:p,joints:f.joints,yaw:angle,partial:false,
+                               bridging:bridging,opacity:1,face:f.face,head:f.head)
+        }
+        let mac=fit(front,frontSpan,0),phone=fit(side,sideSpan,yaw)
+        var body=PersonalFit()
+        body.beginScan(paired:true)
+        check(body.scanStatus?.paired == true && body.progress==0,"paired begins stationary")
+        for i in 0..<60 {
+            let t=Double(i)/30
+            body.scanFrame(frame(front,t),tracked:mac,sideFrame:frame(side,t-0.30),sideFit:phone)
+        }
+        check(body.scanStatus?.count==0 && body.shape==nil,"stale phone cannot become a front scan")
+        body.scanFrame(frame(front,2),tracked:mac,sideFrame:frame(side,2.4),sideFit:phone)
+        body.scanFrame(frame(front,2.1),tracked:mac,sideFrame:frame(side,.nan),sideFit:phone)
+        body.scanFrame(frame(front,2.2),tracked:mac,sideFrame:frame(side,2.2),sideFit:nil)
+        body.scanFrame(frame(front,2.3),tracked:mac,sideFrame:frame(side,2.3,people:0),sideFit:phone)
+        body.scanFrame(frame(front,2.4),tracked:mac,sideFrame:frame(front,2.4),sideFit:mac)
+        body.scanFrame(frame(front,2.5),tracked:mac,sideFrame:frame(side,2.5),
+                       sideFit:fit(side,sideSpan,yaw,bridging:true))
+        check(body.scanStatus?.count==0,"bad times, missing detection, front and held fits rejected")
+        var blank=side
+        blank.mask=nil
+        body.scanFrame(frame(front,2.6),tracked:mac,sideFrame:frame(blank,2.6),sideFit:phone)
+        check(body.scanStatus?.count==0,"no depth without outline")
+        let duplicate=fixture(yaw:0,shoulders:sideSpan)
+        body.scanFrame(frame(front,2.7),tracked:mac,sideFrame:frame(duplicate,2.7),sideFit:phone)
+        check(body.scanStatus?.quality == .outline && body.scanStatus?.count==0,
+              "a frontal silhouette cannot pass as a profile merely by relabeling its yaw")
+        for (a,b) in [(3.0,3.0),(3.0,3.02),(3.03,3.0),(3.05,2.99),(3.10,3.1)] {
+            body.scanFrame(frame(front,a),tracked:mac,sideFrame:frame(side,b),sideFit:phone)
+        }
+        check(body.scanStatus?.count==2 && (body.scanStatus?.sideProgress ?? 0)>0,
+              "only new timestamps from both streams count")
+        body.scanFrame(frame(front,3.2),tracked:mac,sideFrame:frame(side,3.2,people:2),sideFit:phone)
+        check(body.scanStatus?.quality == .single && body.progress==0,"second phone subject resets both views")
+        var profile=ProfileTracker()
+        for i in 0..<14 {
+            let t=4+Double(i)/10
+            let lateral=frame(side,t-0.04)
+            let resolved=profile.update(lateral,tracked:nil,torsoRatio:1.50)
+            body.scanFrame(frame(front,t),tracked:mac,sideFrame:lateral,sideFit:resolved)
+            if i==12 {
+                check(body.scanStatus?.stage == .front && body.scanStatus?.count==13 && body.shape==nil,
+                      "paired waits for a full steady window")
+            }
+        }
+        check(body.calibrated && body.scanStatus==nil && !body.failed,"paired scan succeeds without turning")
+        let shape=body.shape!
+        check(shape.frontViews==14 && shape.sideViews==14,"paired observations match")
+        check(abs(shape.bands[17].z-0.86)<0.05 && abs(shape.bands[17].w-depth)<0.05,
+              "independent scale and profile angle recover width and depth")
+        check(shape.limbs[10].y>0.45,"lateral feet measured")
+        let saved=body.saved!
+        body.beginScan(paired:true)
+        for i in 0..<55 {body.scanFrame(frame(front,6+Double(i)/30),tracked:mac)}
+        check(body.scanStatus?.paired == true && body.saved==saved,"missing phone keeps prior shape")
+        body.scanFrame(frame(front,55),tracked:mac)
+        check(body.failed && body.saved==saved,"paired timeout preserves saved calibration")
+        body.beginScan(frontOnly:true,paired:true)
+        check(body.scanStatus?.paired == false && body.scanStatus?.frontOnly == true,"quick scan remains frontal")
+        for i in 0..<45 {body.scanFrame(frame(front,56+Double(i)/30),tracked:mac)}
+        check(body.shape?.sideViews==0 && body.scanStatus==nil,"explicit front-only needs no phone")
+    }
+
     static func main() throws {
+        pairedScan(frontSpan:140,sideSpan:88,yaw:1.52,depth:0.58)
+        pairedScan(frontSpan:88,sideSpan:140,yaw:-1.22,depth:0.73)
         let a=sweep(1,0.81,0.58),b=sweep(-1,1.08,0.79)
         check(b.bands[17].x>a.bands[17].x+0.06,"different fitted waist widths")
         check(b.bands[17].y>a.bands[17].y+0.06,"different fitted side depths")

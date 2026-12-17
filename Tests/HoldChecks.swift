@@ -149,6 +149,66 @@ import CoreVideo
             last=b
         }
     }
+    static func profile() {
+        let ratio:Float=1.62, top=V2(480,165)
+        let mask=make(250,150,kCVPixelFormatType_OneComponent8)
+        CVPixelBufferLockBaseAddress(mask,[])
+        let ptr=CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to:UInt8.self)
+        for y in 0..<150 {
+            for x in 0..<250 {
+                let half=y<27 ? 12:y<36 ? 7:17
+                ptr[y*CVPixelBufferGetBytesPerRow(mask)+x]=abs(x-120)<half && y>1 ? 255:0
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(mask,[])
+        func frame(_ i:Int,_ side:Float,span:Float=180,pair:Bool=false,eye:Float?=nil)->PoseFrame {
+            var j=[String:Landmark]()
+            func put(_ key:String,_ p:V2) {
+                j[key]=Landmark(x:Double(p.x)/1000,y:Double(p.y)/600,confidence:0.9)
+            }
+            for s:Float in [-1,1] where s==side || pair {
+                let name=s>0 ? "right_":"left_"
+                let offset=V2(pair ? -s*3:0,0)
+                put(name+"shoulder",top+offset)
+                put(name+"hip",top+offset+V2(0,span*ratio))
+            }
+            let head=eye.map{HeadBox(center:top-V2(0,0.59*span),size:V2(0.42,0.52)*span,yaw:$0,pitch:0)}
+            return PoseFrame(pixelBuffer:base,time:Double(i)/30,personCount:1,joints:j,mask:mask,head:head)
+        }
+        for side:Float in [-1,1] {
+            var p=ProfileTracker()
+            func update(_ f:PoseFrame)->TrackingFit? {p.update(f,tracked:nil,torsoRatio:ratio)}
+            let first=update(frame(0,side))!
+            check(abs(first.yaw-side*Float.pi/2)<0.01,"single side polarity")
+            check(simd_distance(first.projection.at(0,812),top+V2(0,180*ratio))<0.01,"hip registration")
+            for i in 1...20 {
+                let x=update(frame(i,side,pair:true,eye: -side*1.25))!
+                check(abs(x.yaw-first.yaw)<0.01,"head turn reversed camera side")
+                check(abs(simd_length(x.projection.right)*320-180)<0.01,"overlap shrank torso")
+            }
+            for (i,part) in ["hip","shoulder"].enumerated() {
+                let f=frame(21+i,side,eye:side)
+                let j=f.joints.filter{!$0.key.hasSuffix(part)}
+                let crop=PoseFrame(pixelBuffer:base,time:f.time,personCount:1,joints:j,mask:mask,head:f.head)
+                let x=update(crop)!
+                check(x.partial && !x.bridging && simd_distance(x.projection.origin,top)<6,"profile crop "+part)
+            }
+            var last:TrackingFit?
+            for i in 23...36 {
+                let f=frame(i,side,span:220,eye:side)
+                let j=f.joints.filter{!$0.key.hasSuffix("hip")}
+                last=update(PoseFrame(pixelBuffer:base,time:f.time,personCount:1,joints:j,mask:mask,head:f.head))
+            }
+            check(abs(simd_length(last!.projection.right)*320-220)<2,"cropped profile froze distance")
+            for i in 37...49 {last=update(frame(i,side,span:165,pair:true))}
+            check(abs(simd_length(last!.projection.right)*320-165)<2,"side distance recovery")
+            check(update(PoseFrame(pixelBuffer:base,time:1.7,personCount:2,joints:[:]))==nil,"profile multi")
+            check(update(frame(52,side,pair:true))==nil,"profile polarity crossed identity boundary")
+            check(update(frame(53,side,pair:true,eye:side)) != nil,"signed head cue at overlap")
+            check(update(PoseFrame(pixelBuffer:base,time:1.8,personCount:0,joints:[:],mask:mask))==nil,
+                  "unidentified mask kept an obsolete profile")
+        }
+    }
     static func publicCrop(_ folder:String) throws {
         let url=URL(fileURLWithPath:folder,isDirectory:true).appendingPathComponent("laptop720b.jpg")
         let image=CIImage(contentsOf:url)!
@@ -174,7 +234,7 @@ import CoreVideo
         }
     }
     static func main() throws {
-        testMotion(-1);testMotion(1);testGaps();transition()
+        testMotion(-1);testMotion(1);testGaps();transition();profile()
         if CommandLine.arguments.count>1 {try publicCrop(CommandLine.arguments[1])}
         print("PASS",count,"shoulder recovery and face continuity checks")
     }

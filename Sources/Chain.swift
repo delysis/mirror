@@ -113,9 +113,12 @@ extension Rig {
         let center=fitted+(projected-fitted)*clipped(0.22*(1-weight)+manual*0.50,0,0.45)
         let depth=sin(state.pitch)*state.spineLength
         let hipSize=k*state.hipScale
-        let pitch=state.pitch*0.45
+        let pitch=state.pelvicRock == nil ? state.pitch*0.45:0
         let compensate=atan2(sin(pitch)*sin(state.hipYaw),max(0.24,cos(state.hipYaw)))
-        let pelvisQ=Bone.rotation(state.hipRoll+compensate,state.hipYaw,pitch)
+        // Apply a measured rock about the pelvis's own left-right axis so
+        // the same motion projects correctly from either side.
+        let pelvisQ=Bone.rotation(state.hipRoll+compensate,state.hipYaw,pitch) *
+            simd_quatf(angle:state.pelvicRock ?? 0,axis:CameraPoint(1,0,0))
         let pelvis=Bone.basis(pelvisQ,CameraPoint(hipSize,k,k),pivot:root,
                               target:CameraPoint(center.x,center.y,depth),scale:k)
         transforms[130]=pelvis

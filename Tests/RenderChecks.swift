@@ -75,6 +75,7 @@ import ImageIO
     }
 
     static func main() throws {
+        if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {PairedChecks.run()}
         let args=CommandLine.arguments
         let resources=URL(fileURLWithPath:args[1],isDirectory:true)
         let fixtures=URL(fileURLWithPath:args[2],isDirectory:true)

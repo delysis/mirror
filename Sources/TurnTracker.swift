@@ -46,7 +46,7 @@ struct TurnTracker {
     private var previous:Tracked?
     mutating func reset() {previous = nil}
 
-    private struct Frame {
+    fileprivate struct Frame {
         let frame:PoseFrame
         let size:V2
         func point(_ key:String, _ minimum:Double = 0.28) -> V2? {
@@ -75,12 +75,12 @@ struct TurnTracker {
             let height=d/(cos(face.pitch)+0.44*sin(face.pitch))
             return height>8 && height.isFinite ? height:nil
         }
-        func skullScale(_ history:Tracked,_ scannedEyes:Float?) -> Float? {
+        func skullScale(orbitalRatio:Float?,maxillaRatio:Float?) -> Float? {
             var distances=[Float]()
-            if let ratio=history.orbitalRatio ?? scannedEyes,ratio>0.085,let orbits {
+            if let ratio=orbitalRatio,ratio>0.085,let orbits {
                 distances.append(orbits/ratio)
             }
-            if let ratio=history.maxillaRatio,ratio>0.09,let maxilla {
+            if let ratio=maxillaRatio,ratio>0.09,let maxilla {
                 distances.append(maxilla/ratio)
             }
             guard let first=distances.first else {return nil}
@@ -246,7 +246,7 @@ struct TurnTracker {
 
     /// Measurements from connected runs across the predicted upper chest.
     /// Pure background, a frame-filling mask, and detached slivers all fail.
-    private struct Chest {
+    fileprivate struct Chest {
         let center:V2
         let width:Float
         // Distance from the shoulder midpoint to the top of the shirt.
@@ -491,7 +491,7 @@ struct TurnTracker {
         // distance from foreshortening. Do this before interpreting a
         // narrower shoulder pair as rotation. All terms are absolute pixel
         // measurements, never incremental resizings of the previous frame.
-        let skull=data.skullScale(h,eyes)
+        let skull=data.skullScale(orbitalRatio:h.orbitalRatio ?? eyes,maxillaRatio:h.maxillaRatio)
         let rawSpan=pair.map{simd_length($0)*h.pairedRatio}
         let garment=chest.flatMap{ c in h.shirtRatio.map{c.width/$0} }
         let support=skull ?? (abs(faceSign)<0.28 ? headScale:nil)
@@ -819,5 +819,143 @@ struct TurnTracker {
         var result=f.mixed(with:old,alpha:a)
         result.gape=lerp(old.gape,f.gape,gain(dt,abs(f.gape-old.gape)>5 ? 0.013:0.026))
         return result
+    }
+}
+
+/// The second camera looks across a standing subject. In this view the two
+/// shoulders can occupy the same pixel. Recover scale from the long axis of
+/// the torso using proportions from the front camera, never its pixel size.
+struct ProfileTracker {
+    private struct State {
+        var size, origin, shaft:V2
+        var span, yaw:Float
+        var headHeight:Float?
+        var time, observed:Double
+    }
+    private var prior:State?
+    mutating func reset() { prior=nil }
+
+    mutating func update(_ f:PoseFrame, tracked:TrackingFit?, torsoRatio:Float?) -> TrackingFit? {
+        guard f.personCount<=1, f.time.isFinite else {reset();return nil}
+        let size=V2(Float(f.width),Float(f.height))
+        if let p=prior, p.size != size || f.time<=p.time || f.time-p.time>0.48 {reset()}
+        let data=TurnTracker.Frame(frame:f,size:size)
+        let ratio=torsoRatio.flatMap{(1.0...2.2).contains($0) ? $0:nil} ?? 503/320
+        let l=data.point("left_shoulder",0.34), r=data.point("right_shoulder",0.34)
+        let a=data.point("left_hip",0.34), b=data.point("right_hip",0.34)
+        func midpoint(_ x:V2?,_ y:V2?) -> V2? {
+            if let x, let y {return (x+y)*0.5}
+            return x ?? y
+        }
+        let shoulder=midpoint(l,r) ?? data.point("neck",0.48)
+        let hip=midpoint(a,b) ?? data.point("root",0.48)
+        let ears=midpoint(data.point("left_ear"),data.point("right_ear"))
+        let head=ears
+            ?? f.head?.center ?? midpoint(data.point("left_eye"),data.point("right_eye"))
+        let measured=shoulder != nil && hip != nil && f.personCount==1
+        var origin:V2, shaft:V2, span:Float
+        if let shoulder,let hip,measured {
+            origin=shoulder
+            shaft=hip-shoulder
+            span=simd_length(shaft)/ratio
+        } else if let p=prior, f.time-p.observed<0.65 {
+            shaft=p.shaft
+            span=p.span
+            // A head turn changes the face box. Only resize a cropped trunk
+            // if the visible vertical joint baseline independently agrees.
+            if let head,let height=f.head?.size.y,let fraction=p.headHeight,
+               let anchor=shoulder ?? hip {
+                let scale=height/fraction
+                let check=(anchor.y-head.y)/(shoulder != nil ? 0.59:ratio+0.59)
+                if (0.60...1.65).contains(scale/span),abs(check-scale)<0.11*scale {
+                    shaft *= scale/span
+                    span=scale
+                }
+            }
+            origin=shoulder ?? hip.map{$0-shaft} ?? p.origin
+        } else if let shoulder,let head {
+            // A cropped pelvis still leaves the neck-to-ear baseline. Its
+            // initial estimate must be supported by a connected chest below.
+            span=(shoulder.y-head.y)/0.59
+            origin=shoulder
+            shaft=V2(0,span*ratio)
+        } else if let hip,let head {
+            span=(hip.y-head.y)/(ratio+0.59)
+            shaft=V2(0,span*ratio)
+            origin=hip-shaft
+        } else {return nil}
+        guard span.isFinite,span>35,span<min(size.x,size.y)*1.42,
+              shaft.y>0.72*simd_length(shaft) else {return nil}
+        let u = -perpendicular(unit(shaft))
+        let spread:Float? = l.flatMap { left in r.map{abs(simd_dot(left-$0,u))/span} }
+        if let spread,spread>0.68 {
+            reset()
+            return f.personCount==1 && tracked?.bridging==false ? tracked:nil
+        }
+        if let p=prior,simd_distance(p.origin,origin)>0.85*span ||
+           !(0.58...1.72).contains(span/p.span) {reset()}
+        let old=prior
+        let face=data.facing(u,span:span)
+        let near=data.nearSide()
+        let depth=f.spatial.flatMap { s -> Float? in
+            guard s.quality>0.35,(0...0.23).contains(f.time-s.time),
+                  abs(s.torsoYaw)>0.75,simd_distance(s.shoulders,origin)<0.31*span,
+                  simd_distance(s.hips,origin+shaft)<0.35*span else {return nil}
+            return s.torsoYaw
+        }
+        // Resolve polarity once. An isolated head turn or a detector swap
+        // on the far shoulder cannot reverse an established camera side.
+        let sign:Float
+        if let old {sign=old.yaw}
+        else if let depth {sign=depth}
+        else if abs(near)>0.9 {sign=near}
+        else if abs(face)>0.42 {sign=face}
+        else if let ears,let nose=data.point("nose",0.38),
+                abs(simd_dot(nose-ears,u))>0.245*span {sign=simd_dot(nose-ears,u)}
+        else if let tracked,!tracked.bridging,abs(tracked.yaw)>0.85 {sign=tracked.yaw}
+        else {return nil}
+
+        var bridge=false
+        if !measured {
+            guard f.personCount==1 || (old != nil && head != nil) else {return nil}
+            let across=u*span
+            guard let chest=Silhouette.read(f.mask,size:size,{ mask -> TurnTracker.Chest? in
+                guard let c=TurnTracker.Chest.sample(mask,at:origin,across:across),
+                      (0.38...1.21).contains(c.width/span),
+                      simd_distance(c.center,origin)<0.32*span else {return nil}
+                if shoulder==nil && hip==nil && !c.supportsProfile(mask,at:c.center,across:across) {return nil}
+                return c
+            }) else {return nil}
+            if shoulder==nil {
+                origin=chest.midpoint(u,span,0.135) ?? chest.center
+                if let hip {shaft=hip-origin}
+            }
+            // Outline-only continuity is short and cannot refresh itself.
+            bridge=(shoulder==nil && hip==nil) || head==nil
+            if bridge, old.map({f.time-$0.observed>0.32}) ?? true {return nil}
+        }
+        // Near 90 degrees the projected separation is dominated by landmark
+        // noise. Suppress this floor before resolving a genuine oblique turn.
+        let cosine=spread.map{$0*clipped(($0-0.09)/0.18,0,1)} ?? 0
+        var yaw=acos(cosine)*(sign>0 ? 1:-1)
+        if let old {
+            let dt=f.time-old.time
+            func gain(_ tau:Double)->Float {Float(1-exp(-dt/tau))}
+            let fast=simd_distance(origin,old.origin)>span*0.065
+            origin=old.origin+(origin-old.origin)*gain(fast ? 0.02:0.055)
+            let alpha=gain(abs(span-old.span)>0.07*span ? 0.038:0.12)
+            span=old.span+(span-old.span)*alpha
+            shaft=old.shaft+(shaft-old.shaft)*alpha
+            yaw=old.yaw+(yaw-old.yaw)*gain(0.11)
+        }
+        var headHeight=old?.headHeight
+        if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {
+            headHeight=box.size.y/span
+        }
+        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,headHeight:headHeight,time:f.time,
+                    observed:bridge ? (old?.observed ?? f.time):f.time)
+        let q=Projection(origin:origin,right: -perpendicular(unit(shaft))*(span/320),down:shaft/503)
+        return TrackingFit(projection:q,joints:f.joints,yaw:yaw,partial:!measured,
+                           bridging:bridge,opacity:bridge ? 0.75:1,face:f.face,head:f.head)
     }
 }

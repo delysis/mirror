@@ -197,15 +197,15 @@ struct PersonalFit {
     }
     /// Run after turn tracking so side views can use its recovered frontal
     /// scale. Keep the previous profile until every requested stage succeeds.
-    mutating func beginScan(frontOnly:Bool = false) {
+    mutating func beginScan(frontOnly:Bool = false,paired:Bool = false) {
         cancelCalibration()
         previous=nil
-        sweep=BodyScan(frontOnly:frontOnly)
+        sweep=BodyScan(frontOnly:frontOnly,paired:paired)
         progress=0
     }
-    mutating func scanFrame(_ f:PoseFrame,tracked:TrackingFit?) {
+    mutating func scanFrame(_ f:PoseFrame,tracked:TrackingFit?,sideFrame:PoseFrame? = nil,sideFit:TrackingFit? = nil) {
         guard sweep != nil else {return}
-        if let result=sweep?.consume(f,tracked:tracked) {
+        if let result=sweep?.consume(f,tracked:tracked,sideFrame:sideFrame,sideFit:sideFit) {
             let shape=result.shape
             let candidate=Profile(version:2,breadth:result.breadth,depth:result.depth,
                 envelope:shape.shoulderWidth,eyes:result.eyes,height:shape.torsoLength,shape:shape)

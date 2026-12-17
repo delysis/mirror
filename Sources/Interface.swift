@@ -283,6 +283,56 @@ private struct Adjustments: View {
     }
 }
 
+private struct StandingBar:View {
+    @ObservedObject var s:Session
+    @State private var index=0
+    private let cues=[
+        ("Ground","Feel both feet. Let your knees stay easy."),
+        ("Crown","Let your crown rise and your shoulders settle."),
+        ("Breath","Let the lower ribs move with an ordinary breath."),
+        ("Ease","Use half the effort. Is there more room to breathe?")
+    ]
+    private func measure(_ name:String,_ angle:Float?,_ help:String,level:Bool=false)->some View {
+        let d=angle.map{Int(($0*180 / .pi).rounded())}
+        let value=d.map{n in
+            if n==0 {return "0°"}
+            if level {return (n>0 ? "R↑":"L↑")+String(abs(n))+"°"}
+            return (n>0 ? "+":"−")+String(abs(n))+"°"
+        } ?? "—"
+        return VStack(alignment:.leading,spacing:4) {
+            Text(name).font(.system(size:11,weight:.medium)).foregroundStyle(boneWhite.opacity(0.8))
+            Text(value).font(.system(size:14,weight:.medium,design:.monospaced))
+                .foregroundStyle(d==nil ? boneWhite.opacity(0.46):patina)
+        }.frame(width:57,alignment:.leading)
+            .accessibilityElement(children:.combine).help(help)
+    }
+    var body:some View {
+        let reading=s.stanceReading
+        HStack(spacing:11) {
+            HStack(spacing:5) {
+                Image(systemName:"figure.stand")
+                Text(cues[index].0)
+            }.frame(width:80).font(.system(size:13,weight:.medium)).foregroundStyle(brass)
+            Tool("chevron.left","Previous standing cue • ←"){index=max(0,index-1)}
+                .disabled(index==0).keyboardShortcut(.leftArrow,modifiers:[])
+            Text(cues[index].1).font(.system(size:17,design:.serif)).foregroundStyle(boneWhite)
+                .lineLimit(2).minimumScaleFactor(0.86).multilineTextAlignment(.center)
+                .frame(maxWidth:.infinity)
+            Tool(index==cues.count-1 ? "arrow.counterclockwise":"chevron.right",
+                 "Next standing cue • →"){index=(index+1)%cues.count}
+                .keyboardShortcut(.rightArrow,modifiers:[])
+            Divider().frame(height:30)
+            measure("Hips",reading.level,"Higher hip in the front view",level:true)
+            if s.dual {
+                measure(reading.relative ? "Δ Lean":"Lean",reading.lean,"Shoulder over hip in profile • Positive is forward • Δ from scan")
+                measure(reading.relative ? "Δ Head":"Head",reading.head,"Ear over shoulder in profile • Positive is forward • Δ from scan")
+                measure("Δ Rock",reading.rock,"Change in side-view waistband angle since scan • Positive is front down")
+            }
+            Tool("xmark","Close standing check • D"){s.stance=false}
+        }.padding(.horizontal,16).frame(height:62).background(midnight)
+    }
+}
+
 private struct CameraPane:View {
     let renderer:Renderer
     @ObservedObject var stream:Session
@@ -402,7 +452,7 @@ struct MirrorInterface:View {
                         .font(.system(size:12,weight:.medium))
                 }.frame(width:78,height:32)
             }.buttonStyle(ToolStyle(active:s.progress != nil || s.calibrated))
-                .help(s.progress != nil ? "Cancel calibration • K" : "Front, side, then front again • K   /   Front only • Q")
+                .help(s.progress != nil ? "Cancel calibration • K" : s.dual ? "Face the Mac • Side camera at hip height • K for both angles • Q for front only":"Front, side, then front again • K   /   Front only • Q")
                 .keyboardShortcut("k",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil)
             Button(""){s.calibrate(frontOnly:true)}.frame(width:0,height:0).opacity(0)
                 .keyboardShortcut("q",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil || s.progress != nil)
@@ -414,6 +464,8 @@ struct MirrorInterface:View {
                 .keyboardShortcut("g",modifiers:[])
             Tool("slider.horizontal.3","Registration and camera light • A",active:tuning){tuning.toggle()}
                 .keyboardShortcut("a",modifiers:[]).popover(isPresented:$tuning,arrowEdge:.bottom) {Adjustments(s:s)}
+            Tool("figure.stand","Standing check • D",active:s.stance){s.stance.toggle()}
+                .keyboardShortcut("d",modifiers:[]).disabled(s.practice != nil)
             Tool("iphone",s.dual ? "Remove the iPhone view • U":"Add iPhone via Continuity Camera • U",active:s.dual){s.togglePhone()}
                 .keyboardShortcut("u",modifiers:[]).disabled(s.held && !s.dual)
             Button {s.startOrStop()} label: {
@@ -442,22 +494,22 @@ struct MirrorInterface:View {
     @ViewBuilder private var scanDisplay:some View {
         if let scan=s.scanStatus {
             let step:Int=scan.stage == .front ? 0:scan.stage == .side ? 1:2
-            let labels=scan.frontOnly ? ["Front"]:["Front","Side","Return"]
+            let labels=scan.paired ? ["Mac","iPhone"]:scan.frontOnly ? ["Front"]:["Front","Side","Return"]
             HStack(spacing:16) {
                 ForEach(labels.indices,id:\.self) { i in
                     VStack(spacing:7) {
                         HStack(spacing:5) {
-                            Image(systemName:i<step ? "checkmark":i==1 ? "rotate.3d":"person.fill")
+                            Image(systemName:scan.paired ? (i==0 ? "laptopcomputer":"iphone"):i<step ? "checkmark":i==1 ? "rotate.3d":"person.fill")
                             Text(labels[i]).fontWeight(.medium).fixedSize()
                         }
                         ZStack(alignment:.leading) {
                             Capsule().fill(.white.opacity(0.15)).frame(width:84,height:3)
-                            Capsule().fill(patina).frame(width:84*(i<step ? 1:i==step ? scan.stageProgress:0),height:3)
+                            Capsule().fill(patina).frame(width:84*(scan.paired && i==1 ? scan.sideProgress:i<step ? 1:i==step ? scan.stageProgress:0),height:3)
                         }
-                    }.foregroundStyle(i==step ? boneWhite:i<step ? patina:boneWhite.opacity(0.44))
+                    }.foregroundStyle(scan.paired || i==step ? boneWhite:i<step ? patina:boneWhite.opacity(0.44))
                 }
                 Divider().frame(height:28)
-                Text(scan.quality == .capturing ? "Hold":scan.quality.rawValue.capitalized)
+                Text(scan.quality == .capturing ? "Hold":scan.paired && scan.quality == .turn ? "Profile":scan.quality.rawValue.capitalized)
                     .foregroundStyle(patina).fontWeight(.medium).frame(width:66)
             }.font(.system(size:13)).fixedSize().padding(.horizontal,20).padding(.vertical,14)
                 .background(midnight.opacity(0.93),in:RoundedRectangle(cornerRadius:14))
@@ -535,7 +587,10 @@ struct MirrorInterface:View {
             if !quiet {header;seam.frame(height:1)}
             surface
             if let p=s.practice {ScoreBar(s:s,p:p)}
-            else if !quiet {seam.frame(height:1);footer}
+            else if !quiet {
+                if s.stance && s.running {seam.frame(height:1);StandingBar(s:s)}
+                seam.frame(height:1);footer
+            }
         }
         .background(midnight).ignoresSafeArea()
         .preferredColorScheme(.dark)

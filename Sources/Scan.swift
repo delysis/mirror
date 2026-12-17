@@ -13,6 +13,8 @@ struct ScanStatus {
     let stageProgress: Double
     let count: Int
     let frontOnly: Bool
+    let paired: Bool
+    let sideProgress: Double
 }
 
 private func median(_ values:[Float]) -> Float? {
@@ -235,69 +237,65 @@ private struct ScanSample {
 
 struct BodyScan {
     let frontOnly:Bool
+    let paired:Bool
     private var phase:ScanStage = .front
     private var quality:ScanQuality = .searching
     private var started:Double?
-    private var recent:ScanSample?
+    private var recent:ScanSample?, recentSide:ScanSample?
     private var front=[ScanSample](), side=[ScanSample](), current=[ScanSample]()
     private(set) var failed=false
-    private var lastTime:Double?
+    private var lastTime:Double?, lastSideTime:Double?
     private var lastPerson:Double?
     private var duration:Double {phase == .returning ? 0.78:phase == .front ? 1.25:1.12}
     private var minimum:Int {phase == .returning ? 7:phase == .front ? 11:9}
-    private var fraction:Double {
-        guard let a=current.first,let b=current.last else {return 0}
-        return min(1,Double(current.count)/Double(minimum),(b.time-a.time)/duration)
+    private func fraction(_ samples:[ScanSample]) -> Double {
+        guard let a=samples.first,let b=samples.last else {return 0}
+        return min(1,Double(samples.count)/Double(minimum),(b.time-a.time)/duration)
     }
     var progress:Double {
-        if frontOnly {return fraction}
+        if paired {return min(fraction(current),fraction(side))}
+        if frontOnly {return fraction(current)}
         let index:Double=phase == .front ? 0:phase == .side ? 1:2
-        return (index + fraction)/3
+        return (index + fraction(current))/3
     }
     var status:ScanStatus {
-        ScanStatus(stage:phase,quality:quality,stageProgress:fraction,count:current.count,frontOnly:frontOnly)
+        ScanStatus(stage:phase,quality:quality,stageProgress:fraction(current),count:current.count,
+                   frontOnly:frontOnly,paired:paired,sideProgress:paired ? fraction(side):0)
     }
-    init(frontOnly:Bool) {self.frontOnly=frontOnly}
+    init(frontOnly:Bool,paired:Bool = false) {
+        self.frontOnly=frontOnly
+        self.paired=paired && !frontOnly
+    }
 
+    private mutating func clearWindow() {
+        current.removeAll(keepingCapacity:true)
+        if paired {side.removeAll(keepingCapacity:true)}
+    }
+    private mutating func resetSubject() {
+        front.removeAll(); side.removeAll(); current.removeAll()
+        phase = .front; recent=nil; recentSide=nil; lastPerson=nil
+    }
     private mutating func reject(_ reason:ScanQuality,at t:Double) {
         quality=reason
-        if let prior=current.last,t-prior.time>0.45 {current.removeAll(keepingCapacity:true)}
+        if let prior=current.last,t-prior.time>0.45 {clearWindow()}
     }
-    mutating func consume(_ f:PoseFrame, tracked pose:TrackingFit?) -> ScanResult? {
-        guard !failed else {return nil}
-        let t=f.time
-        if !t.isFinite {failed=true;return nil}
-        if let lastTime, t<=lastTime {return nil}
-        lastTime=t
-        if started == nil {started=t}
-        if t-(started ?? t)>45 {failed=true;return nil}
-        if f.personCount>1 {
-            // Never combine evidence across two occupants. Require a fresh sweep.
-            front.removeAll(); side.removeAll(); current.removeAll()
-            phase = .front; recent=nil
-            reject(.single,at:t)
-            return nil
-        }
-        guard let pose, pose.opacity>0.94, f.mask != nil else {
-            if let seen=lastPerson,t-seen>1.50 {
-                // A new subject may enter after an empty room. Do not
-                // combine that person's sections with the first view.
-                front.removeAll(); side.removeAll(); current.removeAll()
-                phase = .front; recent=nil
-            }
-            reject(.searching,at:t)
-            return nil
-        }
-        lastPerson=t
+
+    // A side camera has its own pixel scale and orientation. Normalize in
+    // that view before comparing silhouettes or combining atlas sections.
+    private mutating func sample(_ f:PoseFrame,_ pose:TrackingFit,sideways:Bool,at t:Double) -> ScanSample? {
         let p=pose.projection, span=simd_length(p.right)*320
         guard span.isFinite,span>=70 else {reject(.closer,at:t);return nil}
         let width=Float(f.width),height=Float(f.height)
+        let vertical=simd_dot(p.down,perpendicular(unit(p.right)))
         guard p.origin.x>0.48*span,p.origin.x<width-0.48*span,
-              p.origin.y>=0.18*span,p.origin.y<height-0.29*span else {reject(.center,at:t);return nil}
-        let sideways = phase == .side
+              p.origin.y>=0.18*span,p.origin.y<height-0.29*span,
+              vertical.isFinite,vertical>0 else {reject(.center,at:t);return nil}
         let yaw=abs(pose.yaw)
         if sideways {
-            guard yaw>0.91 else {reject(.turn,at:t);return nil}
+            // Unlike a turning subject, the phone can establish a lateral
+            // observation directly, without a bridged pose or oblique start.
+            guard yaw>0.91, !paired || ((1.13...2.01).contains(yaw) && !pose.bridging)
+            else {reject(.turn,at:t);return nil}
         } else {
             guard yaw<0.26, abs(f.face?.yaw ?? f.head?.yaw ?? 0)<0.53,
                   !pose.bridging,f.personCount==1 else {reject(.front,at:t);return nil}
@@ -307,39 +305,94 @@ struct BodyScan {
             guard let m else {return nil}
             return ScanSample.capture(f,pose,m,side:sideways)
         }) else {reject(.outline,at:t);return nil}
-        if let ref=front.first {
+        return x
+    }
+
+    private static func moving(_ x:ScanSample,_ last:ScanSample?) -> Bool {
+        guard let last,(0...0.44).contains(x.time-last.time) else {return false}
+        let dt=Float(max(x.time-last.time,0.016))
+        return simd_distance(last.origin,x.origin)>x.span*(0.028+0.41*dt) ||
+            abs(last.span/x.span-1)>0.034+0.34*dt || abs(last.yaw-x.yaw)>0.058+0.73*dt
+    }
+    private static func drifted(_ x:ScanSample,_ first:ScanSample?) -> Bool {
+        guard let first else {return false}
+        return abs(x.span/first.span-1)>0.105 || simd_distance(first.origin,x.origin)>x.span*0.15 ||
+            abs(first.yaw-x.yaw)>0.235
+    }
+
+    mutating func consume(_ f:PoseFrame,tracked pose:TrackingFit?,sideFrame:PoseFrame? = nil,
+                          sideFit:TrackingFit? = nil) -> ScanResult? {
+        guard !failed else {return nil}
+        let t=f.time
+        if !t.isFinite {failed=true;return nil}
+        if let lastTime, t<=lastTime {return nil}
+        lastTime=t
+        if started == nil {started=t}
+        if t-(started ?? t)>45 {failed=true;return nil}
+        if f.personCount>1 || (paired && (sideFrame?.personCount ?? 0)>1) {
+            // Never combine evidence across two occupants. Require a fresh sweep.
+            resetSubject()
+            reject(.single,at:t)
+            return nil
+        }
+        guard let pose,pose.opacity>0.94,f.mask != nil else {
+            if let seen=lastPerson,t-seen>1.50 {resetSubject()}
+            reject(.searching,at:t)
+            return nil
+        }
+        lastPerson=t
+        var y:ScanSample?
+        if paired {
+            // Both clocks use host uptime. A slower phone frame may accompany
+            // several Mac callbacks, but can contribute to only one pair.
+            guard let phone=sideFrame,abs(phone.time-t)<=0.15,phone.personCount==1,
+                  let sideFit,sideFit.opacity>0.94,phone.mask != nil else {
+                reject(.searching,at:t)
+                return nil
+            }
+            if let lastSideTime,phone.time<=lastSideTime {return nil}
+            lastSideTime=phone.time
+            guard let lateral=sample(phone,sideFit,sideways:true,at:t) else {return nil}
+            y=lateral
+        }
+        let sideways = phase == .side
+        guard let x=sample(f,pose,sideways:sideways,at:t) else {return nil}
+        if let y {
+            // A second frontal image can lose all its broad shoulder rows
+            // to the profile width cap while retaining a narrow chest row.
+            // Require actual overlap through the shoulder girdle.
+            let overlap=(4...7).filter{x.sections[$0] != nil && y.sections[$0] != nil}
+            guard overlap.count>=2 else {reject(.outline,at:t);return nil}
+            if let a=y.shoulders,let b=x.shoulders,a/b>0.90 {reject(.turn,at:t);return nil}
+        } else if let ref=front.first {
             guard (0.73...1.32).contains(x.span/ref.span) else {reject(.center,at:t);return nil}
             if let a=x.shoulders, let b=ref.shoulders {
                 if sideways && a/b>0.90 {reject(.turn,at:t);return nil}
                 if phase == .returning && abs(a/b-1)>0.21 {reject(.front,at:t);return nil}
             }
         }
-        defer {recent=x}
-        if let last=recent, (0...0.44).contains(t-last.time) {
-            let dt=Float(max(t-last.time,0.016))
-            if simd_distance(last.origin,x.origin)>span*(0.028+0.41*dt) ||
-                abs(last.span/x.span-1)>0.034+0.34*dt || abs(last.yaw-x.yaw)>0.058+0.73*dt {
-                reject(.steady,at:t)
-                return nil
-            }
+        defer {recent=x;recentSide=y}
+        if Self.moving(x,recent) || y.map({Self.moving($0,recentSide)}) == true {
+            reject(.steady,at:t)
+            return nil
         }
-        if let prev=current.last,t-prev.time>0.45 {current.removeAll(keepingCapacity:true)}
-        if let first=current.first {
-            if abs(x.span/first.span-1)>0.105 || simd_distance(first.origin,x.origin)>span*0.15 ||
-                abs(first.yaw-x.yaw)>0.235 {
-                current.removeAll(keepingCapacity:true)
-                quality = .steady
-                return nil
-            }
+        if let prev=current.last,t-prev.time>0.45 {clearWindow()}
+        if let y,let prev=side.last,y.time-prev.time>0.45 {clearWindow()}
+        if Self.drifted(x,current.first) || y.map({Self.drifted($0,side.first)}) == true {
+            clearWindow()
+            quality = .steady
+            return nil
         }
         quality = .capturing
         if let prev=current.last,t-prev.time<0.016 {return nil}
+        if let y,let prev=side.last,y.time-prev.time<0.016 {return nil}
         current.append(x)
-        guard fraction>=1 else {return nil}
+        if let y {side.append(y)}
+        guard fraction(current)>=1, !paired || fraction(side)>=1 else {return nil}
         switch phase {
         case .front:
             front=current
-            if frontOnly {return finish()}
+            if frontOnly || paired {return finish()}
             phase = .side
         case .side:
             side=current
@@ -358,27 +411,40 @@ struct BodyScan {
     private mutating func finish() -> ScanResult? {
         // Robust per-feature estimates leave missing rows missing. A high
         // dropout rate or a large median absolute deviation is not a scan.
-        func measured(_ samples:[ScanSample],_ feature:(ScanSample)->Float?) -> Float? {
-            let values=samples.compactMap(feature)
-            guard values.count>=max(4,samples.count/3),let value=median(values),
+        func consensus(_ values:[Float],of count:Int) -> Float? {
+            guard values.count>=max(4,count/3),let value=median(values),
                   let mad=median(values.map{abs($0-value)}),mad<max(0.025,0.095*value) else {return nil}
             return value
+        }
+        func measured(_ samples:[ScanSample],_ feature:(ScanSample)->Float?) -> Float? {
+            consensus(samples.compactMap(feature),of:samples.count)
         }
         func thickness(_ a:Float?,_ b:Float?,yaw:Float) -> Float? {
             // An elliptical cross-section at angle θ projects to a squared
             // diameter W² cos²θ + D² sin²θ. A true lateral view needs no
             // hidden opposite-side width to recover its depth.
             guard let b,abs(yaw)>0.91 else {return nil}
-            if abs(yaw)>1.40 {return b}
+            if abs(cos(yaw))<0.17 {return b}
             guard let a else {return nil}
             let d2=(b*b-a*a*cos(yaw)*cos(yaw))/(sin(yaw)*sin(yaw))
             guard d2>0.04,d2<2.25 else {return nil}
             return sqrt(d2)
         }
+        // Use the simultaneous width for foreshortening. A row observed
+        // at different times by the two cameras cannot count as a pair.
+        func depth(_ width:Float?,_ feature:(ScanSample)->Float?) -> Float? {
+            if !paired {return measured(side){thickness(width,feature($0),yaw:$0.yaw)}}
+            guard width != nil else {return nil}
+            let values=zip(front,side).compactMap { f,s -> Float? in
+                guard let w=feature(f) else {return nil}
+                return thickness(w,feature(s),yaw:s.yaw)
+            }
+            return consensus(values,of:front.count)
+        }
         var bands=[SIMD4<Float>]()
         for i in 0..<33 {
             let w=measured(front){$0.sections[i]}
-            let d=measured(side){thickness(w,$0.sections[i],yaw:$0.yaw)}
+            let d=depth(w){$0.sections[i]}
             let envelope:Float
             if i>=6 && i<12,let w,w<1.17 {envelope=AtlasEnvelope.core[i]}
             else {envelope=AtlasEnvelope.width[i]}
@@ -410,13 +476,13 @@ struct BodyScan {
             limbs.append(SIMD4<Float>(k,length ?? 0,width ?? 0,a))
         }
         let headWidth=measured(front){$0.headWidth}
-        let depth=measured(side){thickness(headWidth,$0.headWidth,yaw:$0.yaw)}
+        let headDepth=depth(headWidth){$0.headWidth}
         let length=measured(front){$0.torsoLength}
         func span(_ range:ClosedRange<Int>)->Float? {
             median(range.compactMap{bands[$0].z>0 ? bands[$0].z:nil})
         }
         let shape=ScanShape(bands:bands,limbs:limbs,frontViews:front.count,sideViews:side.count,
-            headWidth:headWidth,headHeight:measured(front){$0.headHeight},headDepth:depth,
+            headWidth:headWidth,headHeight:measured(front){$0.headHeight},headDepth:headDepth,
             neckWidth:measured(front){$0.neck},shoulderWidth:measured(front){$0.shoulders},
             chestWidth:span(8...12),waistWidth:span(15...19),hipWidth:span(22...26),torsoLength:length)
         guard shape.valid else {failed=true;return nil}

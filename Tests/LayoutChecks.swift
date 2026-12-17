@@ -100,6 +100,7 @@ import Metal
                 let f=s.exposure.frame!
                 s.transition(.off)
                 s.togglePhone()
+                s.stance=true
                 let phone=s.phone!
                 s.transition(.live)
                 phone.transition(.live)
@@ -121,6 +122,7 @@ import Metal
                 print("PASS independent feeds, joined display, freeze and interruption")
             }
             if tag=="scan" {
+                s.stance=false
                 let phone=s.phone!
                 s.togglePhone()
                 precondition(phone.state == .off && !phone.hasFrame && s.hasFrame)
