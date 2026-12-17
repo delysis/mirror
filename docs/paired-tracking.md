@@ -1,0 +1,51 @@
+# One body, two views
+
+**Next-build requirement · Mirror 9 baseline**
+
+A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
+
+## Rotation failure
+
+In the live session, the wearer reported unstable anatomy on rotation. The saved arms-crossed frame documents a different issue, a forward lumbar curve in the phone view. It does not establish the size or timing of a rotation error.
+
+In Mirror 9, each [session](../Sources/Session.swift) fits its own trunk. [StandingSample](../Sources/Standing.swift) then restricts which observations can contribute to the paired stance and pelvic correction. The [synthetic replay](mirror-9-rotation.csv) called the compiled Mirror 9 posture check with known angles and all four shoulder and hip markers visible. With cameras 90° apart, placing the phone on either side gave the same result. This isolates the angle cutoffs from detector noise.
+
+| Turn | Mac yaw magnitude | Phone yaw magnitude | Eligible for paired stance |
+|---:|---:|---:|:---|
+| 0° | 0° | 90° | Both |
+| 25° | 25° | 65° | Both |
+| 28° | 28° | 62° | Both |
+| 29° | 29° | 61° | Mac only |
+| 30° | 30° | 60° | Mac only |
+| 38° | 38° | 52° | Mac only |
+| 39° | 39° | 51° | Neither |
+| 45° | 45° | 45° | Neither |
+| 60° | 60° | 30° | Neither |
+
+The phone check requires yaw magnitude above 1.08 radians. The Mac check requires less than 0.68 radians. The first cutoff is about 28.1° into this turn and the second is about 39.0°. Both cameras can still be drawing anatomy when the paired correction loses its inputs. [ProfileTracker](../Sources/TurnTracker.swift) also hands off when projected shoulder separation exceeds 68% of its estimated span. A visible skeleton in both panes tells us little about agreement.
+
+## What the scan establishes
+
+- Keep one subject model. Save bone lengths in a common unit, hip joint spacing, shoulder and trunk proportions, head dimensions and body contours. Record uncertainty and coverage for each measurement. Only a successful new calibration replaces these proportions.
+- Estimate each camera’s projection, orientation and position relative to a common frame. Use available lens calibration, then check projections against corresponding landmarks across poses. If the stationary pose leaves the geometry ambiguous, collect a small turn and return. Keep absolute distance in body-relative units unless a metric reference is available.
+- Keep camera placement separate from body shape. If the phone moves, reject its inconsistent observations until its placement is recovered. Preserve the subject model.
+
+## What changes during motion
+
+1. **Time.** Pair observations using capture timestamps mapped to a common clock. Estimate residual wireless delay from shared motion. The current [capture callback](../Sources/Camera.swift) uses delivery time. A fresh arrival can still show an earlier pose. Buffer briefly, reject stale or repeated observations, and count each image once.
+2. **Pose.** Maintain one persistent 3D root position, orientation, joint rotations and velocities. Predict from recent motion over the measured interval. Fit the projected joints and body outlines to both cameras together. Weight each observation by visibility, confidence, timing and agreement. Use a robust loss so one mistaken landmark has limited influence.
+3. **Constraints.** Preserve bone lengths, shared joint centers, anatomical left and right, and connected vertebrae. Bound joint movement and penalize implausible acceleration. Allow independent head, jaw, shoulder girdle, chest and pelvis movement. Estimate the curve of the back from unobstructed contour samples with the scanned tissue depth. Reject arm and clothing edges that conflict with other views.
+4. **Occlusion.** If one view loses a joint, keep the other view and connected bones in the solve. With neither view observing it, allow a short bounded prediction, reduce confidence, then hold or fade the unsupported part. Reacquire smoothly. Never let the previous subject’s state attach to another person.
+5. **Display.** Project the same solved pose at the same time into both panes. Mirror each completed image once. Keep diagnostic landmarks independent of the fitted model. Report contribution and residual per camera so a visible but unused camera is detectable.
+
+## Acceptance checks
+
+| Replay or live check | Required behavior |
+|---|---|
+| Turn from 0° to 90° and back, phone on either side, then repeat at an oblique placement | No switch in body identity, left/right reversal, scale step or loss of a usable observation solely because of yaw. Inspect 28°, 29°, 38°, 39° and 45° explicitly. |
+| Rotate hips under a still chest, then reverse the roles | Both panes agree on which segment moved and in which direction. Keep shift, roll, tilt and turn distinct. |
+| Cross arms, raise them, then bend forward with the Mac hips cropped | Preserve torso and skull dimensions. Follow the back in profile and foreshorten the frontal torso. |
+| Hide one shoulder or hip in one camera, delay the phone, disconnect and reconnect | The other camera continues to constrain visible joints. Old frames cannot pull the body back to a previous pose. |
+| Step away and back repeatedly for one minute | Return to the starting projection at the same position. The stored proportions stay unchanged. |
+
+For synthetic replays, log the known and recovered joint angles, projected landmark error in fractions of shoulder span, bone-length drift and worst frame-to-frame jumps. Compare against Mirror 9 on identical observations. Check that both pane renders reference one pose sample. For the live check, freeze the first mismatch and compare the raw rings with each projection. Keep personal camera frames out of the repository.
