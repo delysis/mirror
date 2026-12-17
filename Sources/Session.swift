@@ -46,7 +46,10 @@ struct GuideReading {
 }
 
 final class Session:ObservableObject {
-    private let camera=MirrorCamera()
+    private let camera:MirrorCamera
+    private let source:CameraSource
+    @Published private(set) var phone:Session?
+    var dual:Bool {phone != nil}
     private var tracker=Registration()
     private var turns=TurnTracker()
     private var motion=Motion()
@@ -60,7 +63,7 @@ final class Session:ObservableObject {
     @Published private(set) var state:CameraState = .off
     @Published private var match:Match?
     @Published var plate:Plate = .radiant {
-        didSet { if plate != oldValue {focus=nil;dragStart=nil} }
+        didSet { if plate != oldValue {focus=nil;dragStart=nil;phone?.plate=plate} }
     }
     @Published var power=1.0 {didSet {preferences?.set(power,forKey:"mirror.power")}}
     @Published var depth=0.82 {didSet {preferences?.set(depth,forKey:"mirror.light.depth")}}
@@ -99,10 +102,10 @@ final class Session:ObservableObject {
     var calibrationFailed:Bool {personal.failed}
     private var guideScale=GuideScale()
     @Published var guides=false {
-        didSet {if guides != oldValue {guideScale=GuideScale()}}
+        didSet {if guides != oldValue {guideScale=GuideScale();phone?.guides=guides}}
     }
     var guideReading:GuideReading? {
-        guard guides,state == .live,fixed == nil,practice == nil,progress == nil,
+        guard guides,state == .live,fixed == nil,practice == nil,
               let m=match else {return nil}
         var result=GuideReading()
         guard m.frame.personCount<=1 else {return result}
@@ -123,7 +126,9 @@ final class Session:ObservableObject {
     @Published var error:String?
     private var dragStart:(trim:Trim, p:Projection, target:Int, scale:Float)?
 
-    init(preferences:UserDefaults? = nil) {
+    init(preferences:UserDefaults? = nil, source:CameraSource = .mac) {
+        self.source=source
+        camera=MirrorCamera(source:source)
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
@@ -147,8 +152,31 @@ final class Session:ObservableObject {
             voice=prefs.object(forKey:"mirror.narration") as? Bool ?? true
         }
         personal=PersonalFit(saved:preferences?.data(forKey:Self.profileKey))
-        camera.onState = { [weak self] s in self?.transition(s) }
+        camera.onState = { [weak self] state in
+            guard let self else {return}
+            self.transition(state)
+            // Ask for permission only once. A failing phone never owns the Mac lifecycle.
+            if state == .live {self.phone?.camera.start()}
+        }
         camera.onFrame = { [weak self] f in self?.accept(f) }
+    }
+    func togglePhone() {
+        guard source == .mac else {return}
+        if let phone {
+            phone.stop()
+            self.phone=nil
+        } else {
+            let other=Session(source:.phone)
+            other.plate=plate
+            other.guides=guides
+            other.personal=PersonalFit(saved:personal.saved)
+            phone=other
+            if state == .live {other.camera.start()}
+        }
+    }
+    func retryPhone() {
+        guard state == .live,let phone,!phone.running else {return}
+        phone.camera.start()
     }
     func begin(_ chapter:Chapter = .room) {
         if practice == nil {priorView=(plate,visible,guides,focus)}
@@ -217,6 +245,7 @@ final class Session:ObservableObject {
         timer?.invalidate()
         timer=nil
         if s != .live {
+            phone?.stop()
             clear()
         } else {
             timer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:true) { [weak self] _ in
@@ -239,13 +268,16 @@ final class Session:ObservableObject {
     func calibrate(frontOnly:Bool=false) {
         if progress != nil {personal.cancelCalibration()}
         else if hasFrame && !held && fixed == nil {
+            let priorScale=guideScale
             reset()
+            guideScale=priorScale
             personal.beginScan(frontOnly:frontOnly)
         }
         objectWillChange.send()
     }
     func forget() {
         personal.clearCalibration()
+        phone?.personal.clearCalibration()
         scapula=0
         preferences?.removeObject(forKey:Self.profileKey)
         reset()
@@ -267,6 +299,7 @@ final class Session:ObservableObject {
         if sampling { personal.scanFrame(f,tracked:tracked) }
         if sampling && personal.progress==nil && !personal.failed,let data=personal.saved {
             preferences?.set(data,forKey:Self.profileKey)
+            phone?.personal=PersonalFit(saved:data)
         }
         // In a short detector gap, continue the preceding matte only for
         // the fade interval. Never retain previous RGB images for tracking.
@@ -312,7 +345,7 @@ final class Session:ObservableObject {
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f)
             }
         } else {motion=Motion();expansion=Excursion()}
-        if guides,practice == nil,fixed == nil,!sampling {
+        if guides,practice == nil,fixed == nil {
             if f.personCount>1 {guideScale=GuideScale()}
             else {guideScale.observe(f,tracked)}
         }
@@ -384,7 +417,11 @@ final class Session:ObservableObject {
     func stop() { camera.stop() }
     func freeze() {
         guard hasFrame else {return}
-        held.toggle()
+        setFrozen(!held)
+        phone?.setFrozen(held)
+    }
+    private func setFrozen(_ value:Bool) {
+        held=value
         if !held {tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()}
         else if progress != nil {personal.cancelCalibration()}
     }
@@ -417,6 +454,7 @@ final class Session:ObservableObject {
         focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
     }
     func reset() {
+        phone?.reset()
         guideScale=GuideScale()
         fixed=nil
         trim=Trim()
@@ -426,7 +464,10 @@ final class Session:ObservableObject {
         focus=nil
         dragStart=nil
     }
-    var exposure:Exposure {
+    var exposure:Exposure {exposure(using:self)}
+    // The two cameras share display settings and measured body proportions.
+    // Each solves its own pose, scale, mask, manual trim and motion history.
+    func exposure(using controls:Session)->Exposure {
         var rig:Rig?
         if let f=match?.frame,let p=activeFit {
             let t=match?.fit
@@ -434,13 +475,13 @@ final class Session:ObservableObject {
                             face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:match?.trunk)
             rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
                 return Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
-                           headSize:Float(headFactor),shape:progress == nil ? shape:nil,mask:mask,scapula:Float(scapula))
+                           headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,scapula:Float(controls.scapula))
             }
         }
-        return Exposure(frame:match?.frame,rig:rig,plate:plate,look:look,
-                        guides:(guides || fixed != nil) && progress == nil,idle:!running,
-                        opacity:progress != nil ? 0.12:visible ? Float(opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
-                        light:Float(light),focus:focus,spectrum:spectrum,power:Float(power),scanning:progress != nil,pinned:fixed != nil,illumination:illumination,
+        return Exposure(frame:match?.frame,rig:rig,plate:plate,look:controls.look,
+                        guides:guides || fixed != nil,idle:!running && source == .mac,
+                        opacity:progress != nil ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
+                        light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:progress != nil,pinned:fixed != nil,illumination:controls.illumination,
                         excursion:progress==nil && fixed==nil ? expansion.value:0)
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {

@@ -39,6 +39,11 @@ final class Application:NSObject,NSApplicationDelegate,NSWindowDelegate {
             window.minSize=NSSize(width:1040,height:530)
             window.isReleasedWhenClosed=false
             window.delegate=self
+            if CommandLine.arguments.contains("--pair") {
+                session.togglePhone()
+                session.plate = .bones
+                session.guides=true
+            }
             let host=NSHostingView(rootView:MirrorInterface(renderer:renderer,s:session))
             host.sizingOptions=[]
             window.contentView=host

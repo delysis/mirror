@@ -283,6 +283,65 @@ private struct Adjustments: View {
     }
 }
 
+private struct CameraPane:View {
+    let renderer:Renderer
+    @ObservedObject var stream:Session
+    @ObservedObject var controls:Session
+    let quiet:Bool
+    private var isPhone:Bool {stream !== controls}
+    private var retry:Bool {isPhone && !stream.running && controls.state == .live}
+    @ViewBuilder private var image:some View {
+        #if MIRROR_LAYOUT_TEST
+        if let img=NSImage(contentsOfFile:LayoutChecks.canvas) {
+            Image(nsImage:img).resizable().scaledToFit()
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else {Color.black}
+        #else
+        MirrorSurface(renderer:renderer,exposure:stream.exposure(using:controls)) { message in
+            stream.stop()
+            controls.error=message
+        }
+        #endif
+    }
+    private var badge:some View {
+        HStack(spacing:7) {
+            Image(systemName:isPhone ? "iphone":"laptopcomputer")
+            Text(isPhone ? "iPhone":"Mac")
+            Circle().fill(stream.hasFrame ? patina:brass).frame(width:6,height:6)
+            Text(stream.status).foregroundStyle(boneWhite.opacity(0.82))
+        }.font(.system(size:12,weight:.medium))
+            .foregroundStyle(boneWhite).padding(.horizontal,11).frame(height:30)
+            .background(midnight.opacity(0.88),in:Capsule())
+            .overlay {Capsule().stroke(seam)}
+            .help(stream.statusHelp).padding(14)
+    }
+    var body:some View {
+        GeometryReader { g in
+            image
+                .frame(width:g.size.width,height:g.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:2).onChanged {
+                    stream.drag(start:$0.startLocation,translation:$0.translation,in:g.size)
+                }.onEnded {_ in stream.endDrag()})
+                .overlay(alignment:.topLeading) {
+                    if !quiet && controls.dual {badge}
+                }
+                .overlay(alignment:.bottomLeading) {
+                    if !quiet,let reading=stream.guideReading {GuideStrip(reading:reading)}
+                }
+                .overlay {
+                    if retry {
+                        Button {controls.retryPhone()} label: {
+                            Label("Retry",systemImage:"arrow.clockwise").frame(width:94,height:34)
+                        }.buttonStyle(ToolStyle(active:true)).help("Reconnect the iPhone")
+                    } else if isPhone && !stream.hasFrame {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+        }.clipped()
+    }
+}
+
 struct MirrorInterface:View {
     let renderer:Renderer
     @ObservedObject var s:Session
@@ -355,13 +414,15 @@ struct MirrorInterface:View {
                 .keyboardShortcut("g",modifiers:[])
             Tool("slider.horizontal.3","Registration and camera light • A",active:tuning){tuning.toggle()}
                 .keyboardShortcut("a",modifiers:[]).popover(isPresented:$tuning,arrowEdge:.bottom) {Adjustments(s:s)}
+            Tool("iphone",s.dual ? "Remove the iPhone view • U":"Add iPhone via Continuity Camera • U",active:s.dual){s.togglePhone()}
+                .keyboardShortcut("u",modifiers:[]).disabled(s.held && !s.dual)
             Button {s.startOrStop()} label: {
                 HStack(spacing:8) {
                     Image(systemName:s.running ? "stop.fill":"video.fill").font(.system(size:13))
-                    Text(s.running ? "Stop":"Camera").font(.system(size:13,weight:.semibold))
+                    Text(s.running ? "Stop":s.dual ? "Pair":"Camera").font(.system(size:13,weight:.semibold))
                 }.frame(width:103,height:34)
             }.buttonStyle(ToolStyle(strong:true,tint:s.running ? ember:boneWhite))
-                .padding(.leading,8).help(s.running ? "Stop capture • C":"Start the built-in camera • C")
+                .padding(.leading,8).help(s.running ? "Stop capture • C":s.dual ? "Start Mac and iPhone cameras • C":"Start the built-in camera • C")
                 .keyboardShortcut("c",modifiers:[])
         }
         .padding(.leading,90).padding(.trailing,18)
@@ -445,30 +506,18 @@ struct MirrorInterface:View {
     }
 
     private var surface:some View {
-        GeometryReader { g in
-            stage
-            .frame(width:g.size.width,height:g.size.height)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:2).onChanged {s.drag(start:$0.startLocation,translation:$0.translation,in:g.size)}.onEnded {_ in s.endDrag()})
-            .onTapGesture(count:2){quiet.toggle()}
-            .overlay(alignment:.topTrailing) {quietTools}
-            .overlay(alignment:.bottom) {scanDisplay}
-            .overlay(alignment:.bottomLeading) {
-                if !quiet,let reading=s.guideReading {GuideStrip(reading:reading)}
+        HStack(spacing:0) {
+            CameraPane(renderer:renderer,stream:s,controls:s,quiet:quiet)
+            if let phone=s.phone,s.running {
+                seam.frame(width:1)
+                CameraPane(renderer:renderer,stream:phone,controls:s,quiet:quiet)
             }
         }
-    }
-    @ViewBuilder private var stage:some View {
-        #if MIRROR_LAYOUT_TEST
-        if let img=NSImage(contentsOfFile:LayoutChecks.canvas) {
-            Image(nsImage:img).resizable()
-        } else {Color.black}
-        #else
-            MirrorSurface(renderer:renderer,exposure:s.exposure) { message in
-                s.stop()
-                s.error=message
-            }
-        #endif
+        .onTapGesture(count:2){quiet.toggle()}
+        .overlay(alignment:.topTrailing) {quietTools}
+        .overlay(alignment:.bottom) {
+            scanDisplay.padding(.bottom,s.guides && !quiet ? 47:0)
+        }
     }
     @ViewBuilder private var quietTools:some View {
                 if quiet {

@@ -30,6 +30,10 @@ import Metal
         frame(0.36,24)
         let closer=s.guideReading?.scale
         precondition((closer ?? 0)>1.10)
+        s.calibrate()
+        precondition(s.progress != nil && s.guideReading?.scale==closer && s.exposure.guides)
+        s.calibrate()
+        precondition(s.progress==nil && s.guideReading?.scale==closer)
         s.freeze()
         frame(0.30,1)
         precondition(s.guideReading?.scale==closer)
@@ -55,7 +59,7 @@ import Metal
         let out=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let renderer=try Renderer(resources:out)
         let s=Session()
-        let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
+        let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
         for (w,h,tag) in tests {
             let guided=["practice","guide","prayer"].contains(tag)
             let height=h-(guided ? 143:124)
@@ -91,7 +95,38 @@ import Metal
                     s.plate = .radiant
                 }
             }
-            if tag=="scan" {s.guides=false;s.plate = .radiant;s.calibrate()}
+            if tag=="pair" {
+                // No capture start. Feed each stream its own frame via the test seam.
+                let f=s.exposure.frame!
+                s.transition(.off)
+                s.togglePhone()
+                let phone=s.phone!
+                s.transition(.live)
+                phone.transition(.live)
+                s.accept(f)
+                let other=PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time+0.03,personCount:0,joints:[:])
+                phone.accept(other)
+                precondition(s.hasFrame && phone.hasFrame && phone.activeFit==nil && s.activeFit != nil)
+                precondition(phone.exposure(using:s).frame?.time != s.exposure.frame?.time)
+                s.plate = .back
+                precondition(phone.plate == .back && phone.guides)
+                s.freeze()
+                precondition(s.held && phone.held)
+                s.freeze()
+                precondition(!s.held && !phone.held)
+                phone.transition(.interrupted)
+                precondition(!phone.hasFrame && s.hasFrame)
+                phone.transition(.live)
+                phone.accept(f)
+                print("PASS independent feeds, joined display, freeze and interruption")
+            }
+            if tag=="scan" {
+                let phone=s.phone!
+                s.togglePhone()
+                precondition(phone.state == .off && !phone.hasFrame && s.hasFrame)
+                s.plate = .radiant
+                s.calibrate()
+            }
             try renderer.render(s.exposure,to:img,wait:true)
             var pixels=[UInt32](repeating:0,count:w*height)
             pixels.withUnsafeMutableBytes { img.getBytes($0.baseAddress!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,height),mipmapLevel:0) }

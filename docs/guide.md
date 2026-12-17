@@ -9,6 +9,22 @@ straight ahead, then turn your head and shoulders separately. In Radiance
 the heart lights the other layers. Try opening your mouth in Head, rolling
 one shoulder in Bones, and spreading your fingers in Whole.
 
+## Second angle
+
+Lock the iPhone and set it on its side, with the rear cameras facing you.
+Leave Wi-Fi and Bluetooth enabled on both devices. Press **U** or click
+the iPhone icon to add the second view. **C** starts the pair. The Mac
+appears on the left and the iPhone on the right. Both views are mirrored.
+If the phone disconnects, use Retry on the right. **U** returns to one
+camera. **C** stops both. The camera choice resets when the app closes.
+
+Frame your hips and shoulders from both angles. Try **6** and **G** to
+compare the skeleton and landmarks. **B** cycles the camera background.
+Space freezes the latest frame in each pane. Each camera has its own
+clock and tracking history. A wireless feed can lag. The two fits share
+body proportions while the Mac handles scanning. The second angle is
+for visual comparison and contributes no depth to the Mac fit.
+
 ## Practice
 
 Press T for Camera Tech. It works in the atlas and in the live mirror.
@@ -70,7 +86,8 @@ under the marks. Pin uses the shoulder handles instead.
 
 The first steady frontal pose sets the scale reference. The readout shows
 relative size and the direction of head, chest and hip turns. A dash marks
-an unavailable value. Space freezes the readings. Toggle G for a fresh
+an unavailable value. The strip keeps its reference through a scan.
+Space freezes the readings. Toggle G for a fresh
 reference.
 
 In Back, G draws the clavicles and places mint crosses on the medial
@@ -130,7 +147,8 @@ T       Camera Tech
 N       Narration during practice
 L       Heart direction and depth
 [ / ]   Heart radiance
-C       Start or stop the camera
+C       Start or stop capture
+U       Add or remove the iPhone view
 K       Scan or cancel
 Q       Quick scan from the front
 1–5     Torso, Heart, Breath, Viscera, Back

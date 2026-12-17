@@ -153,22 +153,43 @@ enum CameraState: Equatable {
     case off, authorizing, starting, live, denied, unavailable, interrupted, failed(String)
 }
 
+enum CameraSource: String {
+    case mac, phone
+    var deviceType: AVCaptureDevice.DeviceType {
+        self == .phone ? .continuityCamera : .builtInWideAngleCamera
+    }
+
+    // A remote camera can take longer to wake and to resume delivering frames.
+    func timeout(firstFrame: Bool) -> Double {
+        switch self {
+        case .mac: return firstFrame ? 10 : 3
+        case .phone: return firstFrame ? 25 : 6
+        }
+    }
+}
+
 /// Public methods and callbacks run on main. Blocking AVFoundation calls run
 /// serially, including teardown of an old session before the next one starts.
 final class MirrorCamera {
     var onFrame: ((PoseFrame) -> Void)?
     var onState: ((CameraState) -> Void)?
 
-    private let sessionQueue = DispatchQueue(label: "mirror.capture.session", qos: .userInitiated)
+    let source: CameraSource
+    private let sessionQueue: DispatchQueue
     private var run: CaptureRun?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var watchdog: DispatchSourceTimer?
     private var lastDelivery: Double?
 
+    init(source: CameraSource = .mac) {
+        self.source = source
+        sessionQueue = DispatchQueue(label: "mirror.capture.session." + source.rawValue, qos: .userInitiated)
+    }
+
     func start() {
         dispatchPrecondition(condition: .onQueue(.main))
         guard run == nil else { return }
-        let candidate = CaptureRun(owner: self)
+        let candidate = CaptureRun(owner: self, source: source, queue: sessionQueue)
         run = candidate
         observe(candidate)
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -221,7 +242,7 @@ final class MirrorCamera {
         timer.setEventHandler { [weak self, weak candidate] in
             guard let self, let candidate, self.run === candidate else { return }
             let age = ProcessInfo.processInfo.systemUptime - (self.lastDelivery ?? started)
-            if age > (self.lastDelivery == nil ? 10 : 3) {
+            if age > self.source.timeout(firstFrame: self.lastDelivery == nil) {
                 self.finish(candidate, .interrupted)
             }
         }
@@ -264,15 +285,25 @@ final class MirrorCamera {
 private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private weak var owner: MirrorCamera?
+    private let source: CameraSource
+    private let sessionQueue: DispatchQueue
+    private var discovery: AVCaptureDevice.DiscoverySession?
+    private var retries = 0
+    private var disconnect: NSObjectProtocol?
     private let output = AVCaptureVideoDataOutput()
-    private let frames = DispatchQueue(label: "mirror.capture.vision", qos: .userInitiated)
+    private let frames: DispatchQueue
     private let detector = PoseDetector(prewarm:true)
     private let deliverySlot = DispatchSemaphore(value: 1)
     private let cancelLock = NSLock()
     private var cancelled = false
     private var visionFailures = 0 // frames queue only
 
-    init(owner: MirrorCamera) { self.owner = owner }
+    init(owner: MirrorCamera, source: CameraSource, queue: DispatchQueue) {
+        self.owner = owner
+        self.source = source
+        sessionQueue = queue
+        frames = DispatchQueue(label: "mirror.capture.vision." + source.rawValue, qos: .userInitiated)
+    }
 
     func cancel() { cancelLock.withLock { cancelled = true } }
     private var isCancelled: Bool { cancelLock.withLock { cancelled } }
@@ -286,12 +317,28 @@ private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDe
 
     func startSession() {
         guard !isCancelled else { return }
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified)
-        guard let device = discovery.devices.first(where: { $0.isConnected }) else {
+        if discovery == nil {
+            discovery = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [source.deviceType], mediaType: .video, position: .unspecified)
+        }
+        // Never let automatic device preference put the same camera in both roles.
+        guard let device = discovery?.devices.first(where: {
+            $0.isConnected && $0.deviceType == source.deviceType && $0.isContinuityCamera == (source == .phone)
+        }) else {
+            // Give a nearby iPhone time to advertise. Stopping this run cancels
+            // discovery without blocking teardown or the other capture queue.
+            if source == .phone && retries < 16 {
+                retries += 1
+                sessionQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.startSession() }
+                return
+            }
             fail(.unavailable)
             return
         }
+        discovery = nil
+        disconnect = NotificationCenter.default.addObserver(
+            forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil
+        ) { [weak self] _ in self?.fail(.interrupted) }
         guard !isCancelled, let input = try? AVCaptureDeviceInput(device: device) else {
             fail(.failed("Camera"))
             return
@@ -325,6 +372,9 @@ private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     func stopSession() {
+        if let disconnect { NotificationCenter.default.removeObserver(disconnect) }
+        disconnect = nil
+        discovery = nil
         output.setSampleBufferDelegate(nil, queue: nil)
         if session.isRunning { session.stopRunning() }
         for input in session.inputs { session.removeInput(input) }

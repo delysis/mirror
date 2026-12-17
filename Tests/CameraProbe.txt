@@ -1,21 +1,34 @@
 private enum Probe {
     static var status: AVAuthorizationStatus = .notDetermined
     static var pending: [(Bool)->Void] = []
-    static var starts = 0
-    static var stops = 0
+    // Mac and phone perform their mock session work on separate queues.
+    private static let lock = NSLock()
+    private static var startCount = 0
+    private static var stopCount = 0
+    static var starts: Int { lock.withLock { startCount } }
+    static var stops: Int { lock.withLock { stopCount } }
+    static func didStart() { lock.withLock { startCount += 1 } }
+    static func didStop() { lock.withLock { stopCount += 1 } }
     static func request(_ done: @escaping (Bool)->Void) { pending.append(done) }
 }
+private extension CaptureRun {
+    var probeSource: CameraSource { source }
+}
 extension MirrorCamera {
+    var runningSource: CameraSource? { run?.probeSource }
     func flush() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.025))
         sessionQueue.sync {}
     }
     var mockSession: AVCaptureSession? { run?.session }
     var tokens: Int { observers.count }
-    func simulateFrame() {
+    func simulateFrame() { queuedFrame(at: 1)() }
+    func queuedFrame(at time: Double) -> () -> Void {
+        let candidate = run!
         var b: CVPixelBuffer?
         precondition(CVPixelBufferCreate(nil,64,64,kCVPixelFormatType_32BGRA,nil,&b)==kCVReturnSuccess)
-        receive(PoseFrame(pixelBuffer:b!, time:1, personCount:0, joints:[:]),from:run!)
+        let frame = PoseFrame(pixelBuffer:b!, time:time, personCount:0, joints:[:])
+        return { self.receive(frame, from:candidate) }
     }
 }
 let camera = MirrorCamera()
@@ -72,3 +85,64 @@ camera.simulateFrame()
 camera.flush()
 precondition(logs.last == .off && frames == 2 && camera.tokens == 0)
 print("PASS fake-permission queue, stale grant, denied/restricted, live only once, session fault, interrupt, sleep, retry, reentrant stop",Probe.starts,Probe.stops)
+
+// Two cameras can be live together. A late frame or fault from the original
+// phone session must not reach its replacement or disrupt Mac tracking.
+func checkPairedCapture() {
+    let mac = MirrorCamera(source: .mac)
+    let phone = MirrorCamera(source: .phone)
+    precondition(mac.source == .mac && mac.source.deviceType == .builtInWideAngleCamera)
+    precondition(phone.source == .phone && phone.source.deviceType == .continuityCamera)
+    let starts = Probe.starts, stops = Probe.stops
+    var macStates = [CameraState](), phoneStates = [CameraState]()
+    var macFrames = [Double](), phoneFrames = [Double]()
+    mac.onState = { macStates.append($0) }
+    phone.onState = { phoneStates.append($0) }
+    mac.onFrame = { macFrames.append($0.time) }
+    phone.onFrame = { phoneFrames.append($0.time) }
+    mac.start()
+    phone.start()
+    mac.flush()
+    phone.flush()
+    let primary = mac.mockSession!, original = phone.mockSession!
+    precondition(mac.runningSource == .mac && phone.runningSource == .phone)
+    precondition(primary !== original && Probe.starts == starts + 2)
+    precondition(mac.tokens == 4 && phone.tokens == 4)
+    mac.queuedFrame(at: 1)()
+    phone.queuedFrame(at: 2)()
+    let lateFrame = phone.queuedFrame(at: 3)
+    precondition(macStates == [.starting, .live] && phoneStates == macStates)
+
+    NotificationCenter.default.post(name:AVCaptureSession.wasInterruptedNotification, object:original)
+    phone.flush()
+    precondition(phoneStates == [.starting, .live, .interrupted])
+    precondition(phone.mockSession == nil && phone.tokens == 0 && Probe.stops == stops + 1)
+    precondition(mac.mockSession === primary && mac.tokens == 4)
+    mac.queuedFrame(at: 4)()
+
+    phone.start()
+    phone.flush()
+    let replacement = phone.mockSession!
+    precondition(phone.runningSource == .phone)
+    precondition(replacement !== original && replacement !== primary && phone.tokens == 4)
+    lateFrame()
+    NotificationCenter.default.post(name:AVCaptureSession.runtimeErrorNotification, object:original)
+    phone.flush()
+    precondition(phoneStates.last == .starting && phoneFrames == [2])
+    phone.queuedFrame(at: 5)()
+    precondition(phoneStates == [.starting, .live, .interrupted, .starting, .live])
+    precondition(phoneFrames == [2, 5] && Probe.starts == starts + 3)
+
+    phone.stop()
+    phone.flush()
+    precondition(phoneStates.last == .off && phone.mockSession == nil && phone.tokens == 0)
+    mac.queuedFrame(at: 6)()
+    precondition(macStates == [.starting, .live] && macFrames == [1, 4, 6])
+    precondition(mac.mockSession === primary && mac.tokens == 4)
+    mac.stop()
+    mac.flush()
+    precondition(macStates.last == .off && mac.mockSession == nil && mac.tokens == 0)
+    precondition(Probe.stops == stops + 3)
+    print("PASS independent Mac and phone sessions, phone interruption, stale callbacks, retry and cleanup")
+}
+checkPairedCapture()

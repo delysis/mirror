@@ -17,6 +17,7 @@ open "build/Transparency Mirror 7.app"
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** starts a front, side and return scan. The app keeps calibration values locally and uses camera frames in memory.
 
+- **U** adds an iPhone [second angle](docs/guide.md#second-angle) through Continuity Camera. **C** starts or stops both views. Each view tracks independently.
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
 - **5** follows the muscles of the back through the nape to the temples and crown. **A** opens the adjustments, including shoulder blade spacing.
 - **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.
