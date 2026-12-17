@@ -206,6 +206,18 @@ extension HathaChecks {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // Partial profile arms during the two transitions between
+                // half lift and chair. Test the complete exchange of depth,
+                // including the return, in both reconstructions.
+                case (213719,"881609","mac-center-phone-main24-r-field"):
+                    result.validateWindow(1734...1754,["left_wrist"],under:550,maxVelocityError:5200)
+                    result.validateWindow(1745...1747,["left_wrist"],under:400)
+                case (217019,nil,"mac-720-phone-sensor26-r-field"):
+                    result.validateWindow(324...355,["left_wrist"],under:220,maxVelocityError:5500)
+                // Both legs stay planted during the rise. A depth reversal
+                // once moved the far ankle 351 mm within one tick.
+                case (211266,"712483","mac-1080-phone-sensor26-r-stress"):
+                    result.validateWindow(978...1080,["left_knee","left_ankle"],under:320,maxVelocityError:5000)
                 case (211258,"639205","mac-center-phone-ultra13-r-stress"):
                     result.validateWindow(14...20,["right_ankle"],under:340,maxVelocityError:4500)
                 case (219203,"394529","mac-720-phone-crop-r-stress"):

@@ -1,0 +1,79 @@
+"""Compare joint depth failures as the phone exposure slides across one Mac tick.
+
+One row per joint, view and lead. Distances are 3D unless marked px. Missing
+positions count separately. Motion needs two samples inside the window.
+step_error_mm measures change in chest-relative error. Velocity error and
+planted travel include root motion. Planted travel requires a stationary
+true foot. Each *_time gives the last display tick at the peak, in frames.
+"""
+import argparse
+import csv
+import math
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+# The unmodified Swift test also checks the default lead in both rigs.
+CASES = (
+    (213719, "mac-center-phone-main24-r-field", 881609, "left_wrist", 1734, 1754),
+    (217019, "mac-720-phone-sensor26-r-field", None, "left_wrist", 324, 355),
+    (211266, "mac-1080-phone-sensor26-r-stress", 712483, "left_ankle", 978, 1080),
+)
+POSITION = ("error_mm", "error_px")
+MOTION = ("step_error_mm", "velocity_error_mm_s", "planted_step_mm")
+
+
+def score(check, case, lead):
+    seed, course, noise, joint, start, end = case
+    name = f"{course}-lead-{lead}"
+    env = os.environ.copy()
+    env.pop("MIRROR_HATHA_NOISE_SEED", None)
+    if noise is not None:
+        env["MIRROR_HATHA_NOISE_SEED"] = str(noise)
+    views = {"mac": [], "phone": []}
+    with tempfile.TemporaryDirectory() as folder:
+        subprocess.run([check, "--hatha", folder, "0", "1", str(seed), name],
+                       check=True, env=env, stdout=subprocess.DEVNULL)
+        with (Path(folder) / (name + ".csv")).open(newline="") as source:
+            for row in csv.DictReader(source):
+                tick = int(row["frame"])
+                if tick > end:
+                    break
+                if tick >= start and row["joint"] == joint:
+                    views[row["lens"]].append(row)
+    result = []
+    for view, rows in views.items():
+        if [int(row["frame"]) for row in rows] != list(range(start, end + 1)):
+            raise ValueError(f"Incomplete {name} {view} {joint} trace")
+        record = dict(seed=seed, course=course, noise=noise, lead_ms=lead, joint=joint,
+                      start=start, end=end, view=view, missing=sum(not r["error_mm"] for r in rows))
+        for key in POSITION + MOTION:
+            samples = rows[1:] if key in MOTION else rows
+            values = [(float(r[key]), int(r["frame"])) for r in samples if r[key]]
+            if any(not math.isfinite(value) for value, _ in values):
+                raise ValueError(f"Nonfinite {name} {view} {joint} {key}")
+            record[key], record[key + "_time"] = max(values, default=(None, None))
+            record[key + "_mean"] = statistics.mean(v for v, _ in values) if values else None
+        result.append(record)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("check", type=Path, help="executable from scripts/test-render.sh")
+    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--lead", type=int, choices=range(33), help="one phone lead in ms")
+    args = parser.parse_args()
+    leads = range(33) if args.lead is None else [args.lead]
+    trials = [(case, lead) for case in CASES for lead in leads]
+    with ThreadPoolExecutor(args.workers) as pool:
+        writer = None
+        for pair in pool.map(lambda item: score(args.check.resolve(), *item), trials):
+            if writer is None:
+                writer = csv.DictWriter(sys.stdout, list(pair[0]), lineterminator="\n")
+                writer.writeheader()
+            writer.writerows(pair)
