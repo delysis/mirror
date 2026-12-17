@@ -777,6 +777,15 @@ final class Session:ObservableObject {
             let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
             let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
             tracked=axes.registered(f,tracked,ratio:ratio,yaw:yaw)
+            // A noisy heading can disqualify the only visible flank. If
+            // the Mac still sees a level frontal pair, retry a deep bend
+            // in the calibrated side view. Never replace a live fit.
+            if isPhone,concurrent,tracked?.bridging != false,let other,
+               let line=BodyAxes(other.frame).chest.line,line.x>35,abs(line.y)<0.28*line.x,
+               let chord=axes.profileChord(offset),
+               abs(chord.top.x-chord.bottom.x)>0.56*simd_distance(chord.top,chord.bottom) {
+                tracked=axes.registered(f,tracked,ratio:ratio,yaw:offset)
+            }
             if !isPhone,concurrent,let other,
                let span=axes.hingeSpan(profile:BodyAxes(other.frame),offset:offset) {
                 tracked=axes.folded(f,local:tracked,span:span,ratio:ratio,yaw:yaw)
@@ -1119,7 +1128,7 @@ final class Session:ObservableObject {
                                 sideBody:b.fit?.bridging == false,
                                 offset:offset,head:pair.head,plate:plate,shape:shape,
                                 headFactor:Float(headFactor),trim:applied,
-                                previous:pair.previous,onlyPhone:single) {
+                                previous:pair.previous,onlyPhone:single,rawProfile:BodyAxes(pair.side.frame)) {
             if advance {lastBody=model}
             snapshot?.rendered=(settings,first == nil ? nil:model.view(phone:false),
                                 second == nil ? nil:model.view(phone:true),single==nil)

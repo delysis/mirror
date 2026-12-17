@@ -2,10 +2,37 @@ import CoreVideo
 import Foundation
 import simd
 
+// Move the knees with both hips hidden, keeping head and chest fixed.
+func checkProfileKneeScale() {
+    for sign:Float in [-1,1] {
+        let span:Float=100
+        let side=ScanChecks.fixture(yaw:sign * .pi/2,shoulders:span)
+        var tracker=ProfileTracker()
+        var peak:Float=0
+        for tick in 1...36 {
+            var joints=side.joints
+            if tick>8 {
+                for name in ["left_","right_"] {
+                    joints[name+"hip"]=nil
+                    let p=joints[name+"knee"]!
+                    joints[name+"knee"]=Landmark(x:p.x,y:p.y-0.44*Double(span)/720,confidence:p.confidence)
+                }
+            }
+            let frame=PoseFrame(pixelBuffer:side.pixelBuffer,time:Double(tick)/30,personCount:1,
+                                joints:joints,mask:side.mask,face:side.face,head:side.head)
+            guard let fit=tracker.update(frame,tracked:nil,torsoRatio:1.5) else {fatalError("Lost profile during knee lift")}
+            peak=max(peak,abs(simd_length(fit.projection.right)*320/span-1))
+        }
+        print("Profile knee lift",sign,"scale drift",peak)
+        precondition(peak<0.02,"A bent knee resized the torso")
+    }
+}
+
 /// A posterior jacket bulge, a moving forearm and alternating missing hip
 /// landmarks all leave the real spine still. A change on both sides of
 /// the waist and a forward bend, by contrast, should move the spine.
 func checkProfileStability() {
+    checkProfileKneeScale()
     for degrees in [-90,-70,70,90] {
         let sign:Float=degrees<0 ? -1:1
         let span:Float=128

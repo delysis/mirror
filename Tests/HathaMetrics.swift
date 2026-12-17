@@ -11,7 +11,7 @@ extension HathaChecks {
         var previous=[P?](repeating:nil,count:24)
         var speed=[P?](repeating:nil,count:24)
         var worst:(mm:Float,frame:Int,key:String)=(0,0,"none")
-        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s\n"
+        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s,thorax_deg\n"
 
         private struct Peak {
             var value:Double=0
@@ -36,6 +36,28 @@ extension HathaChecks {
         private var lastWorld=[P?](repeating:nil,count:24)
         private var failures=[Double](repeating:0,count:24)
         private var planted=Peak(),velocity=Peak(),longest=Peak()
+        // A steady pose lasts 450 ms. Even a perfect median can conceal
+        // a lost hold. Count each view at every tick, including absent axes.
+        private var axisMisses=[0,0]
+        private var axisGap=[0.0,0.0]
+        private var longestAxisGap=Peak()
+        private var kneeHits=[Int](repeating:0,count:4)
+        private var kneeGap=[Double](repeating:0,count:4)
+        private var longestKneeGap=Peak(),worstKnee=Peak()
+
+        func validateKnees(_ label:String) {
+            precondition(frames>0 && kneeHits.allSatisfy{$0*10>=frames*9},
+                         "Lost knee during crop in \(label): \(kneeHits) of \(frames)")
+            precondition(longestKneeGap.value<2 && worstKnee.value<800,
+                         "Knee reversal in \(label): \(longestKneeGap.fields()) \(worstKnee.fields())")
+        }
+
+        func validateBend(_ label:String) {
+            precondition(frames>0 && axisMisses.allSatisfy{$0<=frames/20},
+                         "Lost oblique orientation in \(label): \(axisMisses) of \(frames)")
+            precondition(longestAxisGap.value<0.45-1e-5,
+                         "Sustained thorax error in \(label): \(longestAxisGap.fields())")
+        }
 
         mutating func measure(_ model:[P],_ pose:Pose,_ t:Double,_ a:Lens,_ main:Rig?,_ b:Lens,_ side:Rig?,record:Bool) {
             let pair=HathaGeometry.audit(a,main,b,side,truth:model)
@@ -59,10 +81,18 @@ extension HathaChecks {
                 let rig=i==0 ? main:side
                 let lens=i==0 ? a:b
                 let label=i==0 ? "mac":"phone"
-                if let rig,let axis=view.axis {
+                let angle=view.axis.map{acos(clipped(simd_dot($0,up),-1,1))/rad}
+                if let angle,angle<=32 {
+                    axisGap[i]=0
+                } else {
+                    axisMisses[i]+=1
+                    axisGap[i]+=dt
+                    longestAxisGap.observe(axisGap[i],frame:frames,joint:"thorax",lens:label)
+                }
+                if let rig,let angle {
                     let scale=lens.focal/lens.local(chest).z
                     scales.append(abs(rig.scale/scale-1))
-                    angles.append(acos(clipped(simd_dot(axis,up),-1,1))/rad)
+                    angles.append(angle)
                     for k in 0...1 {
                         let s:Float=k==0 ? -1:1
                         for (root,child,p) in [(28+k,10+k,Rig.glenohumeral[k]),(10+k,12+k,P(s*212,-69,1040)),
@@ -86,6 +116,19 @@ extension HathaChecks {
                         precondition(simd_length(local).isFinite)
                         relative.append(simd_length(local))
                     } else {missing+=1}
+                    // Score knee depth failures separately per view and
+                    // side. A missing knee must not end a failure streak.
+                    if j==8 || j==9 {
+                        let k=2*i+(j-8)
+                        if let error {worstKnee.observe(Double(error),frame:frames,joint:names[j],lens:label)}
+                        if let error,error<400 {
+                            kneeHits[k]+=1
+                            kneeGap[k]=0
+                        } else {
+                            kneeGap[k]+=dt
+                            longestKneeGap.observe(kneeGap[k],frame:frames,joint:names[j],lens:label)
+                        }
+                    }
                     if let error {
                         absolute.append(error)
                         if error>worst.mm {worst=(error,frames,names[j])}
@@ -131,7 +174,7 @@ extension HathaChecks {
                                     scalar(local.map{simd_length($0)}),scalar(view.pixels[j]),
                                     scalar(change.map{simd_length($0)}),scalar(pair.gap),
                                     scalar(pair.triangulated[j].map{simd_distance($0,model[j])}),
-                                    scalar(footStep),velocityError.map{String($0)} ?? "",String(failures[index])]
+                                    scalar(footStep),velocityError.map{String($0)} ?? "",String(failures[index]),scalar(angle)]
                         csv+=fields.joined(separator:",")+"\n"
                     }
                 }
@@ -164,6 +207,7 @@ extension HathaChecks {
             }
             check(anchorsMM,55,"chest position (mm)")
             check(angles,12,"chest orientation (deg)")
+            validateBend(label)
             check(scales,0.09,"scale ratio error")
             check(step,16,"step error (mm)")
             check(second,20,"second difference (mm)")
@@ -203,6 +247,9 @@ extension HathaChecks {
             + ",velocity_error_max_mm_s,velocity_error_frame,velocity_error_joint,velocity_error_lens"
             + ",longest_failure_s,failure_end_frame,failure_joint,failure_lens"
             + ",triangulated_coverage,triangulated_pck100,triangulated_p95_mm,anchor_gap_p95_mm"
+            + ",mac_thorax_misses,phone_thorax_misses,thorax_failure_s,thorax_end_frame,thorax_lens"
+            + ",knee_min_pck400,knee_max_mm,knee_max_frame,knee_max_joint,knee_max_lens"
+            + ",knee_failure_s,knee_failure_end_frame,knee_failure_joint,knee_failure_lens"
         func row(_ label:String)->String {
             func quantile(_ v:[Float],_ q:Float=0.95)->Float {
                 guard !v.isEmpty else {return .infinity}
@@ -224,6 +271,12 @@ extension HathaChecks {
             fields+=longest.fields(zeroIfAbsent:frames>0)
             fields+=[fraction(triangulated.count,12),fraction(triangulated.filter{$0<100}.count,12),
                      String(format:"%.4f",quantile(triangulated)),String(format:"%.4f",quantile(anchorGaps))]
+            fields+=axisMisses.map{String($0)}
+            let axis=longestAxisGap.fields(zeroIfAbsent:frames>0)
+            fields+=[axis[0],axis[1],axis[3]]
+            fields.append(fraction(kneeHits.min() ?? 0))
+            fields+=worstKnee.fields()
+            fields+=longestKneeGap.fields(zeroIfAbsent:frames>0)
             return fields.joined(separator:",")
         }
     }

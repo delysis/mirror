@@ -83,6 +83,19 @@ extension HathaChecks {
                 try result.csv.write(to:folder.appendingPathComponent(test.label+".csv"),atomically:true,encoding:.utf8)
             }
             if test.name.isEmpty {result.validate(test.path)}
+            // The first two oblique dropouts lost the forward pitch.
+            // In the moving crop a knee reversed depth as the ankle
+            // disappeared. Exercise both scan protocols for that trajectory.
+            let movingCrop=seed==23 && (test.label=="mac-center-phone-main26-l-stress" ||
+                                        test.label=="mac-center-phone-main26-l-field")
+            if (seed==21 && test.label=="mac-720-phone-main24-l-field") ||
+               (seed==22 && test.label=="mac-center-phone-ultra13-r-stress") || movingCrop {
+                precondition(result.anchors>result.frames*9/10 && result.missingPairs<result.frames*2,
+                             "Lost oblique pose in \(test.label)")
+                result.validateBend(test.label)
+                precondition(result.worst.mm<1000,"Lost forward bend in \(test.label)")
+                if movingCrop {result.validateKnees(test.label)}
+            }
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")

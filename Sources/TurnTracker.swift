@@ -886,6 +886,24 @@ struct ProfileTracker {
                     span=scale
                 }
             }
+            // An arm can hide the hip while the subject moves away.
+            // Check the current neck and shoulder-to-knee spans together
+            // before sampling the silhouette at a stale magnification.
+            if hip==nil,let shoulder,let head,shaft.y>0.92*simd_length(shaft),
+               let knee=midpoint(l==nil ? nil:data.point("left_knee",0.55),
+                                 r==nil ? nil:data.point("right_knee",0.55)) {
+                let d=knee-shoulder
+                let current=d.y/(ratio+437.0/320)
+                let neck=(shoulder.y-head.y)/0.59
+                // A flexing knee can shorten the second span at fixed
+                // range. Require the neck to favor changing scale.
+                if current>35,abs(d.x)<0.55*current,
+                   abs(neck-current)<min(0.23*current,0.65*abs(neck-span)),
+                   abs(current-span)>0.15*span {
+                    shaft *= current/span
+                    span=current
+                }
+            }
             origin=shoulder ?? hip.map{$0-shaft} ?? p.origin
         } else if let shoulder,let head {
             // A cropped pelvis still leaves the neck-to-ear baseline. Its

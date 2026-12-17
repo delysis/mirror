@@ -196,6 +196,7 @@ struct SharedBody {
     private let world:Rig
     private let plate:Plate
     private let mac,phone:Lens
+    private var bendTime:Double?
     private var chestSpeed=CameraPoint.zero
     private var hipSpeed=CameraPoint.zero
     private var headSpeed=CameraPoint.zero
@@ -276,6 +277,22 @@ struct SharedBody {
         return simd_normalize(CameraPoint(x,ray.y,z))
     }
 
+    // When the profile is cropped, the frontal hip ray still intersects
+    // the sphere of possible pelvis positions. A recent measured bend
+    // selects the depth branch. Reject inconsistent or tangent solutions.
+    private static func frontalHinge(_ axes:BodyAxes,_ lens:PairedProjection.Lens,
+                                     prior:CameraPoint,length:Float)->CameraPoint? {
+        guard abs(prior.z)>0.6,let top=axes.chest.middle,let hip=axes.hip.middle,
+              min(axes.chest.quality,axes.hip.quality)>0.5 else {return nil}
+        let camera=PairedProjection.Lens(anchor:top,principal:lens.principal,focal:lens.focal,scale:lens.scale)
+        let (d,ray)=camera.ray(hip,c:1,s:0)
+        let nearest=d-ray*simd_dot(d,ray)
+        let margin=length*length-simd_length_squared(nearest)
+        guard margin>0 else {return nil}
+        let axis=(ray*copysign(sqrt(margin),simd_dot(prior,ray))-nearest)/length
+        return simd_dot(axis,prior)>0.94 ? axis:nil
+    }
+
     // Shortest rotation on SO(3). The sign of a quaternion and the branch
     // of a camera's yaw angle have no physical significance.
     private static func step(_ from:simd_quatf,_ to:simd_quatf,_ radians:Float)->simd_quatf {
@@ -340,7 +357,7 @@ struct SharedBody {
     init?(_ main:Rig,_ side:Rig,front:PoseFrame,other:PoseFrame,
           frontBody:Bool,sideBody:Bool,offset:Float,head:PairedHead?,
           plate:Plate,shape:ScanShape?,headFactor:Float,trim:Trim,
-          previous:SharedBody?=nil,onlyPhone:Bool?=nil) {
+          previous:SharedBody?=nil,onlyPhone:Bool?=nil,rawProfile:BodyAxes?=nil) {
         guard abs(sin(offset))>0.70,main.scale>0.01,side.scale>0.01,
               main.transforms[0].active,side.transforms[0].active else {return nil}
         var left=Lens(main,angle:0),right=Lens(side,angle:offset)
@@ -363,10 +380,29 @@ struct SharedBody {
         let hip=Self.pelvis,eyes=Self.eye
         let priorChest=old?.transforms[0].orientation(1)
         var observedChest=primary.transforms[0].orientation(1)
-        let hinge=sideBody && onlyPhone != false ? Self.hinge(
-            front:frontBody ? BodyAxes(front):nil,side:BodyAxes(other),offset:offset,
-            spans:V2(main.scale,side.scale)*320,ratio:shape?.torsoLength ?? 1.575):nil
-        let cropped=BodyAxes(front).chest.line==nil
+        // Relabeling just the arms or legs can split a single measured
+        // flank across opposite labels. Keep that same frame's original
+        // shoulder-to-hip direction for pitch only. Limb identities and
+        // left/right heading still come from the shared assignment.
+        var profile=BodyAxes(other)
+        if let rawProfile,rawProfile.time==other.time,profile.profileChord(offset)==nil {
+            profile=rawProfile
+        }
+        let axes=BodyAxes(front)
+        let ratio=shape?.torsoLength ?? 1.575
+        var hinge=sideBody && onlyPhone != false ? Self.hinge(
+            front:frontBody ? axes:nil,side:profile,offset:offset,
+            spans:V2(main.scale,side.scale)*320,ratio:ratio):nil
+        // Only a new profile measurement can renew the recovery window.
+        if hinge != nil {
+            bendTime=other.time
+        } else if frontBody,let priorChest,let when=previous?.bendTime,
+                  (0...0.45).contains(stamp-when),profile.profileChord(offset)==nil,
+                  let k=left.calibrated {
+            hinge=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320)
+            if hinge != nil {bendTime=when}
+        }
+        let cropped=axes.chest.line==nil
         let roll = cropped && sideBody && hinge==nil ?
             Self.profileRoll(front,other,right,offset,&left):nil
         // A bridging local fit can still have three fresh torso landmarks.

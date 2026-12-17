@@ -16,6 +16,14 @@ The runner reuses a current test executable. Six workers write to `build/tests/h
 
 For a quick check, the combined render suite already runs the six reference courses and writes `hatha.csv` plus a trace per course. The matrix exercises the tracker without opening either camera.
 
+To compare a new sweep against the same conditions, run the comparison on a matching seed.
+
+```sh
+python3 scripts/compare-hatha.py docs/hatha-v21-seed-21.csv build/tests/hatha-21/summary.csv
+```
+
+The tool checks the trial names and recorded conditions before comparing rates and peak errors. A rejected scan has zero accuracy. It cannot earn an improvement in peak error by producing no samples. Review the largest regressions even when the mean improves. Keep the trajectory and scoring definitions fixed across comparisons.
+
 ## What moves
 
 [The reference skeleton](../Tests/HathaChecks.swift) is defined in millimeters. X points right, Y points down and Z points away from the frontal camera in its neutral position. The 39 poses include standing reaches and side bends, chair, half lift, forward fold, lunges on each side, plank, low cobra, tabletop, cat, cow and downward dog. Each interval lasts 1.6 seconds with 1.15 seconds of eased motion into the next position. The oracle checks link lengths and floor contacts independently of the tracker.
@@ -46,11 +54,13 @@ The [camera profiles](camera-profiles.md) approximate delivered images. They cov
 - **Triangulated accuracy** independently intersects each pair of projected joint rays. This tests displayed placement without assuming the atlas millimeter matches the subject's. Both scores use the evaluator's known camera geometry. Neither demonstrates that the app measures absolute distance on uncalibrated hardware.
 - **Frame accuracy** requires all 24 joint observations to pass simultaneously. Frame coverage only requires that they are present and locatable. A scan rejection contributes zero accuracy to the scenario mean. Percentiles of errors use available samples only.
 - **Continuity** includes the largest jump of a planted ankle, peak velocity error, the longest uninterrupted miss for one joint and the worst joint, frame and error. Missing data breaks a pair of adjacent samples and counts toward miss duration. The step and second-difference columns are chest-relative millimeters per sample and per squared sample.
+- **Bend continuity** counts missing chest axes and errors above 32° separately for each view. A run of 450 ms loses an entire pose hold. The six reference courses and four specific oblique and moving-camera trials fail if either view misses over 5% of the samples or loses a whole hold.
+- **Knee reversals** use a separate 400 mm threshold to identify gross depth errors. The report gives the lowest hit rate across the four knee and camera combinations and the longest continuous failure including missing observations. Both moving-crop regressions require 90% per knee and view, a gap under two seconds and peak error below 800 mm. The main accuracy score still uses 100 mm.
 - **Attachment** checks active parent and child links through wrists and ankles, including hands and feet when rendered. A missing limb can lower coverage without creating a detached bone. Separate tests check finger motion, leg recovery, arm contact with a simplified rib volume and the Metal projection.
 
 The [regression limits](../Tests/HathaMetrics.swift) apply per reference course. The runner also checks completeness, attachment, linking and mean accuracy of the standard camera configurations. The harder combinations are diagnostic. Their failures stay in the report even when those gates pass.
 
-## Mirror 21 results
+## Mirror 21.0 results
 
 The [first matrix](hatha-v21-seed-21.csv) and [second matrix](hatha-v21-seed-22.csv) contain 445,536 scored frames in 276 trials, including repeats of the same controls. There were 18 rejected scans. No active joint failed the attachment check. Missing bones and large positioning errors still occurred.
 
@@ -73,4 +83,50 @@ The old solver came from commit `84e6f4f`. The same reference trajectory and sco
 
 The broad build shows why both geometric measures matter. Across the three clothing settings, its triangulated hit rate was 96.90% but world accuracy was only 67.92%. Image alignment can mask an error in the assumed size of a body. A known lens alone cannot establish that size.
 
-The largest remaining misses include the right ankle at frame 855 of `mac-center-phone-ultra13-r-stress` with seed 22 (1.29 m) and frame 1278 of `mac-720-phone-main24-l-field` with seed 21 (1.23 m). The close reference also recorded an 8.05-second run of missed right wrist readings. These are diagnostic failures to reproduce before relying on performance in deep bends, difficult crops or occlusion.
+The largest misses in 21.0 included the right ankle at frame 855 of `mac-center-phone-ultra13-r-stress` with seed 22 (1.29 m) and frame 1278 of `mac-720-phone-main24-l-field` with seed 21 (1.23 m). The close reference also recorded an 8.05-second run of missed right wrist readings. These are diagnostic failures to reproduce before relying on performance in deep bends, difficult crops or occlusion.
+
+## Mirror 21.1 results
+
+The first two ankle errors followed a loss of torso pitch. In one replay, relabeling the arms separated a visible shoulder from its same-side hip. The solver can now recover bend direction from that original observation without using it to reassign limbs. In the other, a heading estimate disqualified a usable side view. A level front shoulder pair can now support another attempt at the calibrated side angle.
+
+| Trial | Joint and frame | Largest error across both views before | After | Torso error at the 95th percentile over the trial |
+| --- | --- | ---: | ---: | ---: |
+| Seed 21, `mac-720-phone-main24-l-field` | Right ankle, plank 1278 | 1,227 mm | 537 mm | 103.9° → 24.2° |
+| Seed 22, `mac-center-phone-ultra13-r-stress` | Right ankle, left lunge 855 | 1,291 mm | 172 mm | 103.0° → 19.3° |
+| Seed 23, `mac-center-phone-main26-l-stress` | Left knee, low cobra 566 | 1,343 mm | 296 mm | 8.6° → 8.6° |
+| Seed 23, `mac-center-phone-main26-l-field` | Left knee, low cobra 570 | 1,305 mm | 283 mm | 8.4° → 8.4° |
+
+The first two baselines are from 21.0. The last two are from an intermediate replay after the first two corrections. Seed 23 exposed another failure when the ankle and side knee left the image. Two possible knee depths fit the same front pixel. The solver now checks the side crop and whether the implied thigh doubles back against the torso. During a brief loss of the profile hip, the last measured bend selects the depth branch of the front hip ray. An inferred pose cannot renew that time window.
+
+Across frames 490–596 in those two moving trials, mean left knee error dropped from 743 to 137 mm and from 756 to 118 mm respectively. Each comparison has 188 located samples out of 214 before and after. All 26 absent samples still count as misses. Both trials now have their largest remaining error at the right wrist in frame 353.
+
+Counting missing axes revealed a separate 467 ms profile loss near the start of the ultra-wide trial. An arm hid the hip as the subject moved away. The old shoulder span became too large to sample the chest. The profile can now check shoulder-to-knee distance against visible head spacing. A counterexample with fixed head and chest initially shrank the model 16.6% when the knees moved. Requiring the head spacing to favor the new scale brought that drift to zero in the fixture on both sides.
+
+### Coverage and open failures
+
+Four runs used seeds 21, 22, 23 and [20261217](hatha-v21.1-seed-20261217.csv). There were 552 trials, including repeated controls, 38 rejected scans, 887,328 scored frames and no detached active links. Each row below gives trials equal weight. The standard configurations are identical across seeds and shown once.
+
+| Setup | Linked | Hip reference | Joints within 100 mm | All joints within 100 mm together |
+| --- | ---: | ---: | ---: | ---: |
+| Standard configurations | 36/36 | 36/36 | 98.74% | 86.36% |
+| Hard motion after clean enrollment | 134/144 | 134/144 | 56.92% | 3.39% |
+| Hard motion and difficult enrollment | 115/144 | 41/144 | 42.27% | 0.87% |
+
+On the original 276 matched trials, 46 joint hit rates improved and three declined by at most 0.04 percentage points. Among comparable trials, peak joint error fell in 20 and rose in none. Continuity still regressed in places. The longest uninterrupted miss in seed 21’s plank case went from 45.87 s to 55.30 s. The largest planted ankle step in seed 22’s ultra-wide case went from 197 to 218 mm. The four focused tests cover specific failures. Passing them does not establish reliable full-body tracking.
+
+The held-out seed 20261217 exposed a 1,351 mm left knee error in `mac-720-phone-crop-l-field`, frame 582, during the transition from low cobra to tabletop. The profile disappears before the error. At frame 590 the Mac projection is within one pixel but the world error is still 700 mm and the phone projection is 435 pixels off. Reproduce with `./scripts/test-hatha.sh build/tests 20261217 mac-720-phone-crop-l-field`. Keep this exposure gap separate from the shorter seed 23 crop when evaluating recovery.
+
+### Body size diagnostic
+
+The [size experiment](hatha-size-study.csv) isolates the scale assumed when evaluating chest-relative atlas coordinates. It leaves the tracker and all official scores unchanged. Each build ran at middle distance in all three outfits. The first 32 frames form the neutral hold. The following 1,216 frames per run provide the evaluation samples. Each percentage is a mean across outfits.
+
+| Build | Original world score | With known shoulder width | With neutral camera rays | Triangulated |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 98.97% | 98.97% | 98.97% | 98.95% |
+| Compact | 94.02% | 100% | 100% | 100% |
+| Tall | 93.02% | 97.38% | 97.38% | 97.39% |
+| Broad | 68.40% | 97.94% | 94.80% | 96.82% |
+
+For the known-width comparison, multiply every rendered offset from the chest by the reference shoulder span divided by 320 mm. For the neutral estimate, take the median ratio of triangulated shoulder separation to shoulder separation in the Mac rig during the first hold. Freeze this multiplier for all later frames. In both calculations add back the unchanged triangulated chest position, count absent samples as misses and compare with the known world joints. The last column uses the two rendered rays per joint directly.
+
+The known-width calculation uses privileged body dimensions. The neutral estimate requires known camera positions in millimeters. Neither is available from lens intrinsics alone. With the broad build, the neutral multiplier changed from 1.19 to 1.27 between the base and loose outfits. This points to checking independent metric information from the companion’s depth stream before making a live scale adjustment.

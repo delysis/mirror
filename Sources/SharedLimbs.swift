@@ -273,8 +273,14 @@ private extension LimbViews {
     // Keep both roots until the whole bend can be evaluated.
     func legTargets(_ name:String,hip:CameraPoint,thigh:Float,shin:Float,lateral:CameraPoint,
                     localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?)
-                    ->(knee:CameraPoint,ankle:CameraPoint)? {
+                    ->(knee:CameraPoint,ankle:CameraPoint?)? {
         guard let projection else {return nil}
+        let lone=confidence(name+"ankle") == .zero
+        if lone {
+            let knee=confidence(name+"knee")
+            guard knee.x>=0.5,knee.y==0,
+                  abs(hip.z)>0.55*simd_length(hip) else {return nil}
+        }
         func pixel(_ frame:PoseFrame,_ key:String)->V2? {
             guard let j=frame.joints[name+key],j.confidence>=0.5,
                   (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
@@ -307,12 +313,15 @@ private extension LimbViews {
             }
             let near=margin(closest-d),far=margin(closest+d)
             let crop=min(near,far)<20 && confidence(name+key).min()==0
+            // For an off-axis joint, the optical axis is a poor proxy
+            // for the actual line of sight through the knee.
+            let alignment=simd_dot(ray,lateral)
+            if lone && (!crop || abs(alignment)>=0.55) {return []}
             var candidates=[(closest-d,crop ? clipped(near,0,180):0),(closest+d,crop ? clipped(far,0,180):0)]
             // At profile the lateral component is poorly conditioned. A
             // small change in camera scale can split a tangent into two
             // widely separated solutions. Also test the previous lateral
             // offset, charging its reprojection residual after normalization.
-            let alignment=simd_dot(ray,lateral)
             if abs(alignment)>0.76,let prior=key=="knee" ? lastKnee:lastAnkle {
                 let p=closest+ray*(simd_dot(prior-closest,lateral)/alignment)
                 let lengthError=abs(simd_distance(p,root)-length)
@@ -323,6 +332,23 @@ private extension LimbViews {
             return candidates
         }
         var knees=points("knee",hip,thigh)
+        if lone {
+            // With no ankle and a cropped profile the knee can cross
+            // tangency while hidden. Penalize a thigh doubling back
+            // towards the chest, even on first reacquisition. A visible
+            // side knee or ankle always takes precedence over this prior.
+            guard knees.count==2 else {return nil}
+            let down=simd_normalize(hip)
+            func cost(_ sample:(CameraPoint,Float))->Float {
+                let (k,margin)=sample
+                let trunk=simd_dot(k-hip,down)
+                let travel=lastKnee.map{min(simd_distance(k,$0),0.30*thigh)} ?? 0
+                return margin+0.15*travel+max(0,-0.55*thigh-trunk)
+            }
+            let a=cost(knees[0]),b=cost(knees[1])
+            guard abs(a-b)>0.001 else {return nil}
+            return (knees[a<b ? 0:1].0,nil)
+        }
         if knees.isEmpty,let lastKnee {
             let q=confidence(name+"knee")
             if q == .zero {knees=[(lastKnee,0)]}
@@ -558,7 +584,7 @@ extension Rig {
                 thigh=offset(upper,mid)
                 let lastKnee=thigh.map{start+$0}
                 let lastAnkle=offset(lower,end).map{start+$0}
-                if distal != .zero,let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
+                if let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
                     lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle) {
                     middle=solve.knee
                     tip=solve.ankle
