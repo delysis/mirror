@@ -1044,7 +1044,7 @@ final class Session:ObservableObject {
             }
             if accepted,let side,let mainFit=tracked,let secondFit=side.fit,
                f.personCount==1,side.frame.personCount==1 {
-                fusion.calibrate(axes,BodyAxes(side.frame),front:mainFit,side:secondFit)
+                fusion.calibrate(f,side.frame,front:mainFit,side:secondFit)
                 if paired || (fusion.offset==nil && abs(mainFit.yaw)<0.20) {
                     room?.rig.calibrate(time:f.time,ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320)
                 }

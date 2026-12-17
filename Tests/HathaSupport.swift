@@ -194,9 +194,13 @@ extension HathaChecks {
                              "Lost forward bend in \(window), lens \(i): \(axisError[i].fields)")
                 // Losing the profile is expected. Don't let a missing
                 // leg in an otherwise live view disguise a reversal.
-                for j in [0,2] {
+                for j in [0,1,2] {
                     precondition(links[4*i+j].missing<=absentAxis[i])
                 }
+                // The other knee can flip independently of the right shin.
+                let leftThigh=links[4*i+1]
+                precondition((leftThigh.angle.value ?? .infinity)<60,
+                             "Opposite thigh reversed in \(window), lens \(i): \(leftThigh.angle.fields)")
             }
             validate(side:0,thighUnder:80,shinUnder:60,maxMissingThigh:83,maxMissingShin:83)
         }

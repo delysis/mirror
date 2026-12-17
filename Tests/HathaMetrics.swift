@@ -11,7 +11,7 @@ extension HathaChecks {
         var previous=[P?](repeating:nil,count:24)
         var speed=[P?](repeating:nil,count:24)
         var worst:(mm:Float,frame:Int,key:String)=(0,0,"none")
-        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s,thorax_deg,support,image_age_s,rib_contact,view_hit,hip_axis_deg\n"
+        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s,thorax_deg,support,image_age_s,rib_contact,view_hit,hip_axis_deg,shoulder_axis_deg\n"
 
         private struct Peak {
             var value:Double=0
@@ -50,9 +50,33 @@ extension HathaChecks {
         private var viewGap=[Double](repeating:0,count:24)
         private var longestViewGap=Peak()
         private var errors=[(position:Float?,velocity:Float?)]()
-        private var hipAngles=[Float]()
-        private var hipMisses=[0,0],hipGap=[0.0,0.0]
-        private var longestHipGap=Peak()
+        // Rotation around the spine can leave the superior axis unchanged.
+        // Compare the rendered right-to-left sockets in world coordinates
+        // with the independent mannequin. A label swap scores 180 degrees.
+        private struct Baseline {
+            var angles=[Float]()
+            var misses=[0,0],gap=[0.0,0.0]
+            var longest=Peak()
+
+            mutating func measure(_ right:P?,_ left:P?,truth:P,visible:Bool,
+                                  view:Int,dt:Double,frame:Int,joint:String)->Float? {
+                var error:Float?
+                if let right,let left,simd_distance(right,left)>1 {
+                    let value=acos(clipped(simd_dot(simd_normalize(left-right),truth),-1,1))/rad
+                    angles.append(value)
+                    error=value
+                }
+                if let error,error<=20,visible {
+                    gap[view]=0
+                } else {
+                    misses[view]+=1
+                    gap[view]+=dt
+                    longest.observe(gap[view],frame:frame,joint:joint,lens:view==0 ? "mac":"phone")
+                }
+                return error
+            }
+        }
+        private var hips=Baseline(),shoulders=Baseline()
 
         // Require every named joint in both views throughout a known
         // failure window. Losing an anchor or erasing the link also fails.
@@ -73,6 +97,16 @@ extension HathaChecks {
                     }
                 }
             }
+        }
+
+        // A sparse profile scan used to leave one or both transverse
+        // axes wrong for almost the entire course, even on upright poses.
+        func validateDistantProfile() {
+            precondition(frames>0 && anchors==frames && detached==0)
+            precondition(shoulders.longest.value<1.5 && hips.longest.value<1.5,
+                         "Sustained shoulder or pelvis rotation after a profile scan")
+            precondition(absolute.filter{$0<100}.count*10>=24*frames*6,
+                         "Lost absolute world placement in distant profile")
         }
 
         func validateProfileRecovery() {
@@ -100,6 +134,7 @@ extension HathaChecks {
             let main=mac.rig,side=phone.rig
             let pair=HathaGeometry.audit(a,main,b,side,truth:model)
             let chest=(model[0]+model[1])*0.5
+            let shoulderAxis=simd_normalize(model[1]-model[0])
             let hipAxis=simd_normalize(model[7]-model[6])
             let up=simd_normalize(chest-(model[6]+model[7])*0.5)
             // Replay timestamps are elapsed seconds from the end of the scan.
@@ -125,21 +160,10 @@ extension HathaChecks {
                 crossings[i]+=audit.crossings
                 insideSockets[i]+=audit.insideSockets
                 entries[i]+=audit.entries
-                // Direct the axis from the right socket to the left. A
-                // label swap must score 180 degrees, not a perfect match.
-                var hipError:Float?
-                if let r=view.relative[6],let l=view.relative[7],simd_distance(r,l)>1 {
-                    let value=acos(clipped(simd_dot(simd_normalize(l-r),hipAxis),-1,1))/rad
-                    hipAngles.append(value)
-                    hipError=value
-                }
-                if let hipError,hipError<=20,audit.visible {
-                    hipGap[i]=0
-                } else {
-                    hipMisses[i]+=1
-                    hipGap[i]+=dt
-                    longestHipGap.observe(hipGap[i],frame:frames,joint:"pelvis",lens:label)
-                }
+                let hipError=hips.measure(view.relative[6],view.relative[7],truth:hipAxis,
+                                          visible:audit.visible,view:i,dt:dt,frame:frames,joint:"pelvis")
+                let shoulderError=shoulders.measure(view.relative[0],view.relative[1],truth:shoulderAxis,
+                                                    visible:audit.visible,view:i,dt:dt,frame:frames,joint:"shoulders")
                 let angle=view.axis.map{acos(clipped(simd_dot($0,up),-1,1))/rad}
                 if let angle,angle<=32 {
                     axisGap[i]=0
@@ -247,7 +271,7 @@ extension HathaChecks {
                                     scalar(pair.triangulated[j].map{simd_distance($0,model[j])}),
                                     scalar(footStep),velocityError.map{String($0)} ?? "",String(failures[index]),scalar(angle)]
                         let diagnostics=[String(describing:support),audit.age.map{String($0)} ?? "",
-                                         String(audit.contacts.contains(j)),String(viewHit),scalar(hipError)]
+                                         String(audit.contacts.contains(j)),String(viewHit),scalar(hipError),scalar(shoulderError)]
                         csv+=(fields+diagnostics).joined(separator:",")+"\n"
                     }
                 }
@@ -329,6 +353,7 @@ extension HathaChecks {
             + ",mac_inside_sockets,phone_inside_sockets,mac_rib_entries,phone_rib_entries"
             + ",view_failure_s,view_failure_end_frame,view_failure_joint,view_failure_lens"
             + ",hip_axis_p95_deg,mac_hip_misses,phone_hip_misses,hip_failure_s,hip_failure_end_frame,hip_failure_lens"
+            + ",shoulder_axis_p95_deg,mac_shoulder_misses,phone_shoulder_misses,shoulder_failure_s,shoulder_failure_end_frame,shoulder_failure_lens"
         func row(_ label:String)->String {
             func quantile(_ v:[Float],_ q:Float=0.95)->Float {
                 guard !v.isEmpty else {return .infinity}
@@ -362,9 +387,11 @@ extension HathaChecks {
             }
             fields+=(stale+crossings+insideSockets+entries).map{String($0)}
             fields+=longestViewGap.fields(zeroIfAbsent:frames>0)
-            let hip=longestHipGap.fields(zeroIfAbsent:frames>0)
-            fields+=[String(format:"%.4f",quantile(hipAngles)),String(hipMisses[0]),String(hipMisses[1]),
-                     hip[0],hip[1],hip[3]]
+            for axis in [hips,shoulders] {
+                let gap=axis.longest.fields(zeroIfAbsent:frames>0)
+                fields+=[String(format:"%.4f",quantile(axis.angles)),String(axis.misses[0]),String(axis.misses[1]),
+                         gap[0],gap[1],gap[3]]
+            }
             return fields.joined(separator:",")
         }
     }

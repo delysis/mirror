@@ -143,25 +143,71 @@ struct BodyAxes {
         }
         return (chest.middle ?? centered(flank.top,0.5), hip.middle ?? centered(flank.bottom,0.27))
     }
+    private static func point(_ frame:PoseFrame,_ name:String)->(V2,Float)? {
+        guard frame.personCount==1,let j=frame.joints[name],j.confidence>=0.28,
+              (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+        return (V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height)),min(1,Float(j.confidence)))
+    }
+
+    private static func line(_ frame:PoseFrame,_ lens:CameraOptics?,_ part:String,_ center:String?=nil)->Axis {
+        guard let l=point(frame,"left_"+part),let r=point(frame,"right_"+part) else {
+            return Axis(middle:center.flatMap{point(frame,$0)?.0},line:nil,quality:0)
+        }
+        let mid=(l.0+r.0)*0.5
+        let bearing=lens.map{atan2(mid.x-$0.center.x,$0.focal.x)} ?? 0
+        return Axis(middle:mid,line:l.0-r.0,quality:min(l.1,r.1),bearing:bearing)
+    }
+
+    // A profile can hide both far torso joints during a neutral scan.
+    // Measure each leg baseline relative to its own width in the front
+    // view. The subject need not stand at a prescribed foot spacing.
+    fileprivate func stanceAngle(_ mac:PoseFrame,_ phone:PoseFrame,side:BodyAxes,
+                                  widths:V2,yaw:Float)->Float? {
+        guard min(chest.quality,hip.quality)>0.6,let chest=chest.line,let pelvis=hip.line,
+              abs(chest.y)<0.2*chest.x,abs(pelvis.y)<0.2*pelvis.x,
+              let flank=side.flank,flank.sign*yaw<0,flank.bottom.y-flank.top.y>widths.y,
+              let lens=side.optics,optics != nil else {return nil}
+        let scale=widths.y/widths.x
+        func bearing(_ part:String)->Float? {
+            let a=Self.line(mac,optics,part),b=Self.line(phone,lens,part)
+            guard min(a.quality,b.quality)>0.6,let u=a.line,let v=b.line,
+                  u.x>max(24,0.30*widths.x),u.x<1.7*widths.x,
+                  abs(u.y)<0.19*u.x,abs(v.y)<0.28*u.x*scale,
+                  let ray=b.projection(u.x*scale),abs(ray.x)<0.64 else {return nil}
+            return acos(ray.x)*copysign(1,yaw)-b.bearing
+        }
+        guard let ankles=bearing("ankle"),
+              let knee=Self.point(phone,flank.sign>0 ? "left_knee":"right_knee"),
+              knee.1>0.6,knee.0.y-flank.bottom.y>0.6*widths.y else {return nil}
+        var angle=ankles
+        var votes:Float=1
+        if let knees=bearing("knee") {
+            guard abs(knees-ankles)<0.13 else {return nil}
+            angle=(knees+ankles)*0.5
+            votes+=1
+        } else {
+            guard phone.joints["left_knee"]==nil || phone.joints["right_knee"]==nil else {return nil}
+        }
+        // Staggered feet can move both pairs in the same direction.
+        // Require independent support from the visible shoulder and hip.
+        // The short flank lever is a veto, never an angle measurement.
+        let lever=(chest.x-pelvis.x)*0.5*scale
+        let slope=(flank.top.x-lens.center.x)/lens.focal.x
+        let expected=lever*(cos(angle)-sin(angle)*slope)
+        let observed=(flank.top.x-flank.bottom.x)*flank.sign
+        guard lever>0.10*widths.y,observed*expected>0,abs(observed-expected)<0.055*widths.y else {return nil}
+        // These spans measure stance, which may turn a little relative
+        // to the chest. Keep the profile prior as one independent vote.
+        let estimate=yaw+(angle-yaw)*votes/(votes+1)
+        return abs(cos(estimate))<0.54 ? estimate:nil
+    }
+
     init(_ frame:PoseFrame,spatialLevel:Float?=nil) {
-        let size=V2(Float(frame.width),Float(frame.height))
         let lens=frame.compatibleOptics.flatMap{frame.time-($0.inferredAt ?? frame.time)<=0.32 ? $0:nil}
         optics=lens
-        func point(_ name:String)->(V2,Float)? {
-            guard frame.personCount==1,let j=frame.joints[name],j.confidence>=0.28,
-                  (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
-            return (V2(Float(j.x),Float(j.y))*size,min(1,Float(j.confidence)))
-        }
-        func line(_ part:String,_ center:String)->Axis {
-            guard let l=point("left_"+part),let r=point("right_"+part) else {
-                return Axis(middle:point(center)?.0,line:nil,quality:0)
-            }
-            let mid=(l.0+r.0)*0.5
-            let bearing=lens.map{atan2(mid.x-$0.center.x,$0.focal.x)} ?? 0
-            return Axis(middle:mid,line:l.0-r.0,quality:min(l.1,r.1),bearing:bearing)
-        }
-        chest=line("shoulder","neck")
-        let observed=line("hip","root")
+        func point(_ name:String)->(V2,Float)? {Self.point(frame,name)}
+        chest=Self.line(frame,lens,"shoulder","neck")
+        let observed=Self.line(frame,lens,"hip","root")
         // A confirmed frontal lift can replace a flattened vertical
         // component. Keep the measured center, signed width and confidence
         // for the turn solve. Never manufacture an absent hip pair.
@@ -574,7 +620,9 @@ struct PairedPose {
                     let x=acos(clipped(single.x/horizontal,-1,1))
                     let plus=wrap(x-bias-prediction),minus=wrap(-x-bias-prediction)
                     let projected=cos(prediction+bias)
-                    if !fresh,abs(projected)>0.925,projected*single.x>0.77*horizontal {
+                    // A neutral seed is already a heading observation.
+                    // Do not turn noisy width into a lasting initial twist.
+                    if (!fresh || seeded),abs(projected)>0.925,projected*single.x>0.77*horizontal {
                         target=prediction
                     } else {
                         target=prediction+(abs(plus)<abs(minus) ? plus:minus)
@@ -669,7 +717,7 @@ struct PairedPose {
     }
     private var chest=AxisFilter(),hips=AxisFilter()
     private var conflict:(start:Double,last:Double,count:Int,yaw:Float)?
-    private var samples=[Float]()
+    private var samples=[(profile:Float,stance:Float?)]()
     private var lastPhone:Double?
     private(set) var offset:Float?
     private(set) var latest:Solution?
@@ -685,6 +733,7 @@ struct PairedPose {
     mutating func resetMotion() {
         let last=latest ?? single
         latest=nil;single=nil;lastPhone=nil
+        samples.removeAll()
         ranges=[nil,nil]
         frontalReference=nil
         conflict=nil
@@ -704,24 +753,31 @@ struct PairedPose {
 
     // Use a short consensus in the neutral pose. This only estimates the
     // horizontal separation of the cameras under weak perspective.
-    mutating func calibrate(_ a:BodyAxes,_ b:BodyAxes,front:TrackingFit,side:TrackingFit) {
-        guard offset==nil,abs(a.time-b.time)<=0.15,b.time != lastPhone,
-              !front.bridging,!side.bridging,abs(front.yaw)<0.26,
-              abs(side.yaw)>1.05,let left=a.chest.line,
-              left.x>0.78*320*simd_length(front.projection.right) else {return}
-        let width=320*simd_length(side.projection.right)
-        guard width>35 else {return}
+    mutating func calibrate(_ mac:PoseFrame,_ phone:PoseFrame,front:TrackingFit,side:TrackingFit) {
+        guard offset==nil,abs(mac.time-phone.time)<=0.15,phone.time>(lastPhone ?? -.infinity),
+              !front.bridging,!side.bridging,abs(front.yaw)<0.26,abs(side.yaw)>1.05 else {return}
+        let a=BodyAxes(mac),b=BodyAxes(phone)
+        let span=320*simd_length(front.projection.right),width=320*simd_length(side.projection.right)
+        guard span>0,width>35,let left=a.chest.line,left.x>0.78*span else {return}
         if let lastPhone,b.time-lastPhone>0.40 {samples.removeAll()}
-        lastPhone=b.time
-        // At true profile the far shoulder may disappear for the entire
-        // scan. Use the hip line, then the established profile direction.
-        let cosine=b.chest.line.map{$0.x/width} ?? b.hip.line.map{$0.x/(0.54*width)} ?? cos(side.yaw)
+        let measured=b.chest.line.map{$0.x/width} ?? b.hip.line.map{$0.x/(0.54*width)}
+        let cosine=measured ?? cos(side.yaw)
         guard abs(cosine)<0.54 else {return}
         let angle=acos(abs(cosine)<0.045 ? 0:cosine)*copysign(1,side.yaw)
-        if let last=samples.last,abs(last-angle)>0.24 {samples.removeAll()}
-        samples.append(angle)
+        if let last=samples.last,abs(last.profile-angle)>0.24 {samples.removeAll()}
+        // Only use this exposure's raw legs when the phone has neither
+        // torso pair. A carried ankle must not vote twice. Gaps in this
+        // optional evidence cannot restart the ordinary profile scan.
+        let stance=measured==nil ? a.stanceAngle(mac,phone,side:b,widths:V2(span,width),yaw:side.yaw):nil
+        lastPhone=b.time
+        samples.append((angle,stance))
         if samples.count>=5 {
-            offset=samples.sorted()[samples.count/2]
+            offset=samples.map(\.profile).sorted()[samples.count/2]
+            let legs=samples.compactMap(\.stance).sorted()
+            if legs.count>=3 {
+                let median=legs[legs.count/2]
+                if legs.filter({abs($0-median)<0.12}).count>=3 {offset=median}
+            }
             samples.removeAll()
             neutral(at:max(a.time,b.time))
         }

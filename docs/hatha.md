@@ -548,3 +548,57 @@ The [matched comparison](hatha-v21.11.csv) uses the four 21.10 configurations ag
 | Fourth configuration | 72.43 → 72.53% | 6.88 → 6.86° | 17.44 → 17.39 mm |
 
 The broad improvement is small. The far field trial `3121709 mac-1080-phone-sensor26-r-field` regressed from 47.42% to 30.22% of joints within 100 mm. Its p95 chest orientation error remained 27.1°, while the p95 chest position error rose from 79.5 to 93.4 mm. Disabling the camera bearing correction for both joint pairs restored 47.42% on this input. Disabling it only for the hips left the score at 30.22%. The unresolved case is how to weight the shoulder correction when the view is distant and heavily occluded. These tests start with simulated observations. A live detector can make different errors.
+
+## Mirror 21.12 — when a side view loses the far shoulder and hip
+
+The 21.11 regression at `3121709 mac-1080-phone-sensor26-r-field` starts during the neutral scan. The cameras are 109° apart. The phone never supplies a complete shoulder or hip pair in the calibration window, so the old estimator repeatedly accepts a 90° profile. The resulting twist persists during ordinary movement. Replacing only the angle with the known answer in a diagnostic run brought absolute hits back to about 75%. That run is excluded from every comparison.
+
+The new fallback checks the ankle span in both images, corrected for the camera bearing. It requires a near knee and a visible shoulder and hip on the same side. The difference in shoulder and hip widths gives an independent check on the direction of turn. Two visible knees must support the ankle estimate. At least three of five exposures must agree, with the previous profile estimate contributing one vote per exposure. This placed the cameras about 107–108° apart in the two calibration windows. Direct torso measurements retain priority. A verified Sweep can still refine the placement.
+
+A second error appeared just after calibration. A single frontal span measured 5% too short implies an apparent turn of 18° in either direction. That first sample could override the neutral heading and keep the wrong sign for the rest of a hold. The filter now gives a recent heading seed the same protection near a width maximum as a running estimate. This can delay a small real turn while only one broad span is available. The new tests include both turn directions through reacquisition, interrupted scans, duplicate exposures, staggered feet, sparse leg detections and directly observed torso pairs.
+
+### Reproduction
+
+```sh
+scripts/test-hatha.sh build/tests 3121709 mac-1080-phone-sensor26-r-field
+MIRROR_HATHA_NOISE_SEED=97462 scripts/test-hatha.sh build/tests 218901 mac-720-phone-crop-r-field-lead-18
+python3 scripts/audit-leg-phase.py build/tests/check --recovery
+```
+
+The new shoulder score compares the directed right-to-left socket line in each rendered view with the independently posed mannequin. It catches axial twist that leaves the upward direction of the chest unchanged. Angular p95 uses available axes. The failure clock includes missing, hidden or stale renderings and direction errors above 20°. In the 1,872-frame distant replay the test requires both axis failures to end within 1.5 seconds and at least 60% of all joint samples to land within 100 mm in absolute coordinates. Missing samples count against that percentage.
+
+| Distant replay | 21.11 | 21.12 |
+| --- | ---: | ---: |
+| World joints within 100 mm | 30.22% | 74.59% |
+| Chest position, p95 | 93.4 mm | 32.0 mm |
+| Superior chest axis, p95 | 27.1° | 11.4° |
+| Shoulder line, p95 / longest failure | 34.6° / 52.83 s | 18.7° / 0.73 s |
+| Hip line, p95 / longest failure | 45.1° / 62.40 s | 13.0° / 0.00 s |
+| Projected joint error, p95 | 42.5 px | 27.4 px |
+| Scale error, p95 | 4.84% | 9.60% |
+| Missing joint samples | 1,660 | 1,348 |
+| Chest-relative step error, p95 | 32.5 mm | 33.2 mm |
+| Largest planted ankle step | 322 mm | 227 mm |
+| Peak world velocity error | 11.01 m/s | 6.81 m/s |
+
+The recovery sweep caught a separate regression during development. With the phone leading by 18 ms, the knee was observed by both cameras while only the Mac saw the ankle. Two shin depths fit that image. Picking the wrong one before the dropout reversed the shin by 178° on return. When the previous shin was upright and the feet remain level, the other ankle's current ray can now help rank those depths. A deep fold also requires testing both knee depths when the other leg loses the phone view. The handoff test now checks the opposite thigh too. The right shin peaked at 33.7° in that replay. Across its 33 timing variants, peak right ankle error still reached 659 mm. Both cameras lose absolute placement for 41 of the 47 frames at 18 ms. Direction recovery alone cannot restore a missing depth anchor.
+
+### How far it generalizes
+
+The first four configurations in the [paired comparison](hatha-v21.12.csv) use 21.11 with the new scorer and 21.12 on identical inputs. The three repeated configurations are `217019`, `3121709` and `219203` with noise seed `394529`. The fourth, `211258` with noise seed `639205`, was new to this round and was scored before the final leg changes. Both builds rejected 31 of 552 scans. Rejections score zero for world hits. Across the 900,432 scored frames, missing joint samples fell from 845,065 to 842,017. The mean trial hit rate rose from 73.90% to 74.53%, including 44.63% to 47.06% in the field tier. The largest decline was 59.10% to 51.87% at `3121709 mac-center-phone-main26-r-field`, with the phone at 74° and both hips absent from the phone during calibration.
+
+The [38 distant trials](hatha-v21.12-profiles.csv) vary timing, optics, body, clothing and side at camera separations of at least 105°. Each row gives the configuration seed, optional noise override and exact course argument. Mean absolute hits rose from 46.31% to 65.37%, including two rejected scans per build. The average p95 scale error rose from 10.23% to 11.23%. These cases deliberately concentrate on the failure geometry.
+
+| Fresh rendered hits within 100 mm relative to chest, pooled across the 552 trials | Mac | Phone |
+| --- | ---: | ---: |
+| Joint recently observed here | 85.38 → 85.64% | 82.41 → 82.94% |
+| Observed only by the partner | 50.66 → 51.46% | 61.42 → 62.28% |
+| Neither camera in the last 100 ms | 33.73 → 34.24% | 32.20 → 33.31% |
+
+Neither build registered detached chains or a centerline crossing of its own rib proxy. The independent mannequin clearance audit still finds arm intrusion. In the distant replay, peak excess increased from 13.5 to 35.3 mm on the Mac and decreased from 36.7 to 33.8 mm on the phone. Entire-course orientation failures remain in other placements, including `3121709 mac-1080-phone-crop-r-field`. All results use simulated measurements. They leave live detector behavior and surface contact unverified.
+
+### Fresh check and next failure
+
+After freezing the code, a fifth configuration (`211266`, noise `712483`) added 138 trials. Both builds rejected six and scored 228,384 frames. World hits rose from 73.62% to 74.42%. Mean p95 step error fell from 17.17 to 16.98 mm. Eight trials declined, most sharply `mac-1080-phone-sensor26-r-field` at 66.58% to 58.06%. Across the five configurations all 180 standard device trials linked. All 33 targeted replay checks and 198 timing variants passed their existing bounds and the new checks.
+
+The 71° crop case above is a useful next test. Both ankles and both wrists are visible during the scan, but the phone lacks the near hip needed to confirm the stance. The profile fallback is 90°. The Mac passes the 20° shoulder and pelvis limits throughout, while the phone misses both for all 1,872 frames. In an isolated diagnostic, substituting 71° cleared both streaks and moved world hits from 58.64% to 83.39%. That substitution is excluded from scoring and from the app. An independent cue would need to tolerate staggered feet, moving arms and sleeves.

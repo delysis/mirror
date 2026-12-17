@@ -194,6 +194,8 @@ extension HathaChecks {
                     result.validateWindow(1252...1260,["right_knee"],under:150,maxVelocityError:2500)
                 case (217019,nil,"mac-1080-phone-crop-r-field"):
                     result.validateWindow(588...606,["left_knee"],under:300,maxVelocityError:1000)
+                case (3121709,nil,"mac-1080-phone-sensor26-r-field"):
+                    result.validateDistantProfile()
                 case (3121709,nil,"mac-720-phone-sensor-l-stress"):
                     // Downward dog to lunge. The hip previously fell
                     // below the shoulders and the foot snapped back.
