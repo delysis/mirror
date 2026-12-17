@@ -56,6 +56,27 @@ private struct LimbViews {
         }
         return evidence(front) + quality.x >= evidence(side) + quality.y ? a : b
     }
+
+    // The near hand can cover its elbow in one view and leave the frame
+    // in the other. Intersect the palm's viewing ray with the sphere
+    // around the fused elbow. Apparent hand size helps select near vs far.
+    func wrist(_ i: Int, quality: V2, elbow: CameraPoint, length: Float) -> CameraPoint? {
+        guard quality.min() == 0, quality.max() >= 0.35 else { return nil }
+        let phone = quality.y > quality.x
+        let rig = phone ? b : a, frame = phone ? side : front
+        guard rig.transforms[14+i].active,
+              let points = frame.extremities.hands[i]?.points, points.count == 21, points[0] != nil,
+              [5,9,13,17].filter({points[$0] != nil}).count >= 3 else { return nil }
+        let ray = phone ? CameraPoint(s,0,c) : CameraPoint(0,0,1)
+        let target = rig.transforms[14+i].camera(EndAtlas.wrist[i],1)
+        let delta = target - elbow
+        let projected = delta - simd_dot(delta,ray)*ray
+        let radius = simd_length_squared(projected)
+        guard radius <= length*length else { return nil }
+        let h = sqrt(max(0,length*length-radius))
+        let near = rig.reach[i].y > 1.14 || simd_dot(delta,ray) < 0
+        return elbow + projected + (near ? -h : h)*ray
+    }
 }
 
 private struct LimbMotion {
@@ -178,12 +199,27 @@ extension Rig {
         let upperSize = limbs[upper - 10], lowerSize = limbs[lower - 10]
         let a = simd_distance(root, mid) * upperSize.w
         let b = simd_distance(mid, end) * lowerSize.w
-        let tip = views.point(lower, end, distal)
+        var tip = views.point(lower, end, distal)
         var anchor: CameraPoint?
         transforms[upper] = Bone()
         transforms[lower] = Bone()
-        if let measured = views.point(upper, mid, joint), simd_distance(measured, start) > 1 {
+        if var measured = views.point(upper, mid, joint), simd_distance(measured, start) > 1 {
+            // The remaining camera has no measurement along its optical
+            // axis. Carry that component of the elbow in the moving upper
+            // body frame instead of accepting a new monocular depth guess.
+            if hand, joint.min() == 0, joint.max() > 0, let motion,
+               motion.prior.transforms[upper].active {
+                let last = motion.prior.transforms[upper]
+                let transfer = transforms[0].orientation(1) * motion.prior.transforms[0].orientation(1).inverse
+                let expected = start + transfer.act(last.camera(mid,1)-last.camera(root,1))
+                let ray = joint.x == 0 ? CameraPoint(views.s,0,views.c) : CameraPoint(0,0,1)
+                let corrected = measured + simd_dot(expected-measured,ray)*ray
+                if simd_distance(corrected,start) > 1 { measured = corrected }
+            }
             var bend = start + simd_normalize(measured - start) * a
+            if hand, let wrist = views.wrist(i, quality: distal, elbow: bend, length: b) {
+                tip = wrist
+            }
             if let tip, simd_distance(tip, bend) > 1 {
                 // Project both residuals onto the two fixed-length spheres.
                 // Trust the elbow/knee directly rather than inferring a bend
@@ -198,7 +234,9 @@ extension Rig {
                 }
                 if simd_distance(tip, bend) > 1 {
                     let last = bend + simd_normalize(tip - bend) * b
-                    transforms[lower] = Bone.link(mid, end, bend, last, basis: views.basis(lower, distal),
+                    let source = views.a.transforms[lower].active || views.b.transforms[lower].active
+                        ? views.basis(lower, distal) : views.basis(upper, joint)
+                    transforms[lower] = Bone.link(mid, end, bend, last, basis: source,
                                                   width: lowerSize.x, scale: 1)
                     anchor = last
                 }
@@ -209,12 +247,40 @@ extension Rig {
 
         // Rebuild from proximal to distal. Constraining the projected
         // endpoints independently would open gaps at elbows and wrists.
-        func bridge(_ id: Int, missing: Bool) -> Bool {
+        func bridge(_ id: Int, missing: Bool, pocket: Bool = false) -> Bool {
             limbGaps[id-10] = 0
             guard let motion, missing || swapped, motion.prior.transforms[id].active else { return false }
             let age = motion.prior.limbGaps[id-10] + motion.dt
             limbGaps[id-10] = age
-            return age < 0.25
+            return age < 0.25 || pocket
+        }
+        // A tracked wrist alone produces a full rest hand in either local
+        // rig. Never let those inferred fingers renew their own observation.
+        var observed = views.distal(i, hand: hand, quality: distal)
+        var pocket = false
+        if hand {
+            func resolved(_ frame: PoseFrame, _ rig: Rig) -> Bool {
+                guard rig.transforms[14+i].active, let p = frame.extremities.hands[i]?.points,
+                      p.count == 21, p[0] != nil else { return false }
+                var rays = 0
+                for j in stride(from: 5, through: 17, by: 4) where p[j] != nil && p[j+1] != nil && p[j+2] != nil {
+                    rays += 1
+                }
+                return rays >= 3
+            }
+            let front = resolved(views.front, views.a), side = resolved(views.side, views.b)
+            if !swapped && (front || side) {
+                if front != side { observed = front ? views.a : views.b }
+                handAge[i] = 0
+            } else if let motion, !swapped, joint != .zero, transforms[upper].active,
+                      views.confidence(name+"hip") != .zero || views.confidence("root") != .zero,
+                      motion.prior.handAge[i] + motion.dt < 0.55,
+                      motion.prior.wristAtHip(i) {
+                handAge[i] = motion.prior.handAge[i] + motion.dt
+                pocket = true
+            } else {
+                handAge[i] = .infinity
+            }
         }
         if let motion {
             let axes = [mid - root, end - mid]
@@ -222,7 +288,7 @@ extension Rig {
                 let id = upper + 2*j
                 let parent = j == 0 ? (hand ? 28+i : 130) : upper
                 let missing = !transforms[id].active || (j == 0 ? joint : distal) == .zero
-                let hold = bridge(id, missing: missing)
+                let hold = bridge(id, missing: missing, pocket: pocket && id == lower)
                 guard transforms[parent].active, hold || !missing else {
                     transforms[id] = Bone()
                     continue
@@ -239,8 +305,14 @@ extension Rig {
         }
 
         let base = (hand ? 30 : 68) + 19 * i
-        let observed = views.distal(i, hand: hand, quality: distal)
-        let hold = bridge(upper + 4, missing: observed == nil) && anchor != nil
+        // Preserve articulation relative to the moving forearm. A raised
+        // elbow or a wrist leaving the hip ends the extra grace immediately.
+        if pocket && !wristAtHip(i) {
+            handAge[i] = .infinity
+            pocket = false
+            if limbGaps[lower-10] >= 0.25 { transforms[lower] = Bone(); anchor = nil }
+        }
+        let hold = bridge(upper + 4, missing: observed == nil || pocket, pocket: pocket) && anchor != nil
         guard let source = hold ? motion?.prior : observed else {
             transforms[upper + 4] = Bone()
             for j in base..<(base + 19) { transforms[j] = Bone() }
@@ -270,5 +342,16 @@ extension Rig {
                 index += 1
             }
         }
+    }
+
+    // Compare in the turning pelvis frame, independent of lens scale.
+    // Both front and back pockets are close to the same-side hip socket.
+    private func wristAtHip(_ i: Int) -> Bool {
+        let pelvis = transforms[130], forearm = transforms[12+i]
+        guard pelvis.active, forearm.active else { return false }
+        let side:Float = i == 0 ? -1 : 1
+        let hip = pelvis.camera(CameraPoint(side*87,-80,811),1)
+        let d = pelvis.orientation(1).inverse.act(forearm.camera(EndAtlas.wrist[i],1)-hip)
+        return (-95...175).contains(side*d.x) && abs(d.y)<205 && abs(d.z)<175
     }
 }

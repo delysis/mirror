@@ -35,9 +35,9 @@ func checkCropContinuity() {
         for row in 0..<360 {
             let output=CVPixelBufferGetBaseAddress(dst)!+row*CVPixelBufferGetBytesPerRow(dst)
             memset(output,0,640)
-            if row+up/2<360 {
+            if (0..<360).contains(row+up/2) {
                 let input=CVPixelBufferGetBaseAddress(src)!+(row+up/2)*CVPixelBufferGetBytesPerRow(src)
-                memcpy(output+n,input,640-n)
+                memcpy(output+max(0,n),input+max(0,-n),640-abs(n))
             }
         }
         CVPixelBufferUnlockBaseAddress(dst,[])
@@ -119,6 +119,56 @@ func checkCropContinuity() {
     }
     print("Cropped paired shoulders • max scale and trunk error",worst,"held frames",held,"approach",final)
     precondition(held>0 && failures.isEmpty,failures.prefix(8).joined(separator:"\n"))
+
+    // Both cameras lose the hips as the wearer approaches the Mac. The
+    // phone follows the subject horizontally near the edge of its crop.
+    // Its diminishing parallax must not freeze the front view at 80%.
+    for placement:Float in [-71,75] {
+        mac.forget()
+        mac.reset()
+        mac.plate = .whole
+        let yaw=placement*Float.pi/180
+        var sequence=[(PoseFrame,PoseFrame)]()
+        for i in 0...60 {
+            let t=Float(i)/60
+            let a=ScanChecks.fixture(yaw:0,shoulders:174/(1-0.5*t))
+            let b=ScanChecks.fixture(yaw:yaw,shoulders:186*(1+0.23*t))
+            let shift=Int(min(186,t*240))*(placement<0 ? 1:-1)
+            sequence.append((move(a,up: -120-Int(110*t)),move(b,up: -154-Int(150*t),right:shift)))
+        }
+        let (start,side)=sequence[0],(close,across)=sequence[60]
+        precondition(close.joints["left_hip"]==nil && across.joints["left_hip"]==nil)
+        for _ in 0..<18 {feed(start,side)}
+        mac.calibrate()
+        for _ in 0..<55 {feed(start,side)}
+        precondition(mac.calibrated && mac.stanceReading.relative)
+        func dimensions()->SIMD4<Float> {
+            guard let m=mac.exposure.rig,let p=phone.exposure(using:mac).rig else {
+                fatalError("Lost a rig on the paired approach")
+            }
+            let trunk=measure(m)
+            return SIMD4(trunk.x,trunk.y,simd_distance(m.guides[0],m.guides[1]),p.scale)
+        }
+        let baseline=dimensions()
+        var peak=SIMD4<Float>.zero
+        func advance(_ i:Int) {
+            let (a,b)=sequence[i]
+            feed(a,b)
+            let t=Float(i)/60,z=1/(1-0.5*t)
+            let error=simd_abs(dimensions()/baseline/SIMD4(z,z,z,1+0.23*t)-1)
+            peak=simd_max(peak,error)
+        }
+        for i in 1...60 {advance(i)}
+        for _ in 0..<10 {advance(60)}
+        let near=dimensions()/baseline
+        for i in (0..<60).reversed() {advance(i)}
+        for _ in 0..<10 {advance(0)}
+        let returned=dimensions()/baseline
+        print("Paired approach",placement,"peak scale, trunk, shoulder and side errors",peak,
+              "close",near,"returned",returned)
+        precondition(peak.max()<0.10 && abs(near.z/2-1)<0.05 && simd_abs(returned-1).max()<0.03,
+                     "Cropped torso stayed at the wrong distance")
+    }
 }
 
 #if CROP_CONTINUITY_MAIN

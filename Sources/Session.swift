@@ -173,6 +173,9 @@ final class Session:ObservableObject {
         if let old=snapshot,old.main.frame.time==f.time,old.side.frame.time==g.time,
            old.offset==fusion.offset {return}
         var pose:PairedPose.Solution?
+        // A close crop can still supply face evidence when neither body
+        // detector reports a skeleton.
+        let head=PairedHead.solve(f.face,g.face,offset:fusion.offset)
         if let tracked=a.fit,let sideFit=b.fit,let body=a.trunk,
            f.personCount==1,g.personCount==1 {
             let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
@@ -182,12 +185,9 @@ final class Session:ObservableObject {
                 extra=room.rig.evidence(time:f.time,primary:role,
                     ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320,hipRatio:hipRatio)
             }
-            fusion.update(BodyAxes(f),BodyAxes(g),widths:widths,hipRatio:hipRatio,body:body,extra:extra)
+            fusion.update(BodyAxes(f),BodyAxes(g),widths:widths,hipRatio:hipRatio,body:body,extra:extra,head:head)
             pose=fusion.current(max(f.time,g.time))
         }
-        // Vision counts bodies separately. A face in a close crop is
-        // still a measurement even with zero recognized body skeletons.
-        let head=PairedHead.solve(f.face,g.face,offset:fusion.offset)
         snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head,previous:lastBody)
         // Integrate at capture cadence, even if the view coalesces several
         // updates. Redraws reuse this same initial condition and time step.
@@ -225,7 +225,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v17"
+    private static let profileKey="mirror.profile.v18"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -344,10 +344,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v17") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror16") {
+            if !prefs.bool(forKey:"mirror.migrated.v18") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror17") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v16"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v17"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -356,7 +356,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v17")
+                prefs.set(true,forKey:"mirror.migrated.v18")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -667,7 +667,8 @@ final class Session:ObservableObject {
         if let base,base.progress==nil,concurrent,let local=tracked,let other,let second=other.fit {
             let ratio=personal.shape?.torsoLength ?? base.torsoRatio ?? 503.0/320
             tracked=base.fusion.constrain(local,axes,other:BodyAxes(other.frame),
-                                         second:second,phone:isPhone,ratio:ratio)
+                                         second:second,phone:isPhone,ratio:ratio,
+                                         confirmedCrop:stability.confirmedCrop)
         }
         if isPhone,let sensors=front?.room,let role=sensors.primary,let local=tracked,
            front?.progress==nil {
@@ -789,7 +790,11 @@ final class Session:ObservableObject {
                                 projection:tracked?.projection,ratio:personal.shape?.torsoLength ?? torsoRatio)
             }
             if paired && progress==nil {
-                if personal.failed {standing=Standing();phone?.clearRock()} else {standing.finishScan()}
+                if personal.failed {standing=Standing();phone?.clearRock()}
+                else {
+                    standing.finishScan()
+                    fusion.neutral(at:f.time)
+                }
             }
         }
         if let base,base.progress==nil,base.fusion.offset != nil,f.personCount==1,

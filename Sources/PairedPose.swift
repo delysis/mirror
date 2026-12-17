@@ -111,7 +111,7 @@ struct PairedPose {
     private var ranges=[Range?](repeating:nil,count:2)
 
     mutating func constrain(_ local:TrackingFit,_ axes:BodyAxes,other:BodyAxes,
-                            second:TrackingFit,phone:Bool,ratio:Float)->TrackingFit {
+                            second:TrackingFit,phone:Bool,ratio:Float,confirmedCrop:Bool)->TrackingFit {
         let index=phone ? 1:0
         guard let offset,let b=other.chest.middle,!second.bridging,
               abs(axes.time-other.time)<=0.15 else {return local}
@@ -141,8 +141,11 @@ struct PairedPose {
         // axis. Bound the total change since the anchor, not the last frame.
         let change=log(width/ref.span)
         let allowed=0.009+0.62*max(0,travel-0.035)
-        let span=ref.span*exp(clipped(change,-allowed,allowed))
-        if travel>0.25,abs(change)<allowed {
+        // A tight profile can stop moving laterally even as the wearer
+        // approaches. Re-anchor when the upper face and shoulders independently
+        // confirm the cropped distance, so losing either cannot undo the move.
+        let span=confirmedCrop ? width:ref.span*exp(clipped(change,-allowed,allowed))
+        if confirmedCrop || (travel>0.25 && abs(change)<allowed) {
             ref=now
         }
         ref.time=axes.time
@@ -213,14 +216,25 @@ struct PairedPose {
         var recoveringUntil:Double = -.infinity
         var roll:Float=0
         var levelTime:Double?
+        // A known heading can disambiguate the next left/right assignment
+        // without advertising an observed joint or a measured roll.
+        var seededUntil:Double = -.infinity
+
+        mutating func seed(_ yaw:Float,until time:Double) {
+            self=AxisFilter()
+            angle=yaw
+            seededUntil=time
+        }
         mutating func observe(_ first:BodyAxes.Axis,_ second:BodyAxes.Axis,
                               widths:V2,offset:Float,time:Double,reference:Float?=nil,
                               rays:[AxisRay]=[]) {
             guard time>(updated ?? -.infinity) else {return}
             let dt=clipped(Float(time-(updated ?? time)),0.004,0.10)
+            let interrupted=time-(updated ?? time)>0.065
             let age=time-(seen ?? time)
             let fresh=seen==nil
-            let prediction=fresh ? (reference ?? angle):angle+speed*dt*0.85
+            let seeded=fresh && time<=seededUntil
+            let prediction=fresh ? (seeded ? angle:reference ?? angle):angle+speed*dt*0.85
             updated=time
             func projection(_ axis:BodyAxes.Axis,_ width:Float)->V2? {
                 guard let line=axis.line,axis.quality>0,width>0 else {return nil}
@@ -237,9 +251,14 @@ struct PairedPose {
             var best:(error:Float,quality:Float,level:Float?,labels:UInt8)?
             var cost=Float.infinity
             let present:UInt8=(a == nil ? 0:1) | (b == nil ? 0:2)
+            // At profile the two shoulders can cross between observations.
+            // After a gap, coasting through that crossing and relabelling a
+            // correct pair is cheaper than braking for a real reversal.
+            // Keep the established labels unless the evidence is decisive.
+            if interrupted || present != 3 {recoveringUntil=time+0.18}
             for labels in UInt8(0)...3 {
                 let changes=labels ^ reversed
-                if changes & ~present != 0 || (fresh && changes != 0) {continue}
+                if changes & ~present != 0 || (fresh && !seeded && changes != 0) {continue}
                 let left=a.map{labels & 1 == 0 ? $0 : -$0}
                 let right=b.map{labels & 2 == 0 ? $0 : -$0}
                 var target:Float,quality:Float,level:Float?
@@ -258,7 +277,7 @@ struct PairedPose {
                     quality=fit.quality
                     level=fit.level
                     penalty+=0.55*abs(fit.radius-cos(level ?? 0))
-                } else if present==1 || present==2,let single=left ?? right,!fresh || reference != nil {
+                } else if present==1 || present==2,let single=left ?? right,!fresh || seeded || reference != nil {
                     // Only one axis remains. Preserve the branch through
                     // profile. At a width extremum acos magnifies pixel
                     // noise, so carry the recent velocity through it.
@@ -284,7 +303,7 @@ struct PairedPose {
             }
             // An invalid radius or a dropped line must not restart the
             // filter in the front-facing hemisphere on the next frame.
-            guard let fit=best,fresh || abs(fit.error)<0.54+3*dt || age>0.16 else {
+            guard let fit=best,(fresh && !seeded) || abs(fit.error)<0.54+3*dt || age>0.16 else {
                 recoveringUntil=time+0.22
                 angle=prediction
                 speed*=exp(-dt/0.15)
@@ -318,6 +337,15 @@ struct PairedPose {
                 speed+=(step/dt-speed)*(1-exp(-dt/0.095))
             }
             seen=time
+        }
+
+        // Solve once ignoring the trajectory. A filter stuck on a reflected
+        // branch can otherwise explain every later frame as another swap.
+        static func independent(_ a:BodyAxes.Axis,_ b:BodyAxes.Axis,widths:V2,offset:Float)->Float? {
+            guard let l=a.line,let r=b.line,min(a.quality,b.quality)>=0.35,
+                  let fit=solve(l/widths.x,r/widths.y,a.quality,b.quality,offset,[],prior:nil),
+                  abs(fit.radius-cos(fit.level ?? 0))<0.29 else {return nil}
+            return fit.yaw
         }
         // Weighted least squares in the Mac's horizontal plane. A narrow
         // projection still constrains yaw but says little about roll.
@@ -353,6 +381,7 @@ struct PairedPose {
         }
     }
     private var chest=AxisFilter(),hips=AxisFilter()
+    private var conflict:(start:Double,last:Double,count:Int,yaw:Float)?
     private var samples=[Float]()
     private var lastPhone:Double?
     private(set) var offset:Float?
@@ -367,9 +396,22 @@ struct PairedPose {
     }
 
     mutating func resetMotion() {
+        let last=latest ?? single
         latest=nil;single=nil;lastPhone=nil
         ranges=[nil,nil]
+        conflict=nil
         chest=AxisFilter();hips=AxisFilter()
+        if let last {
+            chest.seed(last.chest,until:last.time+0.45)
+            hips.seed(last.hips,until:last.time+0.45)
+        }
+    }
+
+    mutating func neutral(at time:Double) {
+        guard offset != nil else {return}
+        conflict=nil
+        chest.seed(0,until:time+0.45)
+        hips.seed(0,until:time+0.45)
     }
 
     // Use a short consensus in the neutral pose. This only estimates the
@@ -393,6 +435,7 @@ struct PairedPose {
         if samples.count>=5 {
             offset=samples.sorted()[samples.count/2]
             samples.removeAll()
+            neutral(at:max(a.time,b.time))
         }
     }
 
@@ -425,7 +468,7 @@ struct PairedPose {
     }
 
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk,
-                         extra:SensorEvidence=SensorEvidence()) {
+                         extra:SensorEvidence=SensorEvidence(),head:PairedHead?=nil) {
         guard let offset,abs(a.time-b.time)<=0.15,widths.x>35,widths.y>35,
               b.time != lastPhone else {return}
         lastPhone=b.time
@@ -433,8 +476,43 @@ struct PairedPose {
         if let latest,t<=latest.time {return}
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t,rays:extra.chest)
         hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle,rays:extra.hips)
+        reconcile(a,b,widths:widths,hipRatio:hipRatio,offset:offset,time:t,head:head)
         latest=solution(time:t,offset:offset,hipRatio:hipRatio,body:body)
         single=nil
+    }
+
+    // Only challenge history on an inconsistent pose. The head can veto
+    // a backwards chest but must never steer it during a shoulder glance.
+    private mutating func reconcile(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,
+                                    offset:Float,time t:Double,head:PairedHead?) {
+        func delta(_ x:Float)->Float {atan2(sin(x),cos(x))}
+        let look=head?.rotation.map { q -> Float in
+            let axis=q.act(CameraPoint(1,0,0))
+            return atan2(axis.z,axis.x)
+        }
+        let backwards=look.map{abs(delta($0-chest.angle))>2.0} ?? false
+        let twisted=abs(delta(hips.angle-chest.angle))>1.18
+        guard backwards || twisted,
+              let upper=AxisFilter.independent(a.chest,b.chest,widths:widths,offset:offset),
+              look.map({abs(delta($0-upper))<1.35}) ?? true else {conflict=nil;return}
+        let lower=AxisFilter.independent(a.hip,b.hip,widths:widths*hipRatio,offset:offset)
+        guard lower.map({abs(delta($0-upper))<0.95}) ?? backwards,
+              abs(delta(upper-chest.angle))>0.8 || (lower.map{abs(delta($0-hips.angle))>0.8} ?? false)
+        else {conflict=nil;return}
+        // Several independent pairs must agree. A brief detector swap,
+        // a repeated pair or a gap cannot overturn a continuous rear turn.
+        guard let prior=conflict,t-prior.last<=0.15,abs(delta(upper-prior.yaw))<0.28 else {
+            conflict=(t,t,1,upper);return
+        }
+        conflict=(prior.start,t,prior.count+1,upper)
+        guard prior.count>=5,t-prior.start>=0.45 else {return}
+        // Restore the detector's assignment in the nearest unwrapped turn.
+        // SharedBody retains angular velocity and limits the rendered motion.
+        chest.seed(chest.angle+delta(upper-chest.angle),until:t+0.45)
+        hips.seed(chest.angle+delta((lower ?? upper)-upper),until:t+0.45)
+        chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t)
+        hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle)
+        conflict=nil
     }
 
     private func solution(time t:Double,offset:Float,hipRatio:Float,body:Trunk)->Solution? {

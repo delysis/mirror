@@ -43,7 +43,9 @@ struct SharedBody {
             origin=rig.transforms[0].camera(SharedBody.chest,k)
         }
         func unproject(_ rig:Rig)->Rig {
-            rig.converted(to:1,rotation:rotation.inverse,translation:rotation.inverse.act(-origin/k))
+            var body=rig.converted(to:1,rotation:rotation.inverse,translation:rotation.inverse.act(-origin/k))
+            body.reach=reach
+            return body
         }
         // A portrait has no observed shoulder origin. Infer that camera's
         // translation from the eyes, not from an imagined upright trunk.

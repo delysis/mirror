@@ -10,6 +10,8 @@ struct TurnScan {
     private static let rows = 8...24
     private static let minimum = 4
     private var bins = Array(repeating: [Pair](), count: 7)
+    private var bridged = Array(repeating: 0, count: 7)
+    private var measured: (time: Double, mac: V2, phone: V2)?
     private var start: Double?
     private var lastMac = -Double.infinity, lastPhone = -Double.infinity
     private var returned: (start: Double, last: Double, count: Int)?
@@ -58,8 +60,10 @@ struct TurnScan {
     private struct View {
         let x: Float
         let widths: [Float]
+        let shaft: V2
+        let partial: Bool
 
-        init(_ frame: PoseFrame, ratio: Float, hips: Float?) throws(Fault) {
+        init(_ frame: PoseFrame, ratio: Float, hips: Float?, previous: V2?) throws(Fault) {
             let size = V2(Float(frame.width), Float(frame.height))
             func point(_ key: String) -> V2? {
                 guard let p = frame.joints[key], p.confidence >= 0.30,
@@ -67,9 +71,26 @@ struct TurnScan {
                 return V2(Float(p.x), Float(p.y)) * size
             }
             guard let l = point("left_shoulder"), let r = point("right_shoulder") else { throw .shoulders }
-            guard let a = point("left_hip"), let b = point("right_hip") else { throw .hips }
             let center = (l + r) / 2
-            let trunk = (a + b) / 2 - center
+            let a = point("left_hip"), b = point("right_hip")
+            let trunk: V2
+            if let a, let b {
+                trunk = (a + b) / 2 - center
+            } else {
+                // In profile the two hip joints can overlap. Under the
+                // upright turn assumption their signed separation is the
+                // projected shoulder line times the scanned spacing ratio.
+                let key = a == nil ? "right_hip" : "left_hip"
+                guard let hip = a ?? b, (frame.joints[key]?.confidence ?? 0) >= 0.45,
+                      let hips, let previous else { throw .hips }
+                let prior = previous * size
+                let span = simd_length(prior) / ratio
+                trunk = hip - center - (l - r) * (a == nil ? -0.5 : 0.5) * hips
+                guard simd_length(l - r) < 0.40 * span,
+                      simd_distance(prior, trunk) < 0.10 * span else { throw .hips }
+            }
+            shaft = trunk / size
+            partial = a == nil || b == nil
             let span = simd_length(trunk) / ratio
             guard span >= 64 else { throw .distance }
             guard trunk.y > 0.95 * simd_length(trunk) else { throw .upright }
@@ -78,10 +99,16 @@ struct TurnScan {
             guard abs(baseline) < 1.32, abs(simd_dot(l - r, down)) < 0.22 * span else { throw .shoulders }
             // Body turns only. A shoulder twist relative to the pelvis
             // means different rows no longer share the same yaw.
-            if let hips, abs(simd_dot(a - b, across) / (span * hips) - baseline) > 0.31 { throw .twist }
+            if let a, let b, let hips, abs(simd_dot(a - b, across) / (span * hips) - baseline) > 0.31 { throw .twist }
             x = baseline
             widths = Silhouette.read(frame.mask, size: size) { mask in
                 guard let mask else { return [] }
+                if a == nil || b == nil {
+                    let pelvis = center + trunk
+                    guard mask.inside(pelvis + down * (0.10 * span)) == true,
+                          mask.edge(from: pelvis, along: across * span, limit: 0.85) != nil,
+                          mask.edge(from: pelvis, along: -across * span, limit: 0.85) != nil else { return [] }
+                }
                 var bands = [Float](repeating: 0, count: 33)
                 for i in TurnScan.rows {
                     let p = center + trunk * (Float(i * 25 - 105) / 503)
@@ -123,11 +150,16 @@ struct TurnScan {
         guard t - lastMac >= 0.045, phone.time > lastPhone else { return nil }
         lastMac = t
         lastPhone = phone.time
-        guard mac.personCount == 1, phone.personCount == 1 else { reject("Frame"); return nil }
+        guard mac.personCount == 1, phone.personCount == 1 else { measured = nil; reject("Frame"); return nil }
         let pair: Pair
         do {
-            let a = try View(mac, ratio: ratio, hips: shape.hipSpan)
-            let b = try View(phone, ratio: ratio, hips: shape.hipSpan)
+            let prior = measured.flatMap { t - $0.time < 0.4 ? $0 : nil }
+            let a = try View(mac, ratio: ratio, hips: shape.hipSpan, previous: prior?.mac)
+            let b = try View(phone, ratio: ratio, hips: shape.hipSpan, previous: prior?.phone)
+            if a.partial || b.partial {
+                let other = a.partial ? b : a
+                guard !other.partial, abs(other.x) > 0.62 else { reject("Hips"); return nil }
+            }
             pair = Pair(mac: a, phone: b)
         } catch {
             reject(error.rawValue)
@@ -144,15 +176,21 @@ struct TurnScan {
         // outweigh a sparse turn, or complete the sweep on its own.
         let zone = abs(yaw) < 0.21 ? 0 : abs(yaw) < 0.41 ? 1 : abs(yaw) < 0.61 ? 2 : 3
         let bin = 3 + (yaw >= 0 ? zone : -zone)
-        if bins[bin].count < 16 {
-            bins[bin].append(pair)
-            coverage[bin] = min(1, Double(bins[bin].count) / Double(Self.minimum))
+        // Both shoulder lines support angular coverage. A bridged hip
+        // cannot refresh its own reference or enter the camera/shape fit.
+        // Each angle still needs a measured training and validation pair.
+        if pair.mac.partial || pair.phone.partial {
+            bridged[bin] = min(Self.minimum / 2, bridged[bin] + 1)
+        } else {
+            measured = (t, pair.mac.shaft, pair.phone.shaft)
+            if bins[bin].count < 16 { bins[bin].append(pair) }
         }
+        coverage[bin] = min(1, Double(bins[bin].count + bridged[bin]) / Double(Self.minimum))
         guard left, right, abs(yaw) < 0.26 else { returned = nil; return nil }
         if let rest = returned, t - rest.last < 0.30 {
             returned = (rest.start, t, rest.count + 1)
         } else { returned = (t, t, 1) }
-        guard bins[3].count >= Self.minimum, let rest = returned,
+        guard coverage[3] == 1, !pair.mac.partial, !pair.phone.partial, let rest = returned,
               rest.count >= 4, t - rest.start >= 0.32 else { return nil }
         var reason = "Alignment"
         guard let result = solve(reason: &reason) else {
@@ -242,8 +280,10 @@ struct TurnScan {
     private func solve(reason: inout String) -> (ScanShape, Float)? {
         var train = [Pair](), test = [Pair]()
         for (index, bin) in bins.enumerated() {
+            guard bin.count >= 2 else { reason = "Coverage"; return nil }
+            let held = index % min(4, bin.count)
             for (i, pair) in bin.enumerated() {
-                if i % 4 == index % 4 { test.append(pair) } else { train.append(pair) }
+                if i % 4 == held { test.append(pair) } else { train.append(pair) }
             }
         }
         // A new offset must improve the baseline and agree with the held

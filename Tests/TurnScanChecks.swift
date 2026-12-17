@@ -70,6 +70,7 @@ func checkTurnScan() {
         precondition(abs(band.z-waist)<0.04 && abs(band.w-depth)<0.04 &&
                      abs(band.z-waist)<abs(seed.z-waist) && abs(band.w-depth)<abs(seed.w-depth),
                      "Oblique silhouettes must improve both waist diameters")
+        if abs(placement)==75 {checkSweepProfile(prior,offset:offset,sample:sample)}
         guard placement==75 else {continue}
         checkSweepEvidence(prior,offset:offset,path:path,sample:sample)
 
@@ -110,6 +111,88 @@ func checkTurnScan() {
                      oneSided.failed && oneSided.issue=="Multiple",
                      "Second subject must abort a partial sweep")
     }
+    checkSweepAdvice()
+}
+
+private func checkSweepProfile(_ shape:ScanShape,offset:Float,
+                               sample:(Int,Double)->(PoseFrame,PoseFrame)) {
+    let sign=offset>0 ? 1:-1
+    func occlude(_ f:PoseFrame,_ name:String="left_hip",weak:Bool=false)->PoseFrame {
+        var joints=f.joints
+        let p=joints.removeValue(forKey:name)!
+        if weak {joints[name]=Landmark(x:p.x,y:p.y,confidence:0.12)}
+        return PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:1,joints:joints,mask:f.mask)
+    }
+    // At +75° the phone looks almost straight across the hips at the
+    // 18° target. Only two of the four pairs have both hips in both views.
+    let start=TurnScan(shape:shape,offset:offset)
+    var scan=start
+    var result:(shape:ScanShape,offset:Float)?
+    var tick=0
+    for angle in [0,18,29,45,-18,-29,-45,0] {
+        for i in 0..<(angle==18 ? 4:10) {
+            let (m,p)=sample(sign*angle,10+Double(tick)/20)
+            tick+=1
+            let phone=angle==18 && i%2==1 ? occlude(p,i==1 ? "left_hip":"right_hip",weak:i==3):p
+            if let r=scan.observe(m,phone) {result=r; break}
+        }
+    }
+    guard let result else {fatalError("Brief profile overlap stalled the sweep")}
+    let waist=result.shape.bands[17]
+    precondition(result.offset==offset && abs(waist.z-0.82)<0.04 && abs(waist.w-0.62)<0.04)
+
+    var anchored=start
+    let (m,p)=sample(sign*18,20)
+    _=anchored.observe(m,p)
+    let (a,b)=sample(sign*18,20.08)
+    func refused(_ mac:PoseFrame,_ phone:PoseFrame,_ reason:String) {
+        var test=anchored
+        precondition(test.observe(mac,phone)==nil && test.issue==reason && test.coverage==anchored.coverage)
+    }
+    refused(occlude(a),b,"Hips")
+    refused(occlude(a),occlude(b),"Hips")
+    refused(a,occlude(occlude(b),"right_hip"),"Hips")
+    let (late,stale)=sample(sign*18,20.8)
+    refused(late,occlude(stale),"Hips")
+    var lost=occlude(b)
+    lost.mask=nil
+    refused(a,lost,"Outline")
+    // Keep the waist and upper torso visible but remove the silhouette
+    // just above the hip. A hallucinated remaining point must not count.
+    let cropped=ScanChecks.fixture(yaw:offset+Float(sign*18) * .pi/180,shoulders:92).mask!
+    precondition(CVPixelBufferLockBaseAddress(cropped,[])==0)
+    let stride=CVPixelBufferGetBytesPerRow(cropped),cut=Int((153+1.40*92)/2)
+    memset(CVPixelBufferGetBaseAddress(cropped)!+cut*stride,0,(CVPixelBufferGetHeight(cropped)-cut)*stride)
+    CVPixelBufferUnlockBaseAddress(cropped,[])
+    lost.mask=cropped
+    refused(a,lost,"Outline")
+    var twist=a.joints
+    twist["left_hip"]=twist["right_hip"]
+    refused(PoseFrame(pixelBuffer:a.pixelBuffer,time:a.time,personCount:1,joints:twist,mask:a.mask),
+            occlude(b),"Twist")
+    // Even an uninterrupted silhouette cannot replace both measured
+    // pairs needed for independent training and verification in each bin.
+    for tick in 1...10 {
+        let (m,p)=sample(sign*18,20+Double(tick)/20)
+        _=anchored.observe(m,occlude(p))
+    }
+    precondition(anchored.coverage[3+sign]==0.75 && anchored.issue=="Hips")
+    print("PASS profile overlap",sign,"sweep offset",result.offset,"waist",waist.z,waist.w)
+}
+
+private func checkSweepAdvice() {
+    var guide=SweepGuide()
+    var cues=[SweepCue]()
+    for tick in 0..<400 {
+        let fault=tick%100<70 ? "Hips":"Shoulders"
+        let center=tick<180 ? 0.0:0.25
+        if let cue=guide.update(time:Double(tick)/20,coverage:[0,0,0,center,0,0,0],
+                                yaw:nil,fault:fault,busy:false) {cues.append(cue)}
+    }
+    print("Sweep stall prompts",cues.map{$0.rawValue})
+    precondition(cues == [.hips])
+    precondition(guide.update(time:20,coverage:[0,0,0,1,0,0,0],yaw:0,fault:nil,busy:false) == .left)
+    precondition(guide.update(time:24,coverage:[0,0,0,1,0,0,0],yaw:0,fault:"Hips",busy:false) == .hips)
 }
 
 private func checkSweepEvidence(_ shape:ScanShape,offset:Float,path:[Int],

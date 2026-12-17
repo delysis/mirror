@@ -116,7 +116,82 @@ func checkLimbMotion() {
                          "Changed calibrated length during a gap")
         }
     }
+    checkPocketOcclusion(surface!)
     print("PASS rear turn, swapped sides, limb gaps, wrist spin, fast reach and time discontinuity")
+}
+
+// One lens loses the fingers at the pocket. A body-only wrist still
+// generates a complete rest hand, so active bones alone cannot certify it.
+private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
+    typealias P = CameraPoint
+    for i in 0...1 {
+        let sign:Float = i == 0 ? -1 : 1
+        let name = i == 0 ? "right_" : "left_"
+        let wrist = EndAtlas.wrist[i], elbow = P(212*sign,-69,1040)
+        let palm = 14+i, finger = 30+19*i+4
+        let curl = simd_quatf(angle:0.59,axis:P(1,0,0))
+        enum Input {case measured, wristOnly, hidden, noElbow, sideOnly}
+        func step(_ tick:Int, _ input:Input, _ prior:Rig?, rear:Bool, high:Bool=false) -> Rig {
+            let q = Bone.rotation(0,Float(tick)*0.030,0)
+            let torso = Bone.basis(q,P(repeating:1),pivot:P(0,-77,1315),target:.zero,scale:1)
+            var model = Rig(scale:1), view = Rig(scale:1)
+            model.transforms[0]=torso
+            model.transforms[130]=torso
+            for id in [26+i,28+i,10+i] {view.transforms[id]=torso}
+            let mark = Landmark(x:0.47,y:0.48,confidence:0.97)
+            var joints = [name+"hip":mark,name+"shoulder":mark]
+            if input != .noElbow {joints[name+"elbow"]=mark}
+            var hand = ExtremityPose()
+            if input == .measured || input == .wristOnly || input == .sideOnly {
+                joints[name+"wrist"]=mark
+                let direction = high ? P(20,-200,95) : P(-sign*70,rear ? 108:-118,-195)
+                let lower = q * simd_quatf(from:simd_normalize(wrist-elbow),to:simd_normalize(direction))
+                let arm = Bone.basis(lower,P(repeating:1),pivot:elbow,target:torso.camera(elbow,1),scale:1)
+                view.transforms[12+i]=arm
+                view.transforms[palm]=arm
+                for j in (30+19*i)..<(49+19*i) {view.transforms[j]=arm}
+                if input == .measured || input == .sideOnly {
+                    let knuckle = EndAtlas.hand[i][1][1]
+                    let flex = input == .sideOnly ? curl.inverse : curl
+                    view.transforms[finger] = Bone.basis(lower*flex,P(repeating:1),
+                                                       pivot:knuckle,target:arm.camera(knuckle,1),scale:1)
+                    let points = [wrist] + EndAtlas.hand[i].flatMap{$0.suffix(4)}
+                    hand.hands[i] = .init(points:points.map{arm.point($0.x,$0.z,y:$0.y)})
+                }
+            }
+            let f = PoseFrame(pixelBuffer:buffer,time:Double(tick)/30,personCount:1,joints:joints,extremities:hand)
+            var front = view, a = f
+            if input == .sideOnly {
+                front.transforms[finger] = front.transforms[palm]
+                a.extremities.hands[i] = nil
+            }
+            model.mergeLimbs(front,view,offset:.pi/2,front:a,side:f,previous:prior,dt:1/30)
+            return model
+        }
+        for rear in [false,true] {
+            var model=step(0,.measured,nil,rear:rear)
+            for t in 1...12 {
+                model=step(t,rear ? .hidden:.wristOnly,model,rear:rear)
+                let bones=model.transforms
+                precondition(bones[palm].active && bones[finger].active,"Lost hand during pocket transition")
+                let local=bones[palm].orientation(1).inverse*bones[finger].orientation(1)
+                precondition(abs(simd_dot(local.vector,curl.vector))>0.9999,"Lost finger pose at pocket")
+                precondition(simd_distance(bones[12+i].camera(wrist,1),bones[palm].camera(wrist,1))<0.01)
+            }
+            var restored=model
+            for t in 13...16 {restored=step(t,.sideOnly,restored,rear:rear)}
+            let recovered = restored.transforms[palm].orientation(1).inverse * restored.transforms[finger].orientation(1)
+            precondition(abs(simd_dot(recovered.vector,curl.inverse.vector))>0.9999,"Ignored returning side hand")
+            for t in 13...30 {model=step(t,.hidden,model,rear:rear)}
+            precondition(!model.transforms[palm].active,"Stale pocket hand")
+        }
+        for high in [true,false] {
+            var model=step(0,.measured,nil,rear:false,high:high)
+            for t in 1...10 {model=step(t,high ? .hidden:.noElbow,model,rear:false,high:high)}
+            precondition(!model.transforms[palm].active,"Unrelated gap gained pocket hold")
+        }
+    }
+    print("PASS bilateral pocket occlusion, wrist attachment, expiry and non-pocket gaps")
 }
 
 #if LIMB_MOTION_MAIN

@@ -58,6 +58,7 @@ struct SweepGuide {
     private var lastSpoken = -Double.infinity
     private var lastPrompt:SweepCue?
     private var faults=[String:Int]()
+    private var reminders=Set<SweepCue>()
     private var lastGood:Double?
     private var since:Double?
 
@@ -95,7 +96,9 @@ struct SweepGuide {
         let side=firstSide ?? 1
         let order=[3,3+side,3+2*side,3+3*side,3-side,3-2*side,3-3*side]
         let needed=order.first{next[$0]<1}
-        target=needed ?? 3
+        let nextTarget=needed ?? 3
+        if target != nextTarget {reminders.removeAll(keepingCapacity:true)}
+        target=nextTarget
         let nextPhase=needed==nil ? 2:target==3 ? 0:target>3 ? 1:-1
         let change=phase != nextPhase
         phase=nextPhase
@@ -105,6 +108,9 @@ struct SweepGuide {
         if let issue {
             guard !busy,elapsed>2.6 else {return nil}
             prompt = .advice(issue)
+            // A single accepted frame can clear the visible issue even
+            // when the target stalls. Repeat advice only at a new target.
+            guard !reminders.contains(prompt) else {return nil}
         } else if change || lastPrompt==nil {
             // A normal first bin fills in four frames. Let it finish
             // without starting a phrase the turn cue would cut short.
@@ -119,6 +125,7 @@ struct SweepGuide {
             } else {prompt = target>3 ? .left:.right}
         }
         guard prompt != lastPrompt || elapsed>5 else {return nil}
+        if issue != nil {reminders.insert(prompt)}
         lastPrompt=prompt
         lastSpoken=time
         return prompt

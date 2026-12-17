@@ -4,6 +4,29 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 18
+
+[Paired heading](../Sources/PairedPose.swift) starts from the facing
+direction established by a neutral scan. A short pause retains the last
+heading as a prediction. After a gap near profile, the solver favors the
+previous left and right assignments through a reversal. Sustained disagreement
+can still correct a bad assignment when fresh pairs support the correction.
+The [replay](../Tests/HeadingRecoveryChecks.swift) reads the chest and pelvis
+transforms in both panes after a bad scan frame, a pause and a turn back
+through profile. A long gap in both cameras during a reversal can still
+leave the heading temporarily wrong.
+
+When the hips leave the Mac picture, agreement between the change in eye
+spacing and the change in shoulder width can establish a new distance.
+This lets a [close approach](../Tests/CropContinuityChecks.swift) continue
+even when the side view shows little lateral movement.
+
+The [arm solver](../Sources/SharedLimbs.swift) can combine a palm seen in
+one camera with an elbow seen in the other. It uses the forearm length to
+place the wrist along the palm's viewing ray. Near a pocket, elbow support
+can keep the last measured finger curl attached to the estimated wrist for
+up to 0.55 seconds. Hidden fingers carry no new measurements.
+
 ## Mirror 17
 
 The [arm fit](../Sources/Girdle.swift) measures the hand along three

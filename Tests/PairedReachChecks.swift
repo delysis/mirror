@@ -17,7 +17,8 @@ func checkPairedReach() {
         let finger=simd_normalize(fan[2][1]-wrist)
         let across=fan[1][1]-fan[4][1]
         let lateral=simd_normalize(across-finger*simd_dot(across,finger))
-        func observe(_ angle:Float,_ k:Float,_ distance:Float,_ tick:Int,_ visible:Bool)->(Rig,PoseFrame) {
+        func observe(_ angle:Float,_ k:Float,_ distance:Float,_ tick:Int,_ visible:Bool,
+                     missing:String?=nil)->(Rig,PoseFrame) {
             let q=simd_quatf(angle:-angle,axis:P(0,1,0))
             func project(_ p:P)->V2 {
                 let v=q.act(p)
@@ -31,6 +32,7 @@ func checkPairedReach() {
             mark("right_shoulder",P(-160,0,0));mark("left_shoulder",P(160,0,0))
             mark("right_hip",P(-87,504,0));mark("left_hip",P(87,504,0))
             mark(name+"elbow",bent);mark(name+"wrist",extended)
+            if let missing {joints.removeValue(forKey:name+missing)}
             var ends=ExtremityPose()
             if visible {
                 // Rotate the palm 45° so both lenses can see the knuckles.
@@ -98,6 +100,35 @@ func checkPairedReach() {
                     }
                 }
             }
+        }
+        // During a forward reach the phone loses the wrist at the edge
+        // while the palm can cover its elbow on the Mac. Neither lens has
+        // a complete arm, but together they observe every joint.
+        for offset:Float in [-1.21,1.21] {
+            var previous:SharedBody?
+            var peak:Float=0
+            for tick in 0..<36 {
+                let (a,front)=observe(0,0.78,1050,tick,true,missing:tick<8 ? nil:"elbow")
+                let (b,other)=observe(offset,0.43,2400,tick,false,missing:"wrist")
+                guard let model=SharedBody(a,b,front:front,other:other,frontBody:true,sideBody:true,
+                                           offset:offset,head:nil,plate:.whole,shape:nil,headFactor:1,
+                                           trim:Trim(),previous:previous) else {fatalError("Partial reach lost rig")}
+                previous=model
+                let m=model.view(phone:false),p=model.view(phone:true)
+                let mark=front.extremities.hands[i]!.points[0]!
+                let palm=m.transforms[14+i]
+                peak=max(peak,simd_distance(palm.point(wrist.x,wrist.z,y:wrist.y),mark))
+                for r in [m,p] {
+                    let upper=r.transforms[10+i],lower=r.transforms[12+i],hand=r.transforms[14+i]
+                    precondition(upper.active && lower.active && hand.active,"Split evidence lost wrist")
+                    let joint=lower.camera(wrist,r.scale)
+                    precondition(simd_distance(joint,hand.camera(wrist,r.scale))<0.02)
+                    precondition(simd_distance(upper.camera(elbow,r.scale),lower.camera(elbow,r.scale))<0.02)
+                    precondition(abs(simd_distance(lower.camera(elbow,r.scale),joint)/r.scale-simd_distance(elbow,wrist))<0.1)
+                }
+            }
+            print("Partial reach • side",offset,"hand",i,"peak wrist error px",peak)
+            precondition(peak<8,"Observed wrist slid off palm")
         }
     }
     print("PASS paired reach • peak anchor gap",worst,"Mac minimum",near,"phone maximum",side)

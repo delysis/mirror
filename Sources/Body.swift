@@ -221,6 +221,7 @@ struct PoseMap {
 
 struct Rig {
     var limbGaps = [Float](repeating: 0, count: 12)
+    var handAge = V2(repeating: .infinity)
     static let count=175
     var transforms=Array(repeating:Bone(),count:Rig.count)
     var bands=[V4](repeating:V4(1,1,0,0),count:33)

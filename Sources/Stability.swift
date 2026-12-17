@@ -20,6 +20,7 @@ struct Stability {
     }
     private var reference:Reference?
     private var raisedUntil:Double = -.infinity
+    private(set) var confirmedCrop=false
 
     // The paired or depth solve may reject an apparently coherent monocular
     // estimate. Keep the accepted projection as the next prediction. Otherwise
@@ -37,6 +38,7 @@ struct Stability {
     }
 
     mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool)->TrackingFit? {
+        confirmedCrop=false
         guard f.personCount<=1,f.time.isFinite else {self=Stability();return nil}
         let size=V2(Float(f.width),Float(f.height))
         // A contiguous silhouette can outlive the detector's joint labels.
@@ -135,6 +137,14 @@ struct Stability {
                         // by *both* measurements relative to the same anchor.
                         let low=min(old.logSpan,max(eye,across))
                         let high=max(old.logSpan,min(eye,across))
+                        // A disappearing profile baseline can leave the paired
+                        // width at the previous distance. Two independent
+                        // lengths still measure the change from the same scan.
+                        if abs(eye-across)<0.08 {
+                            target=across
+                            supported=true
+                            confirmedCrop=true
+                        }
                         target=clipped(target,low,high)
                         fixed=target==old.logSpan
                     } else if !raised {

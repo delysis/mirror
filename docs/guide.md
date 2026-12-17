@@ -1,4 +1,4 @@
-# Transparency Mirror 17
+# Transparency Mirror 18
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -77,7 +77,9 @@ choose **Sweep** beside Rescan or press **Shift K**.
 3. Reverse through center and visit the same angles on the other side. Turn only as far as the targets.
 4. Face the Mac and hold for verification. Allow roughly 10–15 seconds in all.
 
-The seven circles track observations. **Verify** checks the fit against frames set aside during the turn. **Fitted** confirms a save. **Retry** keeps the old fit. A chime and spoken cue mark the result. **N** toggles scan audio. **Escape** closes the result or cancels a sweep.
+The seven circles track observations. A brief overlap of the hips in profile can count toward a circle when the other view is clear. Each angle still needs frames with both hips detected in both views for fitting and verification. Each spoken correction plays once per target.
+
+**Verify** checks the fit against frames set aside during the turn. **Fitted** confirms a save. **Retry** keeps the old fit. A chime and spoken cue mark the result. **N** toggles scan audio. **Escape** closes the result or cancels a sweep.
 
 | If the guide shows | Try |
 |---|---|
@@ -165,8 +167,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 17
-imports a valid v16 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 18
+imports a valid v17 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -298,7 +300,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 17.app"
+    open "build/Transparency Mirror 18.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

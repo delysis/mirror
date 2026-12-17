@@ -80,6 +80,7 @@ import ImageIO
             checkPairedHead()
             checkRearTurns()
             checkAxisContinuity()
+            checkHeadingRecovery()
             checkLimbMotion()
             checkPairedReach()
             try BrainChecks.main()
