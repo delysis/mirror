@@ -130,6 +130,7 @@ func checkLegContinuity() {
     precondition(missing==0 && detached==0 && error.max()<55,"Leg continuity")
     checkLegCrop(image!,crossing:false)
     checkLegCrop(image!,crossing:true)
+    checkLegCrop(image!,crossing:false,profile:true)
     for support in LegSupport.allCases {checkBentLegReturn(image!,support:support)}
     for shinOnly in [false,true] {checkLegPhase(image!,shinOnly:shinOnly)}
 }
@@ -409,7 +410,7 @@ private func checkBentLegReturn(_ image:CVPixelBuffer,support:LegSupport) {
 /// The side camera crops the ankle, then both knee and ankle as the
 /// trailing leg extends. Preserve the bend direction despite both possible
 /// shins ending on exactly the same front pixel.
-private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
+private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool,profile:Bool=false) {
     typealias P=CameraPoint
     let size=V2(1280,720),center=size*0.5,focal:Float=910
     let calibrated=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
@@ -430,7 +431,11 @@ private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
             let b=crossing ? 1.38:a+0.59
             let knee=hip+P(0,cos(a),sin(a))*simd_distance(root,mid)
             let ankle=knee+P(0,cos(b),sin(b))*simd_distance(mid,end)
-            let ranges=crossing ? V2(3400,1700+800*max(0,1-2*t)):V2(2400,2900-1350*t)
+            let ranges=crossing ? V2(3400,1700+800*max(0,1-2*t)):V2(2400,profile ? 2900:2900-1350*t)
+            // A receding floor pose drops both local rigs after a clean
+            // stereo frame. The side sees the whole leg but underestimates
+            // body scale. Its two directions are still exact.
+            let failed=profile && tick>0
             func lens(_ phone:Bool)->(Rig,PoseFrame) {
                 let distance=phone ? ranges.y:ranges.x
                 let r=simd_quatf(angle:phone ? -offset:0,axis:P(0,1,0))
@@ -451,12 +456,13 @@ private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
                 // For three frames neither lens sees a knee. The front
                 // ankle must remain on the same side of the carried bend.
                 let gap = !crossing && !phone && (31...33).contains(tick)
-                let seen = !gap && observe(name+"knee",knee)
-                let foot=observe(name+"ankle",ankle)
+                let visible=phone || !failed
+                let seen = visible && !gap && observe(name+"knee",knee)
+                let foot=visible && observe(name+"ankle",ankle)
                 if phone {
                     if !seen {clippedKnee+=1}
                     if !foot {clippedFoot+=1}
-                } else {precondition((gap || seen) && foot)}
+                } else if visible {precondition((gap || seen) && foot)}
                 // The local rig has image coordinates only. Never hand the
                 // solver the hidden 3D component of a measured endpoint.
                 func measured(_ key:String)->P {
@@ -464,7 +470,7 @@ private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
                     let xy=(V2(Float(j.x),Float(j.y))*size-center)*(distance/focal)
                     return r.inverse.act(P(xy.x,xy.y-y,0))
                 }
-                if seen {
+                if seen && !failed {
                     evidence.transforms[16+i]=Bone.link(root,mid,hip,measured("knee"),basis:basis,width:1,scale:1)
                     if foot {
                         evidence.transforms[18+i]=Bone.link(mid,end,measured("knee"),measured("ankle"),
@@ -476,7 +482,8 @@ private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
                 return (evidence,frame)
             }
             let (front,f)=lens(false),(side,g)=lens(true)
-            let pair=PairedProjection(f,g,offset:offset,scales:V2(repeating:focal)/ranges)!
+            let scales=V2(focal,failed ? focal*0.6:focal)/ranges
+            let pair=PairedProjection(f,g,offset:offset,scales:scales)!
             var rig=Rig(scale:1)
             rig.transforms[130]=Bone.basis(basis,P(repeating:1),pivot:root,target:hip,scale:1)
             rig.mergeLimbs(front,side,offset:offset,front:f,side:g,previous:last,dt:1/30,projection:pair)
@@ -488,8 +495,9 @@ private func checkLegCrop(_ image:CVPixelBuffer,crossing:Bool) {
             priorError=error
             last=rig
         }
-        precondition(clippedKnee>4 && clippedFoot>clippedKnee)
+        precondition(profile ? clippedFoot==0 : clippedKnee>4 && clippedFoot>clippedKnee)
     }
+    if profile {precondition(worst<1 && step<1,"Reversed visible profile leg")}
     print("Cropped leg • through tangent",crossing,"worst ankle mm",worst,"peak step error",step)
     precondition(worst<(crossing ? 170:60) && step<(crossing ? 95:45),"Hidden depth inverted a trailing leg")
 }

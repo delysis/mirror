@@ -46,8 +46,7 @@ struct SharedBody {
         mutating func calibrate(_ f:PoseFrame,prior:Lens?,dt:Float) {
             let size=V2(Float(f.width),Float(f.height))
             let old=prior?.optics?.size==size ? prior:nil
-            if let o=f.optics,o.size==size,abs(o.focal.y/o.focal.x-1)<0.03,
-               (o.inferredAt ?? f.time)<=f.time {
+            if let o=f.compatibleOptics {
                 optics=o
                 opticalTime=o.inferredAt ?? f.time
             } else if let old {
@@ -282,11 +281,11 @@ struct SharedBody {
     // deep hinge the front vertical baseline vanishes and can even reverse.
     // The lateral camera still sees a signed, nearly full-length chord.
     private static func hinge(front:BodyAxes?,side:BodyAxes,offset:Float,
-                              spans:V2,ratio:Float)->CameraPoint? {
+                              spans:V2,ratio:Float,fitted:Bool)->CameraPoint? {
         guard let chord=side.profileChord(offset) else {return nil}
-        if let width=side.chest.line,abs(width.x)>0.63*spans.y {return nil}
         let delta=chord.top-chord.bottom,span=simd_length(delta)
-        guard (0.55...1.45).contains(span/(spans.y*ratio)),abs(delta.x)>0.48*span else {return nil}
+        guard abs(delta.x)>0.48*span else {return nil}
+        let transverse=abs(side.chest.line?.x ?? 0)
         let ray=delta/span
         var x:Float=0
         if let f=front,let a=f.chest.middle,let b=f.hip.middle,
@@ -294,7 +293,18 @@ struct SharedBody {
             x=clipped((a.x-b.x)/(spans.x*ratio),-0.60,0.60)
         }
         let z=(x*cos(offset)-ray.x)/sin(offset)
-        return simd_normalize(CameraPoint(x,ray.y,z))
+        let axis=simd_normalize(CameraPoint(x,ray.y,z))
+        // A lagging scale can reject a whole side fit in a deep bend.
+        // Recover only the direction, using a fresh, independently
+        // corroborated profile. Never promote a held rig to a live one.
+        if !fitted || transverse>0.63*spans.y || !(0.55...1.45).contains(span/(spans.y*ratio)) {
+            guard let f=front,abs(f.time-side.time)<=0.09,
+                  let baseline=f.chest.line,baseline.x>f.minimumSpan,
+                  abs(baseline.y)<0.20*baseline.x,f.chest.quality>0.5,
+                  abs(side.profileAcross(offset,span:span/ratio) ?? 1)<0.63,
+                  abs(ray.x)>0.60,f.allowsPitch(axis,length:spans.x*ratio) else {return nil}
+        }
+        return axis
     }
 
     // When the profile is cropped, the frontal hip ray still intersects
@@ -410,9 +420,9 @@ struct SharedBody {
         }
         let axes=BodyAxes(front)
         let ratio=shape?.torsoLength ?? 1.575
-        var hinge=sideBody && onlyPhone != false ? Self.hinge(
+        var hinge=onlyPhone != false ? Self.hinge(
             front:frontBody ? axes:nil,side:profile,offset:offset,
-            spans:V2(main.scale,side.scale)*320,ratio:ratio):nil
+            spans:V2(main.scale,side.scale)*320,ratio:ratio,fitted:sideBody):nil
         // The same frontal hip midpoint can describe a deep bend or
         // an upright torso. While the profile measures signed depth,
         // learn this person's hip/shoulder ratio at equal range. Never

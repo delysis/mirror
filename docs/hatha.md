@@ -269,3 +269,45 @@ Remaining synthetic failures to reproduce include the following.
 * Seed 22, `mac-720-phone-sensor-l-field`, frame 350. The peak planted step rose from 113 to 226 mm and the 95th percentile pixel error rose from 151 to 193. Only 19 of 560 newly visible knee samples across the full 22 timing traces landed within 100 mm.
 * Seed 3121709, `mac-1080-phone-main26-r-stress`. There were 64 more missing observations and the longest failure increased from 13.23 to 14.03 s.
 * Seed 20261218, `mac-1080-phone-sensor26-r-field`. Mac left ankle error rose from 123 to 386 mm in plank at frame 489. At frame 1328 the phone still missed the right ankle by 1,522 mm. A separate unpublished experiment using a single camera ray reduced this to 541 mm while the pelvis was still about 360 mm off. Check pelvic depth and both sides before extending the fallback.
+
+## Mirror 21.7 — recovering a bend when the profile fit fails
+
+In seed 20261218, `mac-1080-phone-sensor26-r-field`, a tall mannequin in loose clothing moves past a phone 73° from the Mac. During low cobra, the phone could see the shoulder and hip on one side. Its filtered body scale made that flank look too long and the projected shoulder gap too wide for a profile. Losing the pitch cue turned the chest upright. The ankle depth then reversed. A two-dimensional wrist or ankle match alone cannot establish depth.
+
+The paired solver now checks the apparent shoulder span against the visible flank, correcting for the distance from the lens center. Recovery needs a fresh calibrated profile, nearly level front shoulders and no gross disagreement with measured frontal hip height. A rejected fit contributes only the direction of the bend. A separate leg fallback takes two projected link directions from a clear profile when neither local fit can reach the ankle. It retains the fitted segment lengths and rejects an impossible knee fold.
+
+In the ordinary 8 ms run, the right ankle error at frame 1328 fell from 1,510 to 280 mm on the Mac and from 1,522 to 386 mm on the phone. Across frames 1325–1331 the worst hip-to-ankle direction error dropped from 93° to 5° on the Mac and from 97° to 20° on the phone. The ankle center had passed 444 mm below the virtual floor on the Mac and 521 mm below it on the phone. Both views now keep it above the floor through that window. The improvement in direction still leaves appreciable placement error.
+
+### Planted feet and timing
+
+Seed 22, `mac-720-phone-sensor-l-field`, lost the right knee during half lift. Intersecting a visible ankle ray with a sphere around the predicted knee could suddenly pick the other depth. When both leg offsets are upright and keeping depth explains the same pixel with less than half the motion, the solver rejects a jump greater than 0.32 shin lengths. With only an ankle check, seed 23, `mac-720-phone-crop-r-field`, deferred a correction to frame 887, increasing the peak step from 215 to 333 mm. Requiring the thigh to be upright too restored the 215 mm result. The test covers the return of the second camera's observation.
+
+A second counterexample came from seed 23, `mac-720-phone-ultra13-r-stress`. In plank, using the phone direction alone moved the right foot 264 mm in one frame. Refusing every profile recovery when the Mac saw a knee solved that case but lost accuracy in low cobra at 14, 15 and 17 ms. The final check projects the proposed knee back into the other camera at the candidate depth. It rejects a miss greater than 0.32 thigh lengths. At frame 509 the Mac foot step returned to about 5 mm. The peak for the whole course was 194 mm.
+
+The [timing comparison](hatha-v21.7-phase.csv) varies the phone lead by one millisecond from 0 through 32 ms. Each row combines whole-course measures with a window of right ankle samples per lens. Velocity is the change in world position error per second between consecutive display ticks in the window. A blank planted step indicates a moving target. Append `-lead-12` to a course name to reproduce the 12 ms variant.
+
+In low cobra, frames 1325–1331, the right ankle was missing in 132 of 462 observations across the 33 timings and both lenses. All 462 are now present. Peak error across those observations fell from 1,547 to 457 mm. The longest uninterrupted thorax error over 32° in any of those runs fell from 5.27 to 0.67 seconds. In half lift, frames 349–370, peak planted step fell from 232 to 120 mm and peak right ankle error fell from 637 to 288 mm. The timing limits are empirical regression checks. At zero offset the Mac’s peak position error rose from 174 to 184 mm even as the peak step dropped. At the original 8 ms offset the Mac step at frame 350 fell from 226 to 10.5 mm. The ankle was still 281 mm off target.
+
+### Checking placement independently of the fitted ribs
+
+The previous collision correction could steer an arm around the ribs only after the socket was outside the rib envelope. The new correction rotates the collarbone and shoulder blade together around the sternum. The rigid links stay attached. A bilateral shoulder depression test checks socket clearance and collar motion through 324 samples with two moving torso shapes.
+
+The solver and the original collision counter use the same ellipsoid. The [limb audit](../scripts/audit-limbs.py) also compares arm segments with the two torso capsules used to generate the mannequin's occlusion. Those capsules follow the true shoulders and hips, independently of the fitted torso. For each upper arm or forearm it reports the extra penetration in mm over that of the same oracle segment, clipped at zero. Missing endpoints count separately. This measures misplacement relative to the target body. Neither test checks full mesh intersections.
+
+```sh
+case_name=mac-1080-phone-sensor26-r-field
+./scripts/test-hatha.sh build/tests 20261218 "$case_name"
+trace="build/tests/hatha-20261218/$case_name/$case_name.csv"
+python3 scripts/audit-limbs.py --self-test
+python3 scripts/audit-limbs.py "$trace" --build tall --start 1325 --end 1331
+```
+
+In the low-cobra course the mean excess penetration over 14,000 located arm segments fell from 6.13 to 5.82 mm across the two views. Another 976 segments were missing in each version. The peak rose from 95.72 to 99.33 mm. At frame 769 in downward dog, the Mac left shoulder moved from 86 to 122 mm off target even though the chest direction error dropped from 43° to 5°. Check the absolute torso anchor alongside the relative pose on the next pass.
+
+### Comparison set
+
+The [summary](hatha-v21.7.csv) separates the ten earlier seeds (21, 22, 23, 20261217, 20261218, 3121709, 214137, 172313, 193875, 2572026) from a new run with seed 217019. For the 21.6 baseline, the two principal seeds 20261218 and 22 were rerun and matched the 21.4 summaries byte for byte. The other eight reused the previous tracking baseline. The intervening releases affected practice lighting. Seed 217019 ran directly against both 21.6 and 21.7.
+
+Counts are sums. Course hit rates include a zero for rejected scans. Mean percentiles weight each scored course once. Support rates weight the rounded per-lens hit fractions by sample count. The reference and ordinary device rows repeat the same controls across seeds. They do not represent new independent hardware measurements. The synthetic tracker observes landmarks and silhouettes. No cameras were used.
+
+Across 1,518 trials per version, both rejected 98 scans and scored 2,452,320 frames. No drawn chains detached. Fitted rib crossings fell from 627 per view to zero. The fraction of joints within 100 mm barely changed, from 72.22563% to 72.22807% on the ten repeat seeds and from 74.41188% to 74.41210% on the fresh seed. The worst position error fell from 1,522 to 1,283 mm. The remaining maximum is the left ankle at frame 515 of seed 20261217, `mac-720-phone-crop-r-stress`. Two other maxima persisted on that ankle. The Mac recorded a 477 mm planted step at frame 1318 of seed 23, `mac-center-phone-sensor26-r-stress`, and the phone recorded 16.83 m/s of velocity error at frame 1594 of seed 21, `mac-center-phone-sensor-r-stress`.

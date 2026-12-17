@@ -75,6 +75,12 @@ extension HathaChecks {
             }
         }
 
+        func validateProfileRecovery() {
+            precondition(longestAxisGap.value<1,"Lost the oblique profile")
+            precondition(crossings == [0,0] && insideSockets == [0,0] && entries == [0,0],
+                         "Shoulder or arm entered the moving rib envelope")
+        }
+
         func validateKnees(_ label:String) {
             precondition(frames>0 && kneeHits.allSatisfy{$0*10>=frames*9},
                          "Lost knee during crop in \(label): \(kneeHits) of \(frames)")

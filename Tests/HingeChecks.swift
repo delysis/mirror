@@ -4,6 +4,7 @@ import simd
 // Hold a deep forward hinge while the front view can see just the face.
 // The profile shoulder-to-hip vector measures forward bend, not lateral roll.
 func checkHinge() {
+    checkObliqueHinge()
     for halfWidth:Float in [78.3,87,95.7] {
         checkHingeBranch(halfWidth)
     }
@@ -134,6 +135,60 @@ func checkHingeBranch(_ halfWidth:Float) {
                 if tick>=59 {worst=max(worst,error)}
             }
             precondition(worst<10*Float.pi/180,"Lost held bend or remained bent after straightening")
+        }
+    }
+}
+
+// Project two shoulders and just the near hip through a pinhole lens.
+// The profile is far off axis, and a lagging fit at 58% scale makes its
+// apparent shoulder span and torso length both exceed the old limits.
+private func checkObliqueHinge() {
+    let center=V2(640,360),size=center*2,focal:Float=900,range:Float=2600
+    let pitch:Float = .pi/3, k=focal/range
+    enum Input:CaseIterable {case measured,bridged,late,stale,unscaled,weak,rolled,reversed,across,upright}
+    for sign:Float in [-1,1] {
+        let offset=sign*Float.pi/2
+        let top=center-V2(sign*0.4*focal,0)
+        func camera(_ phone:Bool)->Rig {
+            let scale=phone ? 0.58*k:k
+            let p=Projection(origin:phone ? top:center,right:V2(scale,0),down:V2(0,scale))
+            return Rig(p,map:nil,trim:Trim(),plate:.bones,yaw:phone ? offset:0,monocular:false)
+        }
+        for input in Input.allCases {
+            func frame(_ phone:Bool)->PoseFrame {
+                var joints=[String:Landmark]()
+                for s:Float in [-1,1] {
+                    let key=s<0 ? "right_":"left_"
+                    let x=s*160
+                    var p=phone ? center+(top-center)/(1+sign*x/range):center+V2(x*k,0)
+                    if !phone && input == .rolled {p.y+=0.4*x*k}
+                    if !phone && input == .reversed {p.x=center.x-x*k}
+                    if phone && input == .across {p.x+=x*k}
+                    let c:Double=phone && input == .weak ? 0.42:0.96
+                    joints[key+"shoulder"]=Landmark(x:Double(p.x/size.x),y:Double(p.y/size.y),confidence:c)
+                    if !phone && input == .upright {
+                        let hip=(center+V2(s*87,504)*k)/size
+                        joints[key+"hip"]=Landmark(x:Double(hip.x),y:Double(hip.y),confidence:0.96)
+                    }
+                    if phone && s == -sign {
+                        let d=V2(-sign*sin(pitch),cos(pitch))*504*k
+                        let hip=(center+((top-center)+d)/(1+sign*s*87/range))/size
+                        joints[key+"hip"]=Landmark(x:Double(hip.x),y:Double(hip.y),confidence:0.96)
+                    }
+                }
+                var optics=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
+                if phone && input == .stale {optics.inferredAt=0}
+                return PoseFrame(pixelBuffer:ScanChecks.base,time:phone && input == .late ? 0.8:1,
+                                 personCount:1,joints:joints,optics:input == .unscaled ? nil:optics)
+            }
+            guard let body=SharedBody(camera(false),camera(true),front:frame(false),other:frame(true),
+                frontBody:true,sideBody:input == .measured,offset:offset,head:nil,plate:.bones,
+                shape:nil,headFactor:1,trim:Trim(),previous:nil) else {fatalError("Lost frontal rig")}
+            let rig=body.view(phone:false)
+            let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(0,0,1))
+            let expected:Float=input == .measured || input == .bridged ? pitch:0
+            precondition(abs(atan2(-axis.z,-axis.y)-expected)<0.09,
+                         "Unexpected oblique pitch \(input) \(sign) \(axis)")
         }
     }
 }

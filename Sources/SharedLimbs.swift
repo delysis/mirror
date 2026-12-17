@@ -363,7 +363,8 @@ private extension LimbViews {
     // ray with the sphere swept out by its fixed-length parent link.
     // Keep both roots until the whole bend can be evaluated.
     func legTargets(_ name:String,hip:CameraPoint,thigh:Float,shin:Float,lateral:CameraPoint,
-                    localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?)
+                    localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?,
+                    allowProfile:Bool)
                     ->(knee:CameraPoint,ankle:CameraPoint?)? {
         let lone=confidence(name+"ankle") == .zero
         guard projection != nil || (lone && lastKnee==nil && single?.phone==false) else {return nil}
@@ -489,8 +490,49 @@ private extension LimbViews {
                 if score<cost {best=(knee,ankle);cost=score}
             }
         }
+        // The profile can see a planted ankle while neither camera
+        // sees the knee. Both offsets must have retained their depth
+        // in mergeChain. A folded thigh can otherwise postpone a real
+        // correction until the next exposure and double the jump.
+        if let best,let lastAnkle,let lastKnee,kneeSupport == .zero,seen.x==0,seen.y>0.5,
+           Self.upright(lastKnee-hip),Self.upright(lastAnkle-hip),
+           simd_distance(best.1,lastAnkle)>0.32*shin,
+           let image=pixel(side,"ankle"),let (origin,ray)=self.ray(image,phone:true) {
+            let p=atDepth(lastAnkle,origin:origin,ray:ray,phone:true)
+            // Require the same pixel with less than half the travel.
+            if simd_distance(p,lastAnkle)*2<simd_distance(best.1,lastAnkle),
+               Rig.hingeReachable(simd_distance(hip,p),upper:thigh,lower:shin) {return (best.0,p)}
+        }
+        // If neither local rig can reach the ankle, the chest anchor
+        // may be biased. A profile still constrains two long, visible
+        // links independently of absolute placement and body scale.
+        if best==nil,allowProfile,let projection,abs(s*lateral.x+c*lateral.z)>0.7,
+           let h=pixel(side,"hip"),let k=pixel(side,"knee"),let f=pixel(side,"ankle"),
+           simd_distance(h,k)>0.5*thigh*projection.phone.scale,
+           simd_distance(k,f)>0.5*shin*projection.phone.scale {
+            func axis(_ d:V2)->CameraPoint {
+                let v=simd_normalize(d/projection.phone.focal)
+                return CameraPoint(c*v.x,v.y,-s*v.x)
+            }
+            let u=axis(k-h),v=axis(f-k)
+            if simd_dot(simd_cross(u,v),lateral) >= -0.08,
+               Rig.hingeReachable(simd_length(thigh*u+shin*v),upper:thigh,lower:shin) {
+                let knee=hip+thigh*u
+                // A profile direction can still be wrong in depth.
+                // Test it against a visible front knee at that depth
+                // before displacing an existing chain in the other view.
+                if let seen=pixel(front,"knee") {
+                    let (o,d)=projection.ray(pixel:seen,side:false)
+                    let observed=atDepth(knee,origin:o,ray:d,phone:false)
+                    if simd_distance(knee,observed)>0.32*thigh {return nil}
+                }
+                return (knee,knee+shin*v)
+            }
+        }
         return best
     }
+
+    static func upright(_ d:CameraPoint)->Bool { d.y>0.74*simd_length(d) }
 }
 
 private struct LimbMotion {
@@ -649,6 +691,7 @@ extension Rig {
                 let scapula = motion.rotation(28+i, parent: 26+i, in: self, rate: 5.5, hold: hold)
                 transforms[28+i] = Bone.basis(scapula, CameraPoint(repeating: 1), pivot: ac, target: tip, scale: 1)
             }
+            clearSocket(i,start)
             let shoulder = transforms[28+i].camera(gh, 1)
             guides[i] = V2(shoulder.x, shoulder.y)
             mergeChain(views, i, name, hand: true, start: shoulder, root: gh,
@@ -706,7 +749,7 @@ extension Rig {
                     let d=old[id].camera(point,1)-origin
                     // When only the side view remains, a pelvic lift
                     // does not imply the planted leg swung sideways.
-                    if joint.x==0,distal.x==0,distal.y>0.5,d.y>0.74*simd_length(d) {
+                    if joint.x==0,distal.x==0,distal.y>0.5,LimbViews.upright(d) {
                         let ray=CameraPoint(views.s,0,views.c)
                         let moved=transfer.act(d)
                         return moved+simd_dot(d-moved,ray)*ray
@@ -731,7 +774,8 @@ extension Rig {
                 }
                 let lastKnee=thigh.map{start+$0}
                 if let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
-                    lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle) {
+                    lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle,
+                    allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle
                 } else if !swapped,joint == .zero,tip==nil,let lastKnee,let lastAnkle,
@@ -967,16 +1011,60 @@ extension Rig {
         }
     }
 
+    private func ribFrame()->(simd_quatf,CameraPoint,CameraPoint) {
+        let chest=transforms[0]
+        let axial=hypot(simd_length(chest.dz),chest.depth.z)
+        let center=chest.camera(CameraPoint(0,-79-26*bands[10].y,1174),1)
+        return (chest.orientation(1),center,CameraPoint(164*bands[10].x,137*bands[10].y,238*axial))
+    }
+
+    // Rotate the entire shoulder about the sternum. Preserve both link
+    // lengths and the angle at AC. The gradient along the SC-to-GH sphere
+    // gives the shortest local step out of the moving chest.
+    private mutating func clearSocket(_ i:Int,_ start:CameraPoint) {
+        let (q,center,radii)=ribFrame()
+        guard radii.min()>1 else {return}
+        let sc=Self.sternoclavicular[i],ac=Self.acromioclavicular[i],gh=Self.glenohumeral[i]
+        let clavicle=transforms[26+i],blade=transforms[28+i]
+        let a=q.inverse.act(start-center)
+        let v=q.inverse.act(blade.camera(gh,1)-start)
+        let r=simd_length(v), p=(a+v)/radii
+        guard simd_length_squared(p)<1,r>1 else {return}
+        let normal=p/radii
+        let initial=v/r
+        let tangent=normal-initial*simd_dot(normal,initial)
+        // If the tangent points back through a wide chest, search
+        // outward from the attachment instead. Keep the last feasible
+        // direction as the far endpoint of the contact bracket.
+        var safe=simd_length_squared(tangent)>1e-12 ? simd_normalize(tangent) : CameraPoint.zero
+        if safe == .zero || simd_length_squared((a+r*safe)/radii)<1 {
+            safe=simd_normalize(a/radii/radii)
+            for _ in 0..<3 where simd_length_squared((a+r*safe)/radii)<1 {
+                safe=simd_normalize((a+r*safe)/radii/radii)
+            }
+        }
+        guard simd_length_squared((a+r*safe)/radii)>=1 else {return}
+        var lo:Float=0,hi:Float=1
+        for _ in 0..<14 {
+            let m=(lo+hi)*0.5
+            let trial=initial+(safe-initial)*m
+            guard simd_length_squared(trial)>1e-10 else {lo=m;continue}
+            let axis=simd_normalize(trial)
+            if simd_length_squared((a+r*axis)/radii)<1 {lo=m} else {hi=m}
+        }
+        let target=simd_normalize(initial+(safe-initial)*hi)
+        let delta=simd_quatf(from:q.act(initial),to:q.act(target))
+        transforms[26+i]=Bone.basis(delta*clavicle.orientation(1),CameraPoint(repeating:1),pivot:sc,target:start,scale:1)
+        let tip=transforms[26+i].camera(ac,1)
+        transforms[28+i]=Bone.basis(delta*blade.orientation(1),CameraPoint(repeating:1),pivot:ac,target:tip,scale:1)
+    }
+
     // Bound atlas part 0 in the *moving* thorax frame, including the
     // scanned width, depth and spine length. Test the whole segment: a
     // wrist and elbow can both be outside while the forearm cuts the ribs.
     // This runs after angular limiting and before attaching the hand.
     private mutating func clearRibs(_ upper: Int, _ root: CameraPoint, _ mid: CameraPoint, _ end: CameraPoint) {
-        let chest = transforms[0]
-        let q = chest.orientation(1)
-        let axial = hypot(simd_length(chest.dz),chest.depth.z)
-        let center = chest.camera(CameraPoint(0,-79-26*bands[10].y,1174),1)
-        let radii = CameraPoint(164*bands[10].x,137*bands[10].y,238*axial)
+        let (q,center,radii)=ribFrame()
         guard radii.min()>1 else { return }
         func clear(_ start: CameraPoint,_ goal: CameraPoint,_ length: Float) -> CameraPoint {
             let p = q.inverse.act(start-center)/radii

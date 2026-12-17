@@ -114,6 +114,31 @@ extension HathaChecks {
                 result.validateWindow(542...585,["left_knee"],under:350)
                 result.validateWindow(542...585,["left_ankle"],under:500)
             }
+            if seed==20261218 && test.label=="mac-1080-phone-sensor26-r-field" {
+                // In low cobra, a foreshortened profile turned upright
+                // and the right ankle reversed in depth, then vanished.
+                result.validateWindow(1325...1331,["right_hip","right_ankle"],under:475)
+                result.validateProfileRecovery()
+                if test.phoneLead==base.phoneLead {
+                    precondition(result.worst.mm<1100,"Lost profile depth outside low cobra")
+                }
+            }
+            if seed==22 && test.label=="mac-720-phone-sensor-l-field" {
+                // Check the entire planted hold. A single-frame veto
+                // could defer the ankle jump to the next phone exposure.
+                result.validateWindow(349...370,["right_ankle"],under:325,
+                                      maxVelocityError:test.phoneLead==base.phoneLead ? 1000:4000)
+            }
+            if seed==23 && test.label=="mac-720-phone-crop-r-field" && test.phoneLead==base.phoneLead {
+                // The ankle was below the hip but the thigh was folded.
+                // Vetoing its first correction moved the full jump to 887.
+                result.validateWindow(885...889,["left_ankle"],under:450,maxVelocityError:7000)
+            }
+            if seed==23 && test.label=="mac-720-phone-ultra13-r-stress" && test.phoneLead==base.phoneLead {
+                // The profile still saw the ankle in plank. Discarding
+                // the front knee sent the foot 264 mm sideways and back.
+                result.validateWindow(507...511,["right_ankle"],under:300,maxVelocityError:3000)
+            }
             if seed==214137 && test.label=="mac-720-phone-crop-r-field" {
                 // A noisy final width sample used to turn the chest
                 // upright in a deep hold and send both knees backwards.

@@ -159,6 +159,7 @@ func checkLimbMotion() {
                          "Changed calibrated length during a gap")
         }
     }
+    checkSocketClearance(surface!,marks)
     checkPocketOcclusion(surface!)
     print("PASS rear turn, swapped sides, limb gaps, wrist spin, fast reach and time discontinuity")
 }
@@ -264,3 +265,50 @@ private func checkPocketOcclusion(_ buffer: CVPixelBuffer) {
     static func main() {checkLimbMotion()}
 }
 #endif
+
+// Both observations request the same impossible depression of each shoulder.
+// A corrected arm must start on the moving girdle, outside the fitted ribs.
+private func checkSocketClearance(_ image:CVPixelBuffer,_ marks:[String:Landmark]) {
+    typealias P=CameraPoint
+    let dt:Float=1/30
+    for shape in [P(1,1,1),P(1.20,1.25,1.22)] {
+        let radii=P(164,137,238)*shape
+        var previous:Rig?
+        for tick in 0...80 {
+            let t=Float(tick)/80
+            let q=Bone.rotation(0,1.4*t-0.7,0.85)
+            let chest=Bone.basis(q,P(1,1,shape.z),pivot:P(0,-77,1315),target:.zero,scale:1)
+            let center=chest.camera(P(0,-79-26*shape.y,1174),1)
+            var observation=Rig(scale:1),rig=Rig(scale:1)
+            rig.transforms[0]=chest
+            rig.transforms[130]=chest
+            rig.bands[10]=V4(shape.x,shape.y,0,0)
+            for i in 0...1 {
+                let sc=Rig.sternoclavicular[i],angle=sin(t * .pi)*(i==0 ? -1:1)
+                let turn=q*simd_quatf(angle:angle,axis:P(0,1,0))
+                let link=Bone.basis(turn,P(repeating:1),pivot:sc,target:chest.camera(sc,1),scale:1)
+                for id in [26+i,28+i,10+i,12+i] {observation.transforms[id]=link}
+            }
+            let f=PoseFrame(pixelBuffer:image,time:Double(tick)/30,personCount:1,joints:marks)
+            rig.mergeLimbs(observation,observation,offset:.pi/2,front:f,side:f,previous:previous,dt:dt)
+            for i in 0...1 {
+                let sc=Rig.sternoclavicular[i],ac=Rig.acromioclavicular[i],gh=Rig.glenohumeral[i]
+                let collar=rig.transforms[26+i],blade=rig.transforms[28+i],arm=rig.transforms[10+i]
+                let root=chest.camera(sc,1),tip=collar.camera(ac,1),socket=blade.camera(gh,1)
+                precondition(arm.active && simd_distance(root,collar.camera(sc,1))<0.01 &&
+                    simd_distance(tip,blade.camera(ac,1))<0.01 && simd_distance(socket,arm.camera(gh,1))<0.01)
+                precondition(abs(simd_distance(root,tip)-simd_distance(sc,ac))<0.01 &&
+                    abs(simd_distance(tip,socket)-simd_distance(ac,gh))<0.01)
+                let radius=simd_length(q.inverse.act(socket-center)/radii)
+                if radius<0.999 {print("BASE",shape,i,tick,radius)}
+                if let previous {
+                    let prior=previous.transforms[0].orientation(1).inverse*previous.transforms[26+i].orientation(1)
+                    let current=q.inverse*collar.orientation(1)
+                    let angle=2*acos(min(1,abs(simd_dot(prior.vector,current.vector))))
+                    precondition(angle<3.6*dt+0.002,"Shoulder snapped during contact")
+                }
+            }
+            previous=rig
+        }
+    }
+}

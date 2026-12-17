@@ -1,6 +1,16 @@
 import Foundation
 import simd
 
+extension PoseFrame {
+    // An inferred lens may belong to an earlier exposure. Keep its
+    // original date and require the same pixel coordinate system.
+    var compatibleOptics:CameraOptics? {
+        guard let o=optics,o.size==V2(Float(width),Float(height)),
+              abs(o.focal.y/o.focal.x-1)<0.03,(o.inferredAt ?? time)<=time else {return nil}
+        return o
+    }
+}
+
 /// Unmirrored image observations. Keep the sign of each anatomical baseline,
 /// even when the left joint has crossed the right joint in the image.
 struct BodyAxes {
@@ -20,6 +30,24 @@ struct BodyAxes {
     // The same angular baseline spans fewer pixels on a wide lens. Retain
     // a pixel floor for noisy joints and the old gate on unknown cameras.
     var minimumSpan:Float {optics.map{clipped(35*$0.focal.x/910,26,35)} ?? 35}
+    // A shoulder pair away from the optical centre spreads by parallax.
+    // Remove the projected component of its depth before deciding if the
+    // view can supply a profile. Use the observed flank as the local ruler.
+    func profileAcross(_ yaw:Float,span:Float)->Float? {
+        guard let optics,let p=chest.middle,let d=chest.line,span>minimumSpan,chest.quality>0.5 else {return nil}
+        return d.x/span+sin(yaw)*(p.x-optics.center.x)/optics.focal.x
+    }
+
+    // A side hip outlier must not bend an upright measured front torso.
+    // Project the proposed hip height including the change in depth from
+    // shoulder to pelvis. Cropped hips cannot contradict a measurement.
+    func allowsPitch(_ up:CameraPoint,length:Float)->Bool {
+        guard hip.quality>0.5,let top=chest.middle,let bottom=hip.middle else {return true}
+        let slope=optics.map{(bottom.y-$0.center.y)/$0.focal.y} ?? 0
+        let aspect=optics.map{$0.focal.y/$0.focal.x} ?? 1
+        let delta=length*aspect*(-up.y+slope*up.z)
+        return abs(bottom.y-top.y-delta)<0.40*length
+    }
     func profileChord(_ yaw:Float)->(top:V2,bottom:V2)? {
         guard abs(cos(yaw))<0.56 else {return nil}
         if let a=chest.middle,let b=hip.middle,min(chest.quality,hip.quality)>0.37 {
@@ -56,7 +84,7 @@ struct BodyAxes {
         if let spatialLevel,let d=observed.line,d.x>0,abs(d.y)<0.06*d.x {
             hip=Axis(middle:observed.middle,line:V2(d.x,d.x*tan(spatialLevel)),quality:observed.quality)
         } else {hip=observed}
-        optics=frame.optics
+        optics=frame.compatibleOptics.flatMap{frame.time-($0.inferredAt ?? frame.time)<=0.32 ? $0:nil}
         var candidate:(V2,V2,Float)?
         for (key,sign) in [("left_",Float(1)),("right_",Float(-1))] {
             if let a=point(key+"shoulder"),let b=point(key+"hip"),min(a.1,b.1)>0.5 {
