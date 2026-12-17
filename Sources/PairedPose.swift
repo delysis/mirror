@@ -307,11 +307,11 @@ struct BodyAxes {
     }
 
     // In a forward fold both shoulder endpoints may remain visible even
-    // when a frontal trunk fit disappears. The partner must see a long,
-    // oblique torso chord and an edge-on shoulder pair before we can
-    // interpret the front shoulder span as a distance measurement.
+    // when a frontal trunk fit disappears. Let profileChord decide whether
+    // the angle supports a profile, including a single visible flank.
+    // Require a long oblique trunk and check any visible transverse lines.
     func hingeSpan(profile:BodyAxes,offset:Float)->Float? {
-        guard abs(sin(offset))>0.91,abs(time-profile.time)<0.12,
+        guard abs(time-profile.time)<0.12,
               chest.quality>0.52,
               let d=chest.line,d.x>36,abs(d.y)<0.28*d.x,
               let torso=profile.profileChord(offset) else {return nil}

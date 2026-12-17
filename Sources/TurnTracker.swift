@@ -694,6 +694,27 @@ struct TurnTracker {
             }
         }
         if let caps,capWeight>0 {aim += (caps-aim)*capWeight}
+        // Without shoulders or neck the contour can follow a sleeve. Limit
+        // contour travel in excess of corroborating motion of the eyes.
+        // Head motion by itself never supplies a new chest position.
+        var eyeMotion:V2?
+        if let a=data.point("left_eye",0.42),let b=data.point("right_eye",0.42),
+           let l=last.joints["left_eye"],let r=last.joints["right_eye"] {
+            let dl=a-V2(Float(l.x),Float(l.y))*data.size
+            let dr=b-V2(Float(r.x),Float(r.y))*data.size
+            if simd_distance(dl,dr)<0.052*span,simd_length(dl+dr)<0.34*span {
+                eyeMotion=(dl+dr)*0.5
+            }
+        }
+        if refined==nil,shoulder==nil,neck==nil,dt<0.12,let eyeMotion,
+           let l=last.joints["left_eye"],let r=last.joints["right_eye"],min(l.confidence,r.confidence)>=0.42 {
+            let d=aim-p.origin,amount=simd_length(d)
+            if amount>0 {
+                // Allow independent drift of 0.45 shoulder spans per second.
+                let budget=max(0,simd_dot(eyeMotion,d/amount))+0.45*Float(dt)*s
+                aim=p.origin+d*min(1,budget/amount)
+            }
+        }
         let movement = simd_distance(aim,p.origin)/s
         let alpha = Self.gain(dt,movement>0.069 ? 0.019:0.061)
         let origin = p.origin + (aim-p.origin)*alpha
@@ -757,15 +778,7 @@ struct TurnTracker {
         }
         // If Vision's dense fit drops but body eyes still follow a nod,
         // transport the face on their common motion, not on the sternum.
-        var faceShift=shift
-        if f.face==nil, f.head==nil, let a=data.point("left_eye",0.42),let b=data.point("right_eye",0.42),
-           let l=last.joints["left_eye"],let r=last.joints["right_eye"] {
-            let dl=a-V2(Float(l.x),Float(l.y))*data.size
-            let dr=b-V2(Float(r.x),Float(r.y))*data.size
-            if simd_distance(dl,dr)<0.052*span,simd_length(dl+dr)<0.34*span {
-                faceShift=(dl+dr)*0.5
-            }
-        }
+        let faceShift = f.face==nil && f.head==nil ? (eyeMotion ?? shift):shift
         let face = Self.smoothFace(f.face,prior:last.face,age:f.time-h.faceTime,dt:dt,span:span,
                                    shift:faceShift,box:f.head,previous:last.head)
         var head = f.head

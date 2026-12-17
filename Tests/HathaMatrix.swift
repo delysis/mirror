@@ -106,6 +106,8 @@ extension HathaChecks {
             case (21,nil,"mac-center-phone-sensor-r-stress"):window=1588...1605
             case (20261217,nil,"mac-720-phone-crop-r-stress"):window=488...562
             case (218901,"97462","mac-720-phone-crop-r-field"):window=1232...1278
+            case (211258,"639205","mac-1080-phone-sensor26-l-stress"):window=824...838
+            case (533015488,"442901","mac-1080-phone-sensor26-l-stress"):window=63...92
             case (214137,nil,"mac-1080-phone-sensor26-l-stress"):window=966...990
             case (172313,nil,"mac-center-phone-crop-l-stress"):window=1210...1230
             default:window=nil
@@ -170,6 +172,15 @@ extension HathaChecks {
                     audit.validateHandoff()
                     result.validateWindow(1273...1278,["right_hip"],under:180)
                     result.validateWindow(1273...1278,["right_ankle"],under:750,maxVelocityError:5000)
+                case 211258:
+                    // A returning eye used to move the whole torso while
+                    // the shoulders were stationary in the Mac image.
+                    audit.validateAnchors(mac:(step:40,plane:50),phone:(step:65,plane:90))
+                case 533015488:
+                    // Arms overhead, both shoulders lost. The outline
+                    // must not pull the held chest up to the face before
+                    // the handoff to a face-only projection.
+                    audit.validateAnchors(mac:(step:80,plane:80),phone:(step:100,plane:100))
                 case 214137:
                     // During chair, the two shin depths used to tie on
                     // travel cost. A planted ankle jumped almost 0.5 m.

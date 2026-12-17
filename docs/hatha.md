@@ -676,3 +676,77 @@ MIRROR_HATHA_NOISE_SEED=639205 scripts/test-hatha.sh build/tests 211258 mac-1080
 ```
 
 At tick 830 in left lunge on the broad body with loose clothing, the true right ankle is stationary. Its phone estimate moves 424 mm in 21.13, down from 585 mm. The right shoulder and hip errors also change by about 259 and 247 mm in **each** view. Investigate the common body transform before tightening the ankle limit further. Entire-course misses also remain in `217019 mac-720-phone-crop-r-field`. These simulations exercise fitting and rendering from synthetic observations. They leave live behavior unverified.
+
+## Mirror 21.14 — keeping a held chest in place
+
+At tick 830 of the left lunge below, only one eye returned on the Mac. The tracker still had a usable shoulder position, but the renderer treated its uncertain orientation as a missing chest. It moved the chest to match the face. Removing only that eye from that exposure reduced the discrepancy between the two chest rays from 408.4 to 24.1 mm on 21.13. A bad ray changes the shared origin used to reconstruct both views, so the sudden movement of the planted ankle was partly a torso error.
+
+Only a projection built from the face now uses the eyes to establish the chest origin. Measured, held and face-only projections carry that distinction from construction to rendering. The forward-fold rescue also uses the same profile-angle test as the shoulder-to-hip measurement. This lets the frontal shoulders set the scale when the other camera sees a credible oblique fold.
+
+### Reproduction
+
+```sh
+trial=mac-1080-phone-sensor26-l-stress
+MIRROR_HATHA_NOISE_SEED=639205 scripts/test-hatha.sh build/tests 211258 "$trial"
+python3 scripts/audit-limbs.py "build/tests/hatha-211258-noise-639205/$trial/$trial.csv" --build broad
+MIRROR_HATHA_NOISE_SEED=442901 scripts/test-hatha.sh build/tests 533015488 "$trial-lead-16"
+```
+
+The new `HathaAnchor` rows measure the rendered chest origin in each image before triangulation. Subtract its true projection at the current exposure, retaining direction. Convert pixels to mm on the plane at the known chest depth and difference those residuals between consecutive renders. This measures image motion, without inferring depth. Missing origins break continuity. Simultaneous phone and Mac submissions count separately, including both renders at zero lead.
+
+| Left lunge, ticks 824–838, worst across 33 integer phone leads from 0 to 32 ms | 21.13 | 21.14 |
+| --- | ---: | ---: |
+| Mac error step on the chest plane | 442.1 mm | 17.2 mm |
+| Phone error step on the chest plane | 64.6 mm | 40.1 mm |
+| Mac peak absolute error on that plane | 431.8 mm | 19.1 mm |
+| Phone peak absolute error on that plane | 73.6 mm | 67.6 mm |
+| Missing origins | 0 | 0 |
+
+At the original 8 ms lead the largest Mac step fell from 267.0 to 5.5 pixels. At tick 830 the ray gap fell from 408.4 to 11.3 mm and the phone's planted ankle step from 423.6 to 66.0 mm. The ankle still missed by 244 mm in world space and the phone image error grew from 15.7 to 39.0 pixels. Across the course the registration correction alone cut the largest foot step to 236 mm. Adding the profile-angle change brought it to 214 mm.
+
+### What the first correction broke
+
+In the second replay above, the old outline followed raised sleeves when both shoulders disappeared. Previously, a face correction masked that drift. With only the registration and profile changes, handing off to the face-only view produced a 219.7 mm Mac step. When shoulder and neck measurements are absent, the final tracker limits how far the outline can pull the chest. It allows motion in the proposed direction corroborated by both eyes, plus 0.45 shoulder spans per second. Head motion alone cannot move the chest. The limit requires two recent eye pairs.
+
+Across the same 33 timings in upward salute, ticks 63–92, the final Mac peak step was 52.6 mm, still higher than the original 35.7 mm. Peak position error fell from 52.4 to 42.5 mm. The phone peak step stayed at 71.3 mm. Neither view lost an origin.
+
+Additional runs varied dropout duration from zero to 1.05 seconds and rotated the head through ±12° and ±25° around three axes during the gap. Each ran with and without the dense face and head box. Body eye landmarks could still be present. Across 20 duration trials and 30 head trials, including repeated neutral controls, the largest shared step in ticks 45–115 was 52.8 mm. The head trials still reached 175 mm absolute pelvis error in the Mac reconstruction. Real detector behavior, a fully hidden face and longer interruptions remain open questions.
+
+### Independent motion checks
+
+The [40 profile cases](hatha-v21.14-profiles.csv) use six variants of the original placement and 34 other trials chosen by camera and body parameters. At each Mac tick, subtract the true motion from the change at both shoulders and both hips in each view. Take the smallest component along the mean direction across all eight vectors, floored at zero. A single joint moving alone cannot score a shared jump. This score can miss rotation, a jump in just one view or a steady offset. The two reconstructions share a triangulated origin.
+
+Both builds accepted the same 35 scans and scored 64,587 adjacent pairs, excluding 898 with missing coordinates. Shared jumps over 100 mm fell from **155 to 1**. In the 34 additional trials alone the count fell from 92 to 1. Across the second left lunge it fell from 31 to zero, with all 1,680 pairs present. The largest lunge step fell from 263.7 to 27.7 mm. Mean world joint accuracy within 100 mm was 38.4% then 42.6% among accepted trials. The remaining 103.3 mm jump at tick 984 of Chair is new. One shoulder disappeared and the Mac estimate drifted outward before the joint returned.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=515245 scripts/test-hatha.sh build/tests 415004936 mac-1080-phone-sensor26-l-field-lead-29
+```
+
+An independent stepping control alternated planted feet on approach and return. Both builds accepted 13 of 14 trials with 1.021 mean depth gain over eight ticks, 99.9% direction agreement and 19.75 mm displacement RMSE. A separate challenge moved the Mac from 2.6 m to 1.15 or 1.5 m and back during six bends from 42° to 72° with the head raised. Both accepted 22 of 24 trials. Neither had a shared jump over 100 mm. Yet all-trial accuracy rose only from 46.47% to 46.55%, and mean p95 thorax error remained 14.25°. Substantial misalignment can persist through a smooth bend. These synthetic movements do not establish the cause of a failed live Sweep.
+
+### Matched matrix and limits
+
+[Results by trial family](hatha-v21.14.csv) compare the six previous configurations and an additional set of 138 placements from seed 214407 and noise 639907. The additional set was used during development of the eye-motion limit. All seven sets use the same 39 poses. Rejected scans count as zero for accuracy, with errors and visibility evaluated on accepted trials.
+
+| Metric | 21.13 | 21.14 |
+| --- | ---: | ---: |
+| Previous 828 trials, world joints within 100 mm | 74.65% | 74.86% |
+| Previous 828 trials, simultaneous torso hits | 75.91% | 76.26% |
+| Previous 828 trials, mean p95 anchor error | 45.90 mm | 43.66 mm |
+| Additional 138 trials, world joints within 100 mm | 73.65% | 73.88% |
+| Additional 138 trials, simultaneous torso hits | 74.59% | 75.04% |
+
+Both builds rejected 57 of 966 scans and scored 1,570,608 ticks. World accuracy rose in 227 trials and fell in 32. Peak velocity error decreased in 96 trials and increased in 16. Unlocated joint samples fell from 1,734,026 to 1,732,784. On the previous six sets, mean p95 thorax error stayed at 6.99° and mean p95 scale error stayed near 11.44%. When both cameras missed a joint, accuracy on that subset was just 32.48% for Mac and 31.45% for phone.
+
+There were zero detached chains or crossings of the fitted rib volume. The independent capsule check still found up to 71 mm of excess arm penetration against the true torso in the lunge course, down from 104 mm. This measures bone segments against a geometric proxy. The 39 selected regressions, 198 leg timing trials, both 33-lead chest sweeps, ten plates, five reference fixtures and nine layouts passed without live capture.
+
+A separate camera-angle estimator normalized for body shape raised accuracy from 45.70% to 46.02% in 53 broad-body trials against the intermediate build. It also lengthened one failure by 11.1 seconds and added up to 29 mm to a planted step. It was excluded.
+
+### Next depth failures
+
+The largest remaining planted step is 351 mm at tick 1028 in upward salute. The left ankle lands within 8 pixels in both images while moving far too fast in depth. The largest world error is the left wrist in Chair at tick 1746. It misses the Mac target by just 3.7 pixels but the phone target by 420 pixels and the true location by 1.26 m. In both courses the common torso step stays below 40 mm.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-1080-phone-sensor26-r-stress
+MIRROR_HATHA_NOISE_SEED=881609 scripts/test-hatha.sh build/tests 213719 mac-center-phone-main24-r-field
+```

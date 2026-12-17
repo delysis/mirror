@@ -162,7 +162,7 @@ private func checkHingeBranch(_ halfWidth:Float,scenario:HingeScenario = .ambigu
                     return PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,joints:joints,optics:optics)
                 }
                 guard let body=SharedBody(main,side,front:frame(false),other:frame(true),
-                    frontBody:true,sideBody:paired,offset:offset,head:nil,plate:.bones,
+                    macSource:.measured,phoneSource:paired ? .measured:.held,offset:offset,head:nil,plate:.bones,
                     shape:nil,headFactor:1,trim:Trim(),previous:previous) else {fatalError("Lost hinge")}
                 previous=body
                 let rig=body.view(phone:false)
@@ -220,7 +220,7 @@ private func checkObliqueHinge() {
                                  personCount:1,joints:joints,optics:input == .unscaled ? nil:optics)
             }
             guard let body=SharedBody(camera(false),camera(true),front:frame(false),other:frame(true),
-                frontBody:true,sideBody:input == .measured,offset:offset,head:nil,plate:.bones,
+                macSource:.measured,phoneSource:input == .measured ? .measured:.held,offset:offset,head:nil,plate:.bones,
                 shape:nil,headFactor:1,trim:Trim(),previous:nil) else {fatalError("Lost frontal rig")}
             let rig=body.view(phone:false)
             let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(0,0,1))

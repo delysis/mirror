@@ -7,6 +7,9 @@ trajectories. Return velocities span the entire gap, separately from adjacent
 display ticks. Planted excursion measures the displacement over each
 stationary interval of up to 200 ms, counting incomplete intervals as
 missing. World locations inherit the trace's paired chest anchor.
+With both sides and both lenses, the paired torso step is the smallest
+common displacement of all eight shoulder and hip errors along their mean
+direction. The over_100mm mean is the fraction of complete steps over 100 mm.
 With --build, compare rendered arm segments against the mannequin's torso
 in world space, independently of the solver's fitted rib ellipsoid.
 """
@@ -128,6 +131,32 @@ def excess(a, b, truth, drawn, volumes):
     return max(0, penetration(drawn) - penetration(truth))
 
 
+def shared_step(before, after):
+    """Coherent movement of the reconstructed torso after removing true motion."""
+    if before is None or after is None:
+        return None
+    shifts = [delta(b, a) for a, b in zip(before, after)]
+    total = tuple(map(sum, zip(*shifts)))
+    length = math.hypot(*total)
+    if not length:
+        return 0.0
+    along_mean = (sum(x * y for x, y in zip(d, total)) / length for d in shifts)
+    return max(0.0, min(along_mean))
+
+
+def torso_errors(truth, panes):
+    errors = []
+    for lens in LENSES:
+        for side in SIDES:
+            for part in ("hip", "shoulder"):
+                key = side + "_" + part
+                actual = panes[lens][key]
+                if actual is None:
+                    return None
+                errors.append(delta(actual, truth[key]))
+    return errors
+
+
 class Metric:
     def __init__(self):
         self.samples = self.missing = self.total = 0
@@ -145,15 +174,29 @@ class Metric:
 
 def audit(stream, sides, lenses, start, end, build=None):
     results, last, stance = {}, {}, {}
+    previous = None
     clock = -math.inf
     for frame, time, truth, panes in stream:
         if not math.isfinite(time) or time <= clock:
             raise ValueError(f"invalid time at frame {frame}")
+        dt = time - clock
         clock = time
         if frame < start:
             continue
         if end and frame > end:
             break
+        if len(lenses) == 2 and len(sides) == 2:
+            current = torso_errors(truth, panes)
+            if frame > start:
+                step = shared_step(previous, current)
+                for name, value in (("step_mm", step),
+                                    ("step_mm_s", step / dt if step is not None else None),
+                                    ("over_100mm", int(step > 100) if step is not None else None)):
+                    key = "paired", "torso", name
+                    if key not in results:
+                        results[key] = Metric()
+                    results[key].add(value, frame, frame - 1, dt)
+            previous = current
         volumes = torso(truth, build) if build else None
         for lens in lenses:
             drawn = panes[lens]
@@ -231,6 +274,25 @@ def self_test():
     truth = {side + "_" + joint: (x, -65, z)
              for x, side in zip((-87, 87), SIDES)
              for joint, z in (("hip", 0), ("knee", 437), ("ankle", 814))}
+    # A true translation, then a common 150 mm error, one missing
+    # shoulder and a recovery. A unilateral jump must score zero.
+    sequence = []
+    for i in range(1, 7):
+        target = {joint: (i * 180, 0, 0) for joint in JOINTS}
+        draw = {joint: (i * 180, 0, 150 if i >= 3 else 0) for joint in JOINTS}
+        mac = draw.copy()
+        if i == 4:
+            mac["right_shoulder"] = None
+        if i == 6:
+            mac["left_hip"] = (0, 0, 0)
+        sequence.append((i, i * 0.1, target, {"mac": mac, "phone": draw}))
+    paired = audit(sequence, SIDES, LENSES, 1, 6)
+    spike = paired["paired", "torso", "step_mm"]
+    assert (spike.samples, spike.missing, spike.peak, spike.total, spike.end) == (5, 2, 150, 150, 3)
+    assert math.isclose(paired["paired", "torso", "step_mm_s"].peak, 1500)
+    assert paired["paired", "torso", "over_100mm"].total == 1
+    for side in SIDES:
+        truth[side + "_shoulder"] = (0, -480, 0)
     sample = []
     for frame, time in enumerate((0.1, 0.2, 0.5, 0.6), 1):
         body = {key: (x, y, z + 200 * time) for key, (x, y, z) in truth.items()}
@@ -269,7 +331,7 @@ def self_test():
     assert (drift.samples, drift.missing) == (9, 4)
     sample[1] = (2, 0.2, raised, sample[1][3])
     assert key not in audit(sample, ["right"], ["mac"], 1, 3)
-    print("PASS segment clearance, moving truth, planted excursion, signed depth, reversed leg, missing ankle and timed return")
+    print("PASS segment clearance, moving truth, shared torso step, planted excursion, signed depth, reversed leg, missing ankle and timed return")
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ func checkPerspective(_ draw:(String?,Exposure,Int,Int)throws->[UInt32],resource
         inferred?.inferredAt=0
         let f=PoseFrame(pixelBuffer:source,time:t,personCount:1,joints:front.joints,optics:inferred)
         let g=PoseFrame(pixelBuffer:source,time:t,personCount:1,joints:side.joints,optics:side.optics)
-        let body=SharedBody(left,right,front:f,other:g,frontBody:true,sideBody:true,offset:.pi/2,
+        let body=SharedBody(left,right,front:f,other:g,macSource:.measured,phoneSource:.measured,offset:.pi/2,
                             head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:previous)!
         let lens=body.view(phone:false)
         if tick<=9 {
@@ -80,11 +80,41 @@ func checkPerspective(_ draw:(String?,Exposure,Int,Int)throws->[UInt32],resource
                                         target:P(target.x,target.y,0),scale:scales.x)
         let eye=Landmark(x:Double(target.x+24)/Double(w),y:Double(target.y)/Double(h),confidence:1)
         let f=PoseFrame(pixelBuffer:source,time:0,personCount:1,joints:["left_eye":eye],optics:front.optics)
-        let body=SharedBody(close,right,front:f,other:side,frontBody:false,sideBody:true,offset:.pi/2,
+        let body=SharedBody(close,right,front:f,other:side,macSource:.portrait,phoneSource:.measured,offset:.pi/2,
                             head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim())!
         let rig=body.view(phone:false)
         let result=rig.projected(rig.transforms[1].camera(orbit,rig.scale))
         precondition(simd_distance(result,target)<0.01,"Portrait eye midpoint \(result), expected \(target)")
+    }
+    // The same single eye is not an origin measurement when a held
+    // projection already carries the shoulders. Exercise each lens with
+    // a disappearing and returning eye, even without a fresh shoulder pair.
+    for phoneHeld in [false,true] {
+        var last:SharedBody?
+        for tick in 0...5 {
+            let eye=Landmark(x:0.74,y:0.31,confidence:0.96)
+            func observed(_ frame:PoseFrame,held:Bool)->PoseFrame {
+                var joints=frame.joints
+                if held && tick>2 {joints.removeAll()}
+                if held && !tick.isMultiple(of:2) {joints["left_eye"]=eye}
+                return PoseFrame(pixelBuffer:source,time:Double(tick)/30,personCount:1,joints:joints,optics:frame.optics)
+            }
+            let f=observed(front,held:!phoneHeld),g=observed(side,held:phoneHeld)
+            var main=left,profile=right
+            let k=phoneHeld ? scales.y:scales.x
+            let skull=Bone.basis(Bone.rotation(0,0,0),P(repeating:k),pivot:orbit,target:P(925,223,0),scale:k)
+            if phoneHeld {profile.transforms[1]=skull}
+            else {main.transforms[1]=skull}
+            let body=SharedBody(main,profile,front:f,other:g,
+                                macSource:phoneHeld ? .measured:.held,phoneSource:phoneHeld ? .held:.measured,
+                                offset:.pi/2,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:last)!
+            for isPhone in [false,true] {
+                let view=body.view(phone:isPhone)
+                let actual=view.transforms[0].camera(P(0,-77,1315),view.scale)
+                precondition(simd_distance(actual,isPhone ? b:a)<0.01,"An eye moved the held chest")
+            }
+            last=body
+        }
     }
     let mesh=try Data(contentsOf:resources.appendingPathComponent("mesh.bin"),options:.mappedIfSafe)
     let arm=mesh.withUnsafeBytes { (raw:UnsafeRawBufferPointer)->[P] in

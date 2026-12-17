@@ -110,6 +110,7 @@ extension HathaChecks {
         private var macCount=0,phoneCount=0
         private var links=[Link](repeating:Link(),count:8)
         private var axisError=[Peak(),Peak()],absentAxis=[0,0]
+        private var anchors=[Anchor(),Anchor()]
 
         init(window:ClosedRange<Int>) {self.window=window}
 
@@ -121,6 +122,32 @@ extension HathaChecks {
                 if x>(value ?? -.infinity) {value=x;at=update}
             }
             var fields:[String] {[value.map{String($0)} ?? "",at]}
+        }
+
+        // A bad chest ray can move every reconstructed joint in both
+        // views. Score each rendered origin before triangulation. Keep
+        // the signed image residual so equal and opposite errors count.
+        private struct Anchor {
+            var missing=0,pairs=0,ties=0
+            var pixels=Peak(),plane=Peak(),pixelStep=Peak(),step=Peak()
+            var previous:(px:V2,mm:V2)?
+
+            mutating func add(_ rendered:P?,truth:P,lens:Lens,dt:Double,at:String) {
+                let depth=lens.local(truth).z
+                guard let rendered,depth>=Lens.near else {missing+=1;previous=nil;return}
+                let px=V2(rendered.x,rendered.y)-lens.project(truth)
+                // Magnification at the known depth, not a depth estimate.
+                let mm=px*(depth/lens.focal)
+                pixels.observe(simd_length(px),at)
+                plane.observe(simd_length(mm),at)
+                if let previous {
+                    pairs+=1
+                    if dt==0 {ties+=1}
+                    pixelStep.observe(simd_distance(px,previous.px),at)
+                    step.observe(simd_distance(mm,previous.mm),at)
+                }
+                previous=(px,mm)
+            }
         }
 
         private struct Link {
@@ -168,9 +195,11 @@ extension HathaChecks {
             // p precedes m at the same Mac tick index, even at zero lead.
             let at=String(frame)+(afterPhone ? "p":"m")
             let pair=HathaGeometry.audit(lenses.0,mac.rig,lenses.1,phone.rig,truth:truth)
+            let chest=(truth[0]+truth[1])*0.5
             let up=simd_normalize((truth[0]+truth[1])-(truth[6]+truth[7]))
             for (i,view) in [pair.mac,pair.phone].enumerated() {
                 let live=ViewAudit(i==0 ? mac:phone,now:now).visible
+                anchors[i].add(live ? view.origin:nil,truth:chest,lens:i==0 ? lenses.0:lenses.1,dt:dt,at:at)
                 // The local thorax remains measurable without a paired
                 // anchor. An unseen profile cannot vouch for the front.
                 if live,let axis=view.axis {
@@ -184,6 +213,25 @@ extension HathaChecks {
                     let error=live ? view.world[j].map{$0-truth[j]}:nil
                     links[4*i+j-8].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
                 }
+            }
+        }
+
+        func checkCoverage(_ trial:Trial,sideTick:Int) {
+            let start=Float(window.lowerBound)/trial.macFPS,end=Float(window.upperBound)/trial.macFPS
+            let expected=(1..<sideTick).lazy.filter {
+                (start...end).contains(Float($0)/trial.phoneFPS-trial.phoneLead)
+            }.count
+            precondition(macCount==window.count && phoneCount==expected,"Incomplete exposure audit in \(window)")
+        }
+
+        func validateAnchors(mac:(step:Float,plane:Float),phone:(step:Float,plane:Float)) {
+            precondition(macCount==window.count && phoneCount>0)
+            for (i,a) in anchors.enumerated() {
+                let limit=i==0 ? mac:phone
+                precondition(a.missing==0 && a.pairs==macCount+phoneCount-1,
+                             "Incomplete chest anchor in \(window), lens \(i): \(a.missing) missing")
+                precondition((a.step.value ?? .infinity)<limit.step && (a.plane.value ?? .infinity)<limit.plane,
+                             "Chest anchor in \(window), lens \(i): step \(a.step.fields), position \(a.plane.fields) mm")
             }
         }
 
@@ -234,6 +282,13 @@ extension HathaChecks {
                 row.append(String(absentAxis[i/4]))
                 print((row+axisError[i/4].fields).joined(separator:","))
             }
+            print("HathaAnchor,course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,missing_n,pairs,tied_pairs,error_max_px,error_at,plane_max_mm,plane_at,step_max_px,pixel_step_at,step_max_mm,step_at")
+            for (i,a) in anchors.enumerated() {
+                var row=["HathaAnchor"]+base.dropFirst()+[i==0 ? "mac":"phone"]
+                row+=[String(a.missing),String(a.pairs),String(a.ties)]
+                row+=a.pixels.fields+a.plane.fields
+                print((row+a.pixelStep.fields+a.step.fields).joined(separator:","))
+            }
         }
 
         static func check() {
@@ -249,6 +304,16 @@ extension HathaChecks {
             precondition(abs((link.angle.value ?? 0)-180)<0.001 && link.angle.at=="2p")
             precondition(link.pairs==2 && link.ties==1 && link.step.value==40 && link.step.at=="3m")
             precondition(link.velocity.value==40 && link.velocity.at=="2p")
+            var anchor=Anchor(),lens=Lens(yaw:0,range:2000)
+            lens.focal=1000
+            let chest=P(0,-830,0)
+            anchor.add(P(600,360,0),truth:chest,lens:lens,dt:0,at:"1p")
+            anchor.add(P(680,360,0),truth:chest,lens:lens,dt:0,at:"1m")
+            anchor.add(nil,truth:chest,lens:lens,dt:0.02,at:"2p")
+            anchor.add(P(520,360,0),truth:chest,lens:lens,dt:0.01,at:"2m")
+            precondition(anchor.missing==1 && anchor.pairs==1 && anchor.ties==1)
+            precondition(anchor.pixelStep.value==80 && anchor.step.value==160 && anchor.step.at=="1m")
+            precondition(anchor.pixels.value==120 && anchor.plane.value==240)
         }
     }
 }

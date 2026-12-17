@@ -129,7 +129,7 @@ private struct OccludedStep {
                 let key=far==0 ? "right_ankle":"left_ankle"
                 precondition((side.joints[key]?.confidence ?? 0)==(tick==6 || missing ? duplicate:0.95))
             }
-            let body=SharedBody(a,b,front:front,other:side,frontBody:true,sideBody:true,offset:offset,
+            let body=SharedBody(a,b,front:front,other:side,macSource:.measured,phoneSource:.measured,offset:offset,
                                 head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:previous)!
             previous=body
             for v in 0...1 {

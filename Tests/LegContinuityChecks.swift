@@ -68,8 +68,8 @@ func checkLegContinuity() {
             }
             let (a,f)=lens(false),(b,g)=lens(true)
             let single:Bool?=input == .macLost ? true:input == .phoneLost ? false:nil
-            guard let body=SharedBody(a,b,front:f,other:g,frontBody:input != .macLost,
-                                      sideBody:input != .phoneLost,offset:offset,head:nil,plate:.whole,
+            guard let body=SharedBody(a,b,front:f,other:g,macSource:input != .macLost ? .measured:.held,
+                                      phoneSource:input != .phoneLost ? .measured:.held,offset:offset,head:nil,plate:.whole,
                                       shape:nil,headFactor:1,trim:Trim(),previous:last,onlyPhone:single)
             else {fatalError("Leg replay lost model")}
             last=body
@@ -198,7 +198,7 @@ private func checkLegPhase(_ image:CVPixelBuffer,shinOnly:Bool) {
                     return (rig,PoseFrame(pixelBuffer:image,time:time,personCount:1,joints:joints,extremities:ends,optics:optics))
                 }
                 func solve(_ a:(Rig,PoseFrame),_ b:(Rig,PoseFrame),_ prior:SharedBody?)->SharedBody {
-                    SharedBody(a.0,b.0,front:a.1,other:b.1,frontBody:true,sideBody:true,
+                    SharedBody(a.0,b.0,front:a.1,other:b.1,macSource:.measured,phoneSource:.measured,
                         offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:prior)!
                 }
                 let now=Double(tick)/30
@@ -231,7 +231,7 @@ private func checkLegPhase(_ image:CVPixelBuffer,shinOnly:Bool) {
                             let eye=lens(phone,stamp,.split,delta:delta,shoe:shoe)
                             let crop=lens(!phone,stamp-(late ? 0.060:skew),hip ? .absent:.unsupported)
                             let (f,g)=phone ? (crop,eye):(eye,crop)
-                            return SharedBody(f.0,g.0,front:f.1,other:g.1,frontBody:!phone,sideBody:phone,
+                            return SharedBody(f.0,g.0,front:f.1,other:g.1,macSource:!phone ? .measured:.held,phoneSource:phone ? .measured:.held,
                                 offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:last)!
                         }
                         // Both outliers still project within a plausible
@@ -384,7 +384,7 @@ private func checkBentLegReturn(_ image:CVPixelBuffer,support:LegSupport) {
                                       joints:joints,optics:optics))
             }
             let (mac,front)=lens(false),(phone,side)=lens(true)
-            guard let body=SharedBody(mac,phone,front:front,other:side,frontBody:true,sideBody:true,
+            guard let body=SharedBody(mac,phone,front:front,other:side,macSource:.measured,phoneSource:.measured,
                     offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:previous)
             else {fatalError("Lost bent leg model")}
             previous=body

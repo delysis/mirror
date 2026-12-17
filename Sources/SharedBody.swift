@@ -390,12 +390,20 @@ struct SharedBody {
         return simd_quatf(simd_float3x3(columns:(x,y,simd_cross(x,y))))
     }
 
+    // A tracker can lose orientation while retaining the position of the
+    // shoulders. Only a rig constructed from faceProjection has an invented
+    // chest origin that should be re-anchored at the eyes.
+    enum Registration {
+        case measured, held, portrait
+    }
+
     init?(_ main:Rig,_ side:Rig,front:PoseFrame,other:PoseFrame,
-          frontBody:Bool,sideBody:Bool,offset:Float,head:PairedHead?,
+          macSource:Registration,phoneSource:Registration,offset:Float,head:PairedHead?,
           plate:Plate,shape:ScanShape?,headFactor:Float,trim:Trim,
           previous:SharedBody?=nil,onlyPhone:Bool?=nil,rawProfile:BodyAxes?=nil) {
         guard abs(sin(offset))>0.70,main.scale>0.01,side.scale>0.01,
               main.transforms[0].active,side.transforms[0].active else {return nil}
+        let frontBody=macSource == .measured,sideBody=phoneSource == .measured
         var left=Lens(main,angle:0),right=Lens(side,angle:offset)
         self.plate=plate
         let stamp=max(front.time,other.time)
@@ -672,8 +680,8 @@ struct SharedBody {
         if sideBody && model.transforms[1].active {
             right.focus(other,body:model,breadth:breadth,trim:trim,prior:old==nil ? nil:previous?.phone,dt:dt)
         }
-        if !frontBody && useA {left.registerEyes(main,model)}
-        if !sideBody && useB {right.registerEyes(side,model)}
+        if macSource == .portrait && useA {left.registerEyes(main,model)}
+        if phoneSource == .portrait && useB {right.registerEyes(side,model)}
         self.mac=left
         self.phone=right
         self.world=model

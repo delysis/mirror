@@ -200,6 +200,7 @@ extension HathaChecks {
                 legs.observe(n,afterPhone:false,now:now,truth:body,lenses:(left,right),mac:main,phone:side)
             }
         }
+        legs?.checkCoverage(trial,sideTick:sideTick)
         if record {legs?.report(trial)}
         return metrics
     }

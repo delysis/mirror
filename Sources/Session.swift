@@ -633,7 +633,7 @@ final class Session:ObservableObject {
                 observation=body.pillar(light)
                 stamp=body.time
             } else if let m=match,usable(m),
-                      let rig=candidate(m,controls:self,pose:nil,head:nil,portrait:false) {
+                      let rig=candidate(m,controls:self,pose:nil,head:nil,portrait:false)?.rig {
                 observation=PillarPose(rig,light)
                 stamp=m.frame.time
             }
@@ -1220,19 +1220,24 @@ final class Session:ObservableObject {
     }
     var exposure:Exposure {exposure(using:self)}
     private func candidate(_ m:Match,controls:Session,pose:PairedPose.Solution?,
-                           head:PairedHead?,portrait:Bool)->Rig? {
+                           head:PairedHead?,portrait:Bool)->(rig:Rig,source:SharedBody.Registration)? {
         let f=m.frame,t=m.fit
-        guard let p=fixed ?? t?.projection ?? (portrait ? Rig.faceProjection(f):nil) else {return nil}
+        let p:Projection,source:SharedBody.Registration
+        if let fixed {p=fixed;source = .held}
+        else if let t {p=t.projection;source=t.bridging ? .held:.measured}
+        else if portrait,let face=Rig.faceProjection(f) {p=face;source = .portrait}
+        else {return nil}
         var trunk=m.trunk
         if let pose,var observed=trunk {pose.project(&observed,phone:isPhone);trunk=observed}
         let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
                         face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:m.envelope,
                         extremities:f.extremities,trunk:trunk)
-        return Silhouette.read(f.mask,size:map.frameSize) {mask in
+        let rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
             Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
                 headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,
                 scapula:Float(controls.scapula),pairedHead:head,monocular:pair == nil)
         }
+        return (rig,source)
     }
 
     private func pairedRigs(_ pair:PairSnapshot,side:Bool,advance:Bool=false)->Rig? {
@@ -1246,10 +1251,10 @@ final class Session:ObservableObject {
         let second=phone.candidate(b,controls:self,pose:pair.pose,
                     head:pair.head?.projected(pair.offset ?? 0),portrait:portrait)
         let single:Bool? = first == nil ? true:(second == nil ? false:nil)
-        if let mainRig=first ?? second,let phoneRig=second ?? first,let offset=pair.offset,
+        if let mainRig=first?.rig ?? second?.rig,let phoneRig=second?.rig ?? first?.rig,let offset=pair.offset,
            let model=SharedBody(mainRig,phoneRig,front:a.frame,other:b.frame,
-                                frontBody:a.fit?.bridging == false,
-                                sideBody:b.fit?.bridging == false,
+                                macSource:first?.source ?? .held,
+                                phoneSource:second?.source ?? .held,
                                 offset:offset,head:pair.head,plate:plate,shape:shape,
                                 headFactor:Float(headFactor),trim:applied,
                                 previous:pair.previous,onlyPhone:single,rawProfile:BodyAxes(pair.side.frame)) {
@@ -1257,7 +1262,7 @@ final class Session:ObservableObject {
             snapshot?.rendered=(settings,first == nil ? nil:model.view(phone:false),
                                 second == nil ? nil:model.view(phone:true),single==nil)
         } else {
-            snapshot?.rendered=(settings,first,second,false)
+            snapshot?.rendered=(settings,first?.rig,second?.rig,false)
         }
         return side ? snapshot?.rendered?.side:snapshot?.rendered?.main
     }
@@ -1268,7 +1273,7 @@ final class Session:ObservableObject {
         if let pair,let base=isPhone ? front:self {
             rig=base.pairedRigs(pair,side:isPhone)
         } else {
-            rig=match.flatMap{candidate($0,controls:controls,pose:nil,head:nil,portrait:plate == .head)}
+            rig=match.flatMap{candidate($0,controls:controls,pose:nil,head:nil,portrait:plate == .head)?.rig}
         }
         let scanning=controls.progress != nil
         var travel:Float?

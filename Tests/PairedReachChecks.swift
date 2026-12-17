@@ -58,7 +58,7 @@ func checkPairedReach() {
                 let visible=tick != 5
                 let (a,front)=observe(0,0.78,1200,tick,visible)
                 let (b,other)=observe(offset,0.43,2400,tick,true)
-                guard let model=SharedBody(a,b,front:front,other:other,frontBody:true,sideBody:true,
+                guard let model=SharedBody(a,b,front:front,other:other,macSource:.measured,phoneSource:.measured,
                                            offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,
                                            trim:Trim(),previous:previous) else {fatalError("Reach lost shared body")}
                 previous=model
@@ -110,7 +110,7 @@ func checkPairedReach() {
             for tick in 0..<36 {
                 let (a,front)=observe(0,0.78,1050,tick,true,missing:tick<8 ? nil:"elbow")
                 let (b,other)=observe(offset,0.43,2400,tick,false,missing:"wrist")
-                guard let model=SharedBody(a,b,front:front,other:other,frontBody:true,sideBody:true,
+                guard let model=SharedBody(a,b,front:front,other:other,macSource:.measured,phoneSource:.measured,
                                            offset:offset,head:nil,plate:.whole,shape:nil,headFactor:1,
                                            trim:Trim(),previous:previous) else {fatalError("Partial reach lost rig")}
                 previous=model

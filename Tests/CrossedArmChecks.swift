@@ -49,8 +49,8 @@ func checkCrossedArms() {
                 let crossing:Float=mode == .crossed || mode == .behind ? min(1,Float(tick-6)/16):0
                 let (a,front)=observe(tick,mode,false,crossing)
                 let (b,other)=observe(tick,mode,true,crossing)
-                guard let model=SharedBody(a,b,front:front,other:other,frontBody:mode == .clean || crossing>0,
-                    sideBody:true,offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),
+                guard let model=SharedBody(a,b,front:front,other:other,macSource:mode == .clean || crossing>0 ? .measured:.held,
+                    phoneSource:.measured,offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),
                     previous:previous) else {fatalError("Lost pair")}
                 previous=model
                 let m=model.view(phone:false)
