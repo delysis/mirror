@@ -119,8 +119,8 @@ func checkRearTurns() {
             for _ in 0..<10 {step(0)}
             print("Rear",placement,direction,"chest/pelvis/skull/neck jumps",jump,"at",jumps,
                   "heading error",error,"at",errors,"glance",glanceError)
-            if jump.x>15 || jump.y>15 || jump.z>25 || jump.w>25 ||
-                error.x>18 || error.y>18 || error.z>34 || error.w>44 || glanceError>12 {passed=false}
+            if jump.x>7 || jump.y>8 || jump.z>10 || jump.w>14 ||
+                error.x>6 || error.y>6 || error.z>10 || error.w>44 || glanceError>12 {passed=false}
         }
     }
     precondition(passed,"Rear turn exceeded rotation or heading bounds")

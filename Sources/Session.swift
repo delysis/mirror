@@ -225,7 +225,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v15"
+    private static let profileKey="mirror.profile.v16"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -344,10 +344,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v15") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror14") {
+            if !prefs.bool(forKey:"mirror.migrated.v16") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror15") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v14"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v15"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -356,7 +356,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v15")
+                prefs.set(true,forKey:"mirror.migrated.v16")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -644,7 +644,7 @@ final class Session:ObservableObject {
         let offset=base?.fusion.offset
         let other=isPhone ? front?.match:side
         let concurrent=other.map {abs($0.frame.time-f.time)<=0.15 && $0.frame.personCount==1} ?? false
-        let shared=concurrent && base?.progress==nil ? base?.fusion.current(f.time):nil
+        let shared=base?.progress==nil ? base?.fusion.prior(f.time):nil
         let viewOffset=isPhone ? (offset ?? 0):0
         if isPhone,let role=front?.room?.primary,offset==nil || front?.pairedScan==true {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio ?? 503.0/320

@@ -4,6 +4,19 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 16
+
+Losing a stream used to remove the pelvis heading from the local joint fit
+even while the surviving lens was still tracking it. With the wearer facing
+away, that fit could mistake the reversed hip line for a missing hip and
+infer a sideways lean. The active camera now carries its latest direction
+into the next fit. The link stays off until both cameras contribute again.
+
+With the same [synthetic rear turn](../Tests/RearTurnChecks.swift) and a
+400 ms stall on each feed in turn, the largest change in rendered chest
+orientation fell from 14.1° to under 3.5° between sampled frames. The check
+also bounds absolute heading error so freezing the model cannot pass.
+
 ## Mirror 15
 
 The calibrated mannequin now retains its last chest-centred pose and the

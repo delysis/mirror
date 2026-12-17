@@ -357,6 +357,7 @@ struct PairedPose {
     private var lastPhone:Double?
     private(set) var offset:Float?
     private(set) var latest:Solution?
+    private var single:Solution?
 
     // Session-only camera placement. The next new frame pair uses it for
     // both axes. Keep the range anchors and the current motion history.
@@ -366,7 +367,7 @@ struct PairedPose {
     }
 
     mutating func resetMotion() {
-        latest=nil;lastPhone=nil
+        latest=nil;single=nil;lastPhone=nil
         ranges=[nil,nil]
         chest=AxisFilter();hips=AxisFilter()
     }
@@ -400,6 +401,14 @@ struct PairedPose {
         return latest
     }
 
+    // A prediction for the local landmark fit can survive loss of one
+    // lens. Keep it distinct from current(), which certifies a linked pair.
+    func prior(_ time:Double)->Solution? {
+        if let linked=current(time) {return linked}
+        guard let single,(0...0.18).contains(time-single.time) else {return nil}
+        return single
+    }
+
     // Keep the common orientation through a one-camera crop, without
     // advertising paired evidence until both streams return.
     mutating func observeSingle(_ axes:BodyAxes,width:Float,phone:Bool,hipRatio:Float,body:inout Trunk) {
@@ -411,7 +420,8 @@ struct PairedPose {
                       widths:V2(repeating:width),offset:offset,time:axes.time,reference:0)
         hips.observe(phone ? absent:axes.hip,phone ? axes.hip:absent,
                      widths:V2(repeating:width*hipRatio),offset:offset,time:axes.time,reference:chest.angle)
-        solution(time:axes.time,offset:offset,hipRatio:hipRatio,body:body)?.project(&body,phone:phone)
+        single=solution(time:axes.time,offset:offset,hipRatio:hipRatio,body:body)
+        single?.project(&body,phone:phone)
     }
 
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk,
@@ -424,6 +434,7 @@ struct PairedPose {
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t,rays:extra.chest)
         hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle,rays:extra.hips)
         latest=solution(time:t,offset:offset,hipRatio:hipRatio,body:body)
+        single=nil
     }
 
     private func solution(time t:Double,offset:Float,hipRatio:Float,body:Trunk)->Solution? {
