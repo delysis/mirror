@@ -19,6 +19,8 @@ Each 16-byte vertex consists of eight signed 16-bit integers. Divide x, y and z 
 
 Positive x points to the subject’s left, negative y is anterior and positive z is superior. A mirror image places the subject’s left on the viewer’s left.
 
+For groups 135–136 and 143–148 the optional `back` field in `parts.json` records pairs of group-relative index offsets. Each run includes the first offset and excludes the second. The packer takes those boundaries from the original OBJ files, merging adjacent runs. Back draws the acromial and spinal deltoid, all three triceps heads, anconeus, brachioradialis, wrist and finger extensors, supinator and dorsal interossei. The other plates use the complete groups. The vertex and index buffers are identical for every view.
+
 | Group | Anatomy |
 |---|---|
 | 0 | 24 ribs, sternum and costal cartilage |

@@ -4,6 +4,36 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 17
+
+The [arm fit](../Sources/Girdle.swift) measures the hand along three
+directions relative to the scanned proportions. It uses the spacing of
+the knuckles, the wrist-to-knuckle lengths and the first finger joints.
+Three visible knuckles are required. Each camera filters its own estimate
+and lets it decay when the hand disappears.
+
+The [shared pose](../Sources/SharedBody.swift) keeps the arm lengths and
+wrist position in one body. Each lens projects the arm with a gradual
+change in magnification. The [vertex shader](../Sources/Mirror.metal)
+pins the shoulder, elbow and wrist and interpolates distance between them.
+A single-camera palm already fits the observed pixels. A paired palm gets
+its magnification once, after the shared hand has been reconstructed.
+The change is local to the arm and estimates relative distance. Turning
+a hand edge-on or closing it can make the estimate less reliable.
+
+The [Metal replay](../Tests/ReachChecks.swift) compares two palm sizes at
+fixed elbow and wrist locations. It checks forearm thickness, finger
+tendon alignment and unchanged chest pixels. The [paired replay](../Tests/PairedReachChecks.swift)
+projects the same reach from either side and compares both cameras'
+reconstructed joints in the shared frame.
+
+With hips below the crop, raising the arms can change the shoulder
+measurement that also sets the estimated torso height. The
+[distance filter](../Sources/Stability.swift) checks the change against
+eye spacing when both are available, and holds the projection during
+a raised arm when that check is unavailable. [The cropped replay](../Tests/StabilityChecks.swift)
+includes missing face landmarks, an approach and a retreat.
+
 ## Mirror 16
 
 Losing a stream used to remove the pelvis heading from the local joint fit

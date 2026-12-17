@@ -17,6 +17,45 @@ struct ArmEstimate {
     }
     var upperDepth:Depth?
     var lowerDepth:Depth?
+    var palmZoom:Float?
+
+    // A single splayed finger or a bent wrist is a poor ruler. Estimate
+    // the image scale along the palm, across it and along the fingers,
+    // using medians before selecting the least foreshortened baseline.
+    static func magnification(_ sample:ExtremityPose.Hand?,_ i:Int,_ k:Float,
+                              _ size:V4)->Float? {
+        guard let p=sample?.points,p.count==21,let origin=p[0],k>0 else {return nil}
+        let fan=EndAtlas.hand[i],root=EndAtlas.wrist[i]
+        var lengths=[Float](),widths=[Float](),links=[Float]()
+        for d in 1...4 {
+            let j=d*4+1
+            guard let a=p[j] else {continue}
+            lengths.append(simd_distance(a,origin)/simd_distance(fan[d][1],root))
+            for e in 1..<d {
+                guard let b=p[e*4+1] else {continue}
+                widths.append(simd_distance(a,b)/simd_distance(fan[d][1],fan[e][1]))
+            }
+            if let b=p[j+1] {
+                links.append(simd_distance(a,b)/simd_distance(fan[d][1],fan[d][2]))
+            }
+        }
+        guard lengths.count>=3 else {return nil}
+        func median(_ values:[Float])->Float {
+            let v=values.sorted()
+            return (v[(v.count-1)/2]+v[v.count/2])*0.5
+        }
+        let along=median(lengths)/size.w
+        // One bad knuckle contaminates three of the six pair distances.
+        let across=widths.sorted()[(widths.count-1)/2]/size.x
+        let fingers=links.count>=3 ? median(links)/size.w:0
+        // Adjacent MCP spacing can be noisy. A flared fan on its own must
+        // not inflate a stationary arm. A tipped palm can still show width.
+        let supported=max(along,fingers)
+        let apparent=max(along,0.94*fingers,min(across,max(1.12*k,1.2*supported)))/k
+        guard apparent.isFinite,apparent>0.35 else {return nil}
+        let gain=clipped(apparent,1,3.4)
+        return 1+(gain-1)*clipped((gain-1.06)/0.16,0,1)
+    }
 
     // Foreshortening is unsigned. At a turn a lateral abduction can bring
     // the nearer elbow forward, while a bent forearm usually reaches in.
@@ -58,12 +97,20 @@ struct ArmEstimate {
             let tau=abs(a-b)>0.18 ? min(slow,0.040):slow
             return a+(b-a)*Float(1-exp(-max(0.001,dt)/tau))
         }
+        let measured=Self.magnification(m.extremities.hands[i],i,k,scan?.limbs[4+i] ?? .one)
+        // The hand tracker already bridges a short dropout. Beyond that
+        // ease back to the camera's body scale instead of snapping smaller.
+        var zoom=measured.map {smooth(old?.palmZoom,$0,0.065)}
+        if measured==nil,let last=old?.palmZoom,last>1.01 {
+            zoom=1+(last-1)*Float(exp(-max(0.001,dt)/0.14))
+        }
         guard let e=elbow,simd_distance(e,base)<k*480 else {
             var faded=old ?? ArmEstimate()
             let decay=Float(exp(-max(0.001,dt)/0.16))
             faded.elevation*=decay;faded.reach*=decay;faded.medial*=decay
             faded.upper*=decay;faded.lower*=decay
             faded.upperDepth=nil;faded.lowerDepth=nil
+            faded.palmZoom=zoom
             return faded
         }
         let axis=e-base
@@ -96,7 +143,8 @@ struct ArmEstimate {
         return ArmEstimate(upper:upper,lower:lower,
             elevation:smooth(old?.elevation,elevation,0.055),
             reach:smooth(old?.reach,reach,0.071),
-            medial:smooth(old?.medial,medial,0.077),upperDepth:proximal,lowerDepth:distal)
+            medial:smooth(old?.medial,medial,0.077),upperDepth:proximal,lowerDepth:distal,
+            palmZoom:zoom)
     }
 
     static func projectedElbow(_ m:PoseMap,_ name:String)->V2? {
@@ -136,6 +184,13 @@ extension Rig {
         let e=CameraPoint(sign*212,-69,1040),w=CameraPoint(sign*252,-116,810)
         let s=torso.camera(sc,k)
         let arm=state.arm[i],lift=arm.lift
+        if let zoom=arm.palmZoom {
+            // Image magnification is reciprocal in distance. Divide the
+            // approach between links using their signed camera depths.
+            let upper=arm.upper*280*limbs[i].w,lower=arm.lower*238*limbs[2+i].w
+            let share=clipped((max(0,upper)+30)/(max(0,upper)+max(0,lower)+60),0.08,0.92)
+            self.reach[i]=V4(1/(1-share*(1-1/zoom)),zoom,1,1)
+        }
         let reach=arm.reach,adduction=arm.medial
         let offset=clipped(5+adjustment,-12,25)
         let target=measured.point(gh.x,gh.z,y:gh.y)+state.shoulders[i]
@@ -184,7 +239,7 @@ extension Rig {
                 transforms[10+i]=Bone.link(gh,e,joint,elbow3,basis:humeral,width:k*limbs[i].x,scale:k)
             }
             if visible != nil,transforms[10+i].active,let wrist=m.joint(key+"wrist",0.28),
-               simd_distance(elbow,wrist)<k*410 {
+               simd_distance(elbow,wrist)<k*410*min(1.6,self.reach[i].y) {
                 let endDepth=elbow3.z-arm.lower*simd_distance(e,w)*k*limbs[2+i].w
                 let wrist3=CameraPoint(wrist.x,wrist.y,endDepth)
                 if simd_distance(elbow3,wrist3)>k*30 {

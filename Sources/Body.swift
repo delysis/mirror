@@ -14,7 +14,7 @@ enum Plate: String, CaseIterable, Identifiable {
         case .heart: "Cardiac chambers and great vessels"
         case .breath: "Pulmonary branches and diaphragm"
         case .viscera: "Stomach, kidneys and liver"
-        case .back: "Shoulder blades, nape, temples and scalp"
+        case .back: "Spine, shoulder blades, backs of the arms, nape and scalp"
         case .bones: "Articulated skeleton"
         case .whole: "Skeleton, muscles and organs"
         case .head: "Head, jaw and upper neck • tracking close-up"
@@ -227,6 +227,9 @@ struct Rig {
     var limbs=[V4](repeating:V4(1,0,0,1),count:12)
     var guides=[V2]()
     var arms=[V4](repeating:V4(-9000,-9000,-9000,-9000),count:2)
+    // Elbow, wrist and remaining palm magnification, local to this lens.
+    // The fourth channel marks a resolved hand. Never part of the scan.
+    var reach=[V4](repeating:V4(1,1,1,0),count:2)
     let scale:Float
     init(scale:Float) {self.scale=scale}
     init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0,pairedHead:PairedHead?=nil) {
@@ -272,7 +275,7 @@ struct Rig {
                 transforms[25]=JawTravel.opening(pairedHead.gape).applied(to:transforms[1])
             }
             for i in 0...1 {attachSide(m,torso,shoulderFrame,state,i,scapula)}
-            if plate.showsLimbs {attachExtremities(m,yaw:heading)}
+            if plate.showsLimbs || plate == .back {attachExtremities(m,yaw:heading,armsOnly:plate == .back)}
         }
         finishSurfaces(plate)
     }

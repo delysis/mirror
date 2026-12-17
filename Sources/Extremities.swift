@@ -71,7 +71,7 @@ private struct JointTransform {
 }
 
 extension Rig {
-    mutating func attachExtremities(_ map:PoseMap, yaw:Float) {
+    mutating func attachExtremities(_ map:PoseMap, yaw:Float, armsOnly:Bool=false) {
         guard transforms.count>=106,scale>0 else {return}
         for i in 0..<2 {
             let name=i==0 ? "right_":"left_"
@@ -84,7 +84,7 @@ extension Rig {
             } else if let wrist,forearm.active || hand != nil {
                 attachHand(i,origin:wrist,elbow:map.joint(name+"elbow"),sample:hand,yaw:yaw)
             }
-            if let ankle=map.joint(name+"ankle"), transforms[18+i].active || map.extremities.feet[i] != nil {
+            if !armsOnly,let ankle=map.joint(name+"ankle"), transforms[18+i].active || map.extremities.feet[i] != nil {
                 let direction=map.extremities.feet[i]?.direction
                 let prior=V2(155*sin(yaw+side*0.24),68+54*abs(cos(yaw)))*scale
                 attachFoot(i,origin:ankle,delta:direction ?? prior,yaw:yaw,
@@ -165,7 +165,7 @@ extension Rig {
             let parallel=simd_dot(across,direction)/k
             bend=clipped(asin(clipped(-parallel*z/(z*z+0.15),-0.88,0.88)),-0.98,0.98)
         } else {
-            k=scale*limbs[4+i].x
+            k=scale*limbs[4+i].x*reach[i].y
             width = -side*(abs(direction.x)>0.80 ? 0.22:0.84)
         }
         let axis=D3(direction.x*cos(bend),direction.y*cos(bend),sin(bend))

@@ -1,4 +1,4 @@
-# Transparency Mirror 16
+# Transparency Mirror 17
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -146,7 +146,7 @@ Root and Axis follow the body. Aim lets you turn and tilt the beam freely.
 
 Press **5**. Follow the orange muscles from the shoulder blades to the base of the skull. The thin muscles at the back of the scalp and the forehead meet the pearl-colored galea over the crown. The broad fan on either temple reaches down to the jaw. The skull stays translucent so the far side remains visible as you turn.
 
-With Spectrum on, the cervical vertebrae pick up a cool highlight while the muscles stay orange. **G** shows the spine, collarbones and blade landmarks. The atlas includes the crown even when the camera is off.
+From the shoulder, follow the triceps around the elbow into the forearm extensors and the back of the hand. Turn the palm slowly and watch the tendons as you spread your fingers. **G** shows the spine, collarbones and blade landmarks. Back keeps the muscles orange and the spine visible through the head in either palette.
 
 ## Scan
 
@@ -165,8 +165,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 16
-imports a valid v15 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 17
+imports a valid v16 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -215,7 +215,11 @@ intermediate motion follows the fitted head, chest, waist and pelvis.
 The shoulders now have independent clavicle, scapula and upper-arm
 frames joined at the atlas pivots. The projected shoulder, arm elevation,
 reach and the depth of the elbow and wrist constrain each frame. The
-hand supplies forearm roll. A rising heel with a visible forefoot bends
+hand supplies forearm roll. When the camera sees the knuckles, Mirror
+compares their spacing and the lengths of the palm and fingers with the
+fitted hand. A reach toward the lens makes the arm widen gradually from
+the shoulder to the wrist. Each camera has its own view of this change.
+A rising heel with a visible forefoot bends
 the toe group. The two forearm bones share a transform.
 
 The ribs, lungs and diaphragm respond to coherent changes across multiple
@@ -294,7 +298,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 16.app"
+    open "build/Transparency Mirror 17.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

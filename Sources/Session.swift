@@ -225,7 +225,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v16"
+    private static let profileKey="mirror.profile.v17"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -344,10 +344,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v16") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror15") {
+            if !prefs.bool(forKey:"mirror.migrated.v17") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror16") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v15"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v16"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -356,7 +356,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v16")
+                prefs.set(true,forKey:"mirror.migrated.v17")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -727,7 +727,7 @@ final class Session:ObservableObject {
         var trunk:Trunk?
         if let pose=tracked {
             let size=V2(Float(f.width),Float(f.height))
-            var m=PoseMap(frameSize:size,joints:pose.joints)
+            var m=PoseMap(frameSize:size,joints:pose.joints,extremities:f.extremities)
             trunk=Silhouette.read(frame.mask,size:size) { mask in
                 expansion.observe(f.mask == nil || pose.bridging ? nil:mask,projection:pose.projection,yaw:pose.yaw,time:f.time)
                 m.centerHips(mask,projection:pose.projection)

@@ -23,6 +23,8 @@ struct Mesh {
     positions: Vec<Point>,
     normals: Vec<Point>,
     faces: Vec<Face>,
+    // Group-relative index runs for the posterior arm plate.
+    back: Vec<[usize; 2]>,
 }
 
 fn dot(a: Point, b: Point) -> f64 {
@@ -335,6 +337,27 @@ fn main() -> io::Result<()> {
         let before = meshes[id].faces.len();
         append_obj(&obj, id, source == "3.0", file, &mut meshes[id]);
         assert!(meshes[id].faces.len() > before, "empty OBJ {file}");
+        // Preserve the source boundaries in the draw table. Selecting
+        // anatomy by projected depth alone also reveals anterior flexors
+        // around the edges, particularly when a forearm rolls.
+        let part = file.trim_end_matches('M');
+        let posterior = match id {
+            135 | 136 => matches!(part, "FJ1467" | "FJ1513"), // acromial and spinal deltoid
+            143 | 144 => matches!(part, "FJ1477" | "FJ1479" | "FJ1480"), // triceps
+            145 | 146 => matches!(
+                part,
+                "FJ1472" | "FJ1485" | "FJ1487" | "FJ1489" | "FJ1490" | "FJ1492" | "FJ1505"
+            ),
+            147 | 148 => part == "FJ1509", // dorsal interossei
+            _ => false,
+        };
+        if posterior {
+            let end = meshes[id].faces.len() * 3;
+            match meshes[id].back.last_mut() {
+                Some(run) if run[1] == before * 3 => run[1] = end,
+                _ => meshes[id].back.push([before * 3, end]),
+            }
+        }
         parts[id] += 1;
     }
     assert_eq!(
@@ -430,7 +453,18 @@ fn write_parts(meshes: &[Mesh], path: &Path) -> io::Result<()> {
             (center, center)
         };
         let comma = if id + 1 == meshes.len() { "" } else { "," };
-        writeln!(out,"{{\"id\":{id},\"name\":\"{name}\",\"min\":{lo:?},\"max\":{hi:?},\"pivot\":{pivot:?},\"tip\":{tip:?},\"parent\":{parent}}}{comma}")?;
+        let ranges = if matches!(id, 135 | 136 | 143..=148) {
+            let count = match id {
+                145 | 146 => 3,
+                147 | 148 => 1,
+                _ => 2,
+            };
+            assert_eq!(mesh.back.len(), count);
+            format!(",\"back\":{:?}", mesh.back)
+        } else {
+            String::new()
+        };
+        writeln!(out,"{{\"id\":{id},\"name\":\"{name}\",\"min\":{lo:?},\"max\":{hi:?},\"pivot\":{pivot:?},\"tip\":{tip:?},\"parent\":{parent}{ranges}}}{comma}")?;
     }
     assert!(rows.next().is_none());
     writeln!(out, "]")?;

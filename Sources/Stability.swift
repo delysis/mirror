@@ -14,6 +14,12 @@ struct Stability {
         var height:Float
     }
     private var prior:State?
+    private struct Reference {
+        let span,eyes,shoulders:Float
+        let dense:Bool
+    }
+    private var reference:Reference?
+    private var raisedUntil:Double = -.infinity
 
     // The paired or depth solve may reject an apparently coherent monocular
     // estimate. Keep the accepted projection as the next prediction. Otherwise
@@ -31,11 +37,11 @@ struct Stability {
     }
 
     mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool)->TrackingFit? {
-        guard f.personCount<=1,f.time.isFinite else {prior=nil;return nil}
+        guard f.personCount<=1,f.time.isFinite else {self=Stability();return nil}
         let size=V2(Float(f.width),Float(f.height))
         // A contiguous silhouette can outlive the detector's joint labels.
         // It can carry an existing projection, never create a new one.
-        if let p=prior,p.size != size || f.time-p.time>0.50 || f.time<p.time {prior=nil}
+        if let p=prior,p.size != size || f.time-p.time>0.50 || f.time<p.time {self=Stability()}
         guard let fit else {return nil}
         var q=fit.projection
         let raw=simd_length(q.right)*320
@@ -96,6 +102,47 @@ struct Stability {
                 supported=true
             }
         }
+        // In a laptop crop the fit and shoulder gap may both come from
+        // the same two points. A raised arm can shift them for seconds.
+        // Confirm a distance change against the rigid upper face. Neither
+        // eye spacing nor shoulder motion alone can drive a zoom.
+        var fixed=held
+        if !side,!held {
+            let span=prior.map{exp($0.logSpan)} ?? raw
+            for (name,p) in [("left_",left),("right_",right)] {
+                guard let p else {continue}
+                if let e=point(name+"elbow"),e.y<p.y+0.12*span {
+                    raisedUntil=f.time+0.24
+                } else if let w=point(name+"wrist"),w.y<p.y-0.12*span {
+                    raisedUntil=f.time+0.24
+                }
+            }
+            let raised=f.time<raisedUntil
+            let cropped=measured==nil
+            if cropped && raised {fixed=true}
+            let yaw=f.face?.yaw ?? f.head?.yaw ?? 0
+            if let left,let right,abs(fit.yaw)<0.62,abs(yaw)<0.66,
+               let l=f.face?.leftEye ?? point("left_eye"),
+               let r=f.face?.rightEye ?? point("right_eye") {
+                let eyes=simd_distance(l,r)/cos(yaw)
+                let width=simd_distance(left,right)/cos(fit.yaw)
+                let dense=f.face != nil
+                if eyes>9,width>42 {
+                    if cropped,let old=prior,let ref=reference,ref.dense==dense {
+                        let eye=ref.span+log(eyes/ref.eyes)
+                        let across=ref.span+log(width/ref.shoulders)
+                        // Limit the proposed move to the interval supported
+                        // by *both* measurements relative to the same anchor.
+                        let low=min(old.logSpan,max(eye,across))
+                        let high=max(old.logSpan,min(eye,across))
+                        target=clipped(target,low,high)
+                        fixed=target==old.logSpan
+                    } else if !raised {
+                        reference=Reference(span:log(span),eyes:eyes,shoulders:width,dense:dense)
+                    }
+                }
+            }
+        }
         var rate:Float=0
         var axialHeight=height
         if let old=prior {
@@ -106,9 +153,9 @@ struct Stability {
             let innovation=target-predicted
             let tau:Float = supported ? (abs(innovation)>0.022 ? 0.020:0.054):0.10
             let maximum=step*(supported ? 1.55:0.69)
-            let delta=held ? 0:clipped(predicted-old.logSpan+innovation*(1-exp(-step/tau)),-maximum,maximum)
+            let delta=fixed ? 0:clipped(predicted-old.logSpan+innovation*(1-exp(-step/tau)),-maximum,maximum)
             target=old.logSpan+delta
-            rate=old.rate+(delta/dt-old.rate)*(1-exp(-step/0.084))
+            if !fixed {rate=old.rate+(delta/dt-old.rate)*(1-exp(-step/0.084))}
 
             let travel=q.origin-old.center
             let limit=exp(old.logSpan)*step*(supported ? 4.5:2.6)
@@ -116,7 +163,12 @@ struct Stability {
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.
             let bound=step*(measured != nil ? 3.2:1.3)
-            axialHeight=held ? old.height:old.height*exp(clipped(log(height/old.height),-bound,bound))
+            if !side && measured==nil {
+                // The inferred vertical axis carries no new observation.
+                axialHeight=old.height*exp(delta)
+            } else {
+                axialHeight=held ? old.height:old.height*exp(clipped(log(height/old.height),-bound,bound))
+            }
         }
         let span=exp(target)
         if let measured,abs(height-measured)>0.22*measured,

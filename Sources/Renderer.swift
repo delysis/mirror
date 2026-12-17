@@ -155,11 +155,16 @@ private struct Uniforms {
     var dims, fit, controls, shoulders, midline: V4
     var modes,leftArm,rightArm,lamp: V4
     var beam,field,practice,axis:V4
+    var leftReach,rightReach:V4
 }
 
 private struct Atlas {
     let vertices,indices:MTLBuffer
-    let parts:[Range<Int>]
+    let parts,backParts:[[Range<Int>]]
+    private struct Part:Decodable {
+        let id:Int
+        let back:[Range<Int>]?
+    }
     init(_ gpu:MTLDevice,_ url:URL) throws {
         let data=try Data(contentsOf:url,options:.mappedIfSafe)
         let invalid=MirrorError("Invalid anatomical mesh.")
@@ -184,7 +189,22 @@ private struct Atlas {
             starts.append(ni)
             return (v,ix,(0..<Rig.count).map{starts[$0]..<starts[$0+1]})
         }
-        vertices=result.0;indices=result.1;parts=result.2
+        vertices=result.0;indices=result.1
+        parts=result.2.map{[$0]}
+        let table=try Data(contentsOf:url.deletingLastPathComponent().appendingPathComponent("parts.json"))
+        let metadata=try JSONDecoder().decode([Part].self,from:table)
+        guard metadata.count==Rig.count else {throw invalid}
+        var back=parts
+        for id in [135,136,143,144,145,146,147,148] {
+            let group=result.2[id]
+            guard metadata[id].id==id,let ranges=metadata[id].back,!ranges.isEmpty else {throw invalid}
+            back[id]=try ranges.map { r in
+                guard !r.isEmpty,r.lowerBound>=0,r.upperBound<=group.count,
+                      r.lowerBound%3==0,r.count%3==0 else {throw invalid}
+                return (group.lowerBound+r.lowerBound)..<(group.lowerBound+r.upperBound)
+            }
+        }
+        backParts=back
     }
 }
 
@@ -311,7 +331,8 @@ final class Renderer {
                        lamp:lamp,beam:ray,
                        field:V4(light.opposite,light.lens,light.surround,light.guided ? 1:0),
                        practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
-                       axis:V4(crown.x,crown.y,root.x,root.y))
+                       axis:V4(crown.x,crown.y,root.x,root.y),
+                       leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one)
         if e.pinned,let markers=rig?.guides,markers.count==4 {
             u.controls.z=1
             u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)
@@ -334,6 +355,7 @@ final class Renderer {
             return encoder
         }
         let passes=e.plate == .back ? Self.backPasses:Self.passes
+        let parts=e.plate == .back ? mesh.backParts:mesh.parts
         for (i,groups) in passes.enumerated() {
             let a=try encoder(layers[i],true)
             if let rig,e.opacity>0 {
@@ -344,9 +366,10 @@ final class Renderer {
                 rig.bands.withUnsafeBytes{a.setVertexBytes($0.baseAddress!,length:$0.count,index:3)}
                 a.setVertexBytes(&u,length:MemoryLayout<Uniforms>.stride,index:2)
                 for group in groups where bones[group].active && bones[group].ink.w>0 {
-                    let range=mesh.parts[group]
-                    a.drawIndexedPrimitives(type:.triangle,indexCount:range.count,indexType:.uint32,
-                                             indexBuffer:mesh.indices,indexBufferOffset:range.lowerBound*4)
+                    for range in parts[group] {
+                        a.drawIndexedPrimitives(type:.triangle,indexCount:range.count,indexType:.uint32,
+                                                indexBuffer:mesh.indices,indexBufferOffset:range.lowerBound*4)
+                    }
                 }
             }
             a.endEncoding()

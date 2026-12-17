@@ -12,7 +12,7 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 16.app"
+open "build/Transparency Mirror 17.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.
@@ -22,7 +22,7 @@ The atlas opens with the camera off. The app runs offline. Press **T** to try Ca
 - **J** pairs [Mirror Sensor](docs/sensors.md) with up to three phones. Each phone processes its own view. LiDAR adds distance measurements on supported models. Video is optional.
 - **D** opens the [standing check](docs/guide.md#standing). Compare **Level** across both views with **Shift** and **Rock** in profile. Use the arrows to explore how much effort it takes to stand comfortably.
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
-- **5** follows the muscles of the back through the nape to the temples and crown. **A** opens the adjustments, including shoulder blade spacing.
+- **5** follows the muscles of the back through the nape to the temples and crown, and from the shoulder blades down the backs of the arms. **A** opens the adjustments, including shoulder blade spacing.
 - **0** lights the heart. **L** opens the steering controls. **[** and **]** change brightness.
 - In practice, **Space** pauses, **←** and **→** step through cues and **N** toggles speech. The chapter menu includes a separate Breastplate recitation.
 
@@ -36,6 +36,7 @@ Stand on a spot you can find again. Select **Bones** and press **G**. Face forwa
 2. Step back, move closer than the start, then return to the same spot. Check the scale before resetting anything.
 3. With both hips in view, turn the chest above a still pelvis. Reverse the movement and compare **Chest** and **Hips**.
 4. Switch to **Back**. Roll each shoulder and compare the mint crosses with the inner edge and lower tip of each shoulder blade.
+5. Bring one spread hand toward the lens, then draw it back. Watch the forearm widen toward the wrist while the rib cage stays steady. Compare **Back** with **Muscle**.
 
 Press **Space** at the first bad frame. Tap **V** to compare the underlying view. **R** resets alignment and the scale reference while retaining the saved scan.
 

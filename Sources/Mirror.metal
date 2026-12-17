@@ -9,6 +9,7 @@ struct View {
     float4 dims, fit, controls, shoulders, midline;
     float4 modes, leftArm, rightArm, lamp;
     float4 beam, field, practice, axis;
+    float4 leftReach, rightReach;
 };
 struct Surface {
     float4 pos [[position]];
@@ -38,6 +39,67 @@ Bone spinalFrame(constant Bone *bones, float z) {
     float t=saturate((spineLevels[a]-z)/(spineLevels[a]-spineLevels[a+1]));
     Bone local=segment(bones[106+a],bones[107+a],t);
     return segment(local,bones[130],1.-smoothstep(870.,937.,z));
+}
+
+// EndAtlas.hand joint centers in atlas mm, averaged across the two sides.
+// The forearm mesh includes tendons all the way to the distal phalanges.
+constant float3 handJoints[24]={
+    {277.9,-128.1,792.7},{303.8,-148.8,764.1},{314.9,-161.3,739.7},{322.6,-170.9,720.2},
+    {269.8,-121.4,785.0},{285.4,-139.0,721.0},{298.9,-155.0,688.1},{305.9,-171.6,673.5},{308.1,-186.0,663.3},
+    {259.8,-118.1,783.9},{265.7,-138.7,722.5},{272.3,-161.5,685.6},{275.6,-180.0,663.9},{277.5,-194.4,654.7},
+    {248.7,-119.6,783.2},{247.5,-139.3,727.0},{248.4,-160.3,691.8},{249.2,-179.9,671.5},{250.5,-193.6,665.7},
+    {241.3,-125.0,785.2},{230.0,-142.0,734.2},{225.8,-157.9,704.8},{223.1,-170.3,688.0},{221.5,-181.0,677.4}
+};
+
+Bone handTissue(constant Bone *bones, int side, float3 p, Bone palm) {
+    // A continuous weight field across each knuckle avoids splitting
+    // neighboring vertices between two rigid fingers as they spread.
+    p.x=abs(p.x);
+    Bone tissue=palm;
+    float total=0;
+    for(int digit=0;digit<5;digit++) {
+        int base=max(0,5*digit-1);
+        int first=30+19*side+max(0,4*digit-1);
+        for(int j=0;j<(digit==0 ? 3:4);j++) {
+            float3 a=handJoints[base+j], d=handJoints[base+j+1]-a;
+            float3 delta=p-a-d*saturate(dot(p-a,d)/dot(d,d));
+            float r2=dot(delta,delta);
+            if(r2>=484. || bones[first+j].zDepth.w<=0) continue;
+            float w=(1.-r2/484.)/(1.+r2/64.);
+            w*=w;
+            total+=w;
+            tissue=segment(tissue,bones[first+j],w/total);
+        }
+    }
+    // The thumb starts moving independently higher up the palm.
+    float thumb=smoothstep(278.,304.,p.x);
+    float free=1.-smoothstep(mix(721.,764.,thumb),790.,p.z);
+    return segment(palm,tissue,free*smoothstep(0.,.012,total));
+}
+
+float2 imagePoint(Bone b,float3 p) {
+    return b.baseX.xy+b.baseX.zw*p.x+b.side.xy*p.y+b.zDepth.xy*p.z;
+}
+
+// The measured centerline endpoints already include perspective. Interpolate
+// their depths linearly in atlas space, project the section, then place its
+// center between the two pinned pixels using the same depth denominator.
+Bone projectLink(Bone b,float3 p,float3 a,float3 end,float2 gain) {
+    if(all(gain==1.)) return b;
+    float3 d=end-a;
+    float t=saturate(dot(p-a,d)/dot(d,d));
+    float distance=mix(1./gain.x,1./gain.y,t);
+    float3 center=a+d*t;
+    float3 projected=a+d*(t/gain.y/distance)+(p-center)/distance;
+    b.baseX.xy+=imagePoint(b,projected)-imagePoint(b,p);
+    return b;
+}
+
+Bone projectHand(Bone b,float3 p,Bone palm,int side,float gain) {
+    if(gain==1.) return b;
+    float3 wrist=float3(side==0 ? -252.:252.,-116.,810.);
+    b.baseX.xy+=(gain-1.)*(imagePoint(b,p)-imagePoint(palm,wrist));
+    return b;
 }
 
 vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(0)]],
@@ -74,6 +136,32 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     // Regional muscle attachments follow two rigid transforms at insertions.
     int side=(g-131)&1, other=-1;
     float weight=0;
+    // Correct each attachment before blending it into the adjacent joint.
+    // Side numbering differs between skeletal and soft-tissue groups.
+    if((g>=10&&g<=13)||g==135||g==136||(g>=143&&g<=146)) {
+        int i=g<14 ? g&1:side;
+        float4 gain=i==0 ? v.leftReach:v.rightReach;
+        float s=i==0 ? -1.:1.;
+        float3 shoulder=i==0 ? float3(-162.37,-75.68,1315.47):float3(161.68,-75.45,1315.6);
+        float3 elbow=float3(s*212.,-69.,1040.);
+        float3 wrist=float3(s*252.,-116.,810.);
+        if(g>=143 && bones[10+i].zDepth.w>0 && bones[12+i].zDepth.w>0 &&
+           ((g>=145 && p.z>1005.)||(g<=144 && p.z<1075.))) {
+            // The brachioradialis starts well above the elbow. Its origin
+            // must stay on the humerus even at full flexion. Similarly
+            // the biceps inserts below the elbow, on the radius.
+            Bone upper=projectLink(bones[10+i],p,shoulder,elbow,float2(1.,gain.x));
+            Bone lower=projectLink(bones[12+i],p,elbow,wrist,gain.xy);
+            b=segment(lower,upper,smoothstep(1005.,1075.,p.z));
+        } else if(g==12||g==13||g==145||g==146) {
+            b=projectLink(b,p,elbow,wrist,gain.xy);
+        } else {
+            b=projectLink(b,p,shoulder,elbow,float2(1.,gain.x));
+        }
+    } else if(g==14||g==15||(g>=30&&g<=67)) {
+        int i=g<16 ? g-14:(g-30)/19;
+        b=projectHand(b,p,bones[14+i],i,i==0 ? v.leftReach.z:v.rightReach.z);
+    }
     if(g==0) {
         // Rib heads move with their vertebrae. The sternum and the
         // sternoclavicular joint remain on the thorax frame.
@@ -99,8 +187,17 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     } else if(g==141||g==142||g==157||g==158) {
         b=spinalFrame(bones,p.z);
         other=0;weight=smoothstep(1105.,1285.,p.z);
-    } else if(g==145||g==146) {
-        other=14+side;weight=1.-smoothstep(755.,850.,p.z);
+    } else if(g>=145&&g<=148) {
+        Bone palm=bones[14+side];
+        if(palm.zDepth.w>0) {
+            // Blend across the shared wrist plane, then route each long
+            // tendon and intrinsic hand muscle along the moving digits.
+            float3 wrist=float3(abs(p.x)-252.,p.y+116.,p.z-810.);
+            float along=dot(wrist,normalize(float3(40.,-47.,-230.)));
+            if(p.z<790.) palm=handTissue(bones,side,p,palm);
+            palm=projectHand(palm,p,bones[14+side],side,side==0 ? v.leftReach.z:v.rightReach.z);
+            b=g<=146 ? segment(b,palm,smoothstep(-24.,22.,along)):palm;
+        }
     } else if(g==149||g==150) {
         other=16+side;weight=1.-smoothstep(730.,867.,p.z);
     } else if(g==153||g==154) {
@@ -122,7 +219,7 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
         Bone collar=bones[26+side];
         if(collar.zDepth.w>0) b=segment(b,collar,smoothstep(12.,25.,abs(p.x))*(1.-smoothstep(1320.,1375.,p.z)));
     }
-    float2 xy=b.baseX.xy+b.baseX.zw*p.x+b.side.xy*p.y+b.zDepth.xy*p.z;
+    float2 xy=imagePoint(b,p);
     float2 uv=(xy*v.fit.z+v.fit.xy)/v.dims.xy;
     float front=dot(b.depth,float4(p,1));
     float3 x=float3(b.baseX.zw,b.depth.x*v.modes.y);
@@ -184,7 +281,7 @@ float3 spectral(int g,float3 albedo,float2 img,constant Bone *bones) {
         crown=mix(crown,float3(.99,.94,1),smoothstep(85.,124.,height));
         return mix(albedo,crown,smoothstep(-43.,6.,height));
     }
-    if(g==24||g==3||(g>=106&&g<=112)||g==133||g==134) return mix(albedo,sky,g==3 ? .89:.74);
+    if(g==24||g==3||(g>=106&&g<=112)) return mix(albedo,sky,g==3 ? .89:.74);
     if(g==22) return float3(.20,.96,.60);
     if(g==4||g==7||g==8||g==160||g==163) return mix(albedo,lemon,g==8 ? .68:.94);
     if(g==162) return float3(1.,.43,.08);
@@ -285,11 +382,11 @@ float marker(float2 p,float2 center,float r) {
     float d=distance(p,center)/r;
     return max(1-smoothstep(.15,.32,d),1-smoothstep(.075,.19,abs(d-1.)));
 }
-float armCover(float2 p,float4 endpoints,float scale) {
+float armCover(float2 p,float4 endpoints,float scale,float2 reach) {
     float2 a=endpoints.xy,d=endpoints.zw-a;
     if(dot(d,d)<4) return 0;
     float t=clamp(dot(p-a,d)/dot(d,d),0.,1.+min(.75,scale*118./length(d)));
-    float radius=scale*mix(41.,30.,saturate(t));
+    float radius=scale*mix(41.*reach.x,30.*reach.y,saturate(t));
     return 1.-smoothstep(.48*radius,1.09*radius,length(p-(a+t*d)));
 }
 
@@ -357,8 +454,10 @@ fragment float4 composite(float4 position [[position]],
         Plate l=develop(lungLayer,p,mm,bones,v);
         Plate m=develop(muscleLayer,p,mm,bones,v);
         Plate h=develop(heartLayer,p,mm,bones,v);
-        bool arm=(b.id>=10 && b.id<=15)||(b.id>=30 && b.id<=67);
-        float cover=live ? max(armCover(img,v.leftArm,v.modes.y),armCover(img,v.rightArm,v.modes.y)):0.;
+        bool arm=(b.id>=10 && b.id<=15)||(b.id>=30 && b.id<=67)||
+                 m.id==135||m.id==136||(m.id>=143&&m.id<=148);
+        float cover=live ? max(armCover(img,v.leftArm,v.modes.y,v.leftReach.xy),
+                               armCover(img,v.rightArm,v.modes.y,v.rightReach.xy)):0.;
         float transmission=saturate(v.controls.x*inner*(1.-.76*cover));
         float3 ground=live ? mix(skin,glass,mode==1 ? .43:.58) : night;
         float tissue=max(o.opacity,l.opacity);

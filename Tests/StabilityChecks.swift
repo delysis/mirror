@@ -110,9 +110,56 @@ import simd
         print("yaw",yaw,"spike error",spike,"alternating error",worst,"largest jump",jump,"approach lag",lag)
     }
 
+    // With the hips below the laptop crop, the incoming projection and
+    // shoulder gap can be the same observation. Raising the arms moves both.
+    static func cropped(_ calibrated:Bool) {
+        var filter=Stability(),tick=0,drift=V2.zero,lag=V2.zero
+        let origin=V2(640,470),rest:Float=312
+        func sample(_ gap:Float,_ raised:Bool=false,zoom:Float=1,eyes:Bool=true)->V2 {
+            let span=rest*zoom,width=span*gap,time=Double(tick)/30
+            tick+=1
+            var joints=[String:Landmark]()
+            for sign:Float in [-1,1] {
+                let name=sign<0 ? "right_":"left_"
+                func mark(_ part:String,_ p:V2) {
+                    let xy=(origin+p)/size
+                    joints[name+part]=Landmark(x:Double(xy.x),y:Double(xy.y),confidence:0.96)
+                }
+                mark("shoulder",V2(sign*width/2,0))
+                mark("elbow",V2(sign*0.66,raised ? -0.68:0.62)*span)
+            }
+            let center=origin-V2(0,0.6*span),dx=V2(0.095*span,0)
+            let face=eyes ? FaceFit(leftEye:center+dx,rightEye:center-dx,chin:origin-V2(0,0.31*span),
+                                    yaw:0,pitch:0):nil
+            let f=PoseFrame(pixelBuffer:camera,time:time,personCount:1,joints:joints,face:face)
+            let q=Projection(origin:origin,right:V2(width/320,0),down:V2(0,width*ratio/503))
+            let fit=TrackingFit(projection:q,joints:joints,yaw:0,partial:true,
+                                bridging:false,opacity:1,face:face,head:nil)
+            guard let result=filter.update(f,fit:fit,shape:calibrated ? scan:nil,side:false) else {
+                fatalError("Lost cropped torso")
+            }
+            filter.accept(result,at:time)
+            let p=result.projection
+            return simd_abs(V2(simd_length(p.right)*320,simd_length(p.down)*503/ratio)/span-1)
+        }
+        for _ in 0..<18 {_=sample(1)}
+        for i in 0..<120 {
+            let gap:Float=i<45 ? 0.72:i<70 ? 1.21:i<100 ? 0.84:1
+            drift=simd_max(drift,sample(gap,i<70,eyes:!(20..<59).contains(i)))
+        }
+        for i in 1...90 {
+            let zoom:Float=1.19-0.19*cos(Float(i)*Float.pi/45)
+            lag=simd_max(lag,sample(1,zoom:zoom))
+        }
+        print("Cropped shoulder and torso • calibrated",calibrated,"arm drift",drift,"approach lag",lag)
+        precondition(drift.max()<0.04,"Arm motion changed cropped torso size")
+        precondition(lag.max()<0.06 && sample(1).max()<0.03,"Cropped approach stalled")
+    }
+
     static func main() {
         precondition(scan.valid)
         run(0);run(.pi/2);run(-.pi/2)
+        cropped(false);cropped(true)
         print("PASS front and bilateral side stability")
     }
 }

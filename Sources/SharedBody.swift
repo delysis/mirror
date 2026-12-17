@@ -34,9 +34,11 @@ struct SharedBody {
     private struct Lens {
         let rotation:simd_quatf
         let k:Float
+        let reach:[V4]
         var origin:CameraPoint
         init(_ rig:Rig,angle:Float) {
             k=rig.scale
+            reach=rig.reach
             rotation=simd_quatf(angle:-angle,axis:CameraPoint(0,1,0))
             origin=rig.transforms[0].camera(SharedBody.chest,k)
         }
@@ -56,10 +58,21 @@ struct SharedBody {
             func image(_ i:Int,_ p:CameraPoint)->V2 {bones[i].point(p.x,p.z,y:p.y)}
             rig.guides=[image(28,Rig.glenohumeral[0]),image(29,Rig.glenohumeral[1]),
                         image(0,SharedBody.chest),image(130,SharedBody.pelvis)]
+            // Shared fingers have their scanned dimensions again. Reapply
+            // the lens magnification at draw time, around the fused wrist.
+            for i in 0...1 where reach[i].w>0 {
+                rig.reach[i]=reach[i]
+                rig.reach[i].z=reach[i].y
+            }
             for i in 0...1 where bones[12+i].active {
                 let s:Float=i==0 ? -1:1
                 let p=bones[12+i].camera(CameraPoint(212*s,-69,1040),k)
                 let q=bones[12+i].camera(CameraPoint(252*s,-116,810),k)
+                let shoulder=bones[10+i].camera(Rig.glenohumeral[i],k)
+                if shoulder.z-q.z>60*k && reach[i].y>1 {
+                    let t=clipped((shoulder.z-p.z)/(shoulder.z-q.z),0,1)
+                    rig.reach[i].x=1/(1-t*(1-1/reach[i].y))
+                }
                 if p.z<80*k {rig.arms[i]=V4(p.x,p.y,q.x,q.y)}
             }
             return rig
