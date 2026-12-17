@@ -18,9 +18,9 @@ private struct GuideScale {
     private(set) var reference:Float?
     private var sample:(start:Double,last:Double,anchor:Float,mean:Float,n:Int)?
 
-    mutating func observe(_ f:PoseFrame,_ fit:TrackingFit?) {
+    mutating func observe(_ f:PoseFrame,_ fit:TrackingFit?,profile:Bool=false) {
         guard reference == nil else {return}
-        guard let fit,!fit.bridging,abs(fit.yaw)<0.15,f.personCount==1,
+        guard let fit,!fit.bridging,profile ? abs(cos(fit.yaw))<0.48:abs(fit.yaw)<0.15,f.personCount==1,
               (f.joints["left_shoulder"]?.confidence ?? 0)>=0.4,
               (f.joints["right_shoulder"]?.confidence ?? 0)>=0.4
         else {sample=nil;return}
@@ -45,6 +45,7 @@ struct GuideReading {
     var chest:Float?
     var hips:Float?
     var holding=false
+    var linked=false
 }
 
 final class Session:ObservableObject {
@@ -52,6 +53,19 @@ final class Session:ObservableObject {
     private let source:CameraSource
     private var profileTracker=ProfileTracker()
     private var stability=Stability()
+    private var fusion=PairedPose()
+    private var pairedPose:PairedPose.Solution? {
+        guard let frame=match?.frame,frame.personCount==1,fixed==nil,
+              let base=isPhone ? front:self,base.progress==nil,
+              let other=base.phone?.match?.frame,let main=base.match?.frame,
+              other.personCount==1,main.personCount==1,abs(other.time-main.time)<=0.15 else {return nil}
+        return base.fusion.current(frame.time)
+    }
+    private var displayedTrunk:Trunk? {
+        guard var body=match?.trunk else {return nil}
+        if let pose=pairedPose {pose.project(&body,phone:isPhone)}
+        return body
+    }
     private var standing=Standing()
     private var belt=PelvicRock()
     private var contour=HipContour()
@@ -64,7 +78,14 @@ final class Session:ObservableObject {
     private var torsoRatio:Float?
     private weak var front:Session?
     @Published var stance=false
-    var stanceReading:StanceReading {standing.reading}
+    var stanceReading:StanceReading {
+        var value=standing.reading
+        if let pose=pairedPose {
+            value.paired=true
+            value.turn=pose.hips
+        }
+        return value
+    }
     var isPhone:Bool {source == .phone}
     var pairedScan:Bool {scanStatus?.paired == true}
     @Published private(set) var phone:Session?
@@ -73,7 +94,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v9"
+    private static let profileKey="mirror.profile.v10"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -134,8 +155,10 @@ final class Session:ObservableObject {
         guard let fit=m.fit else {return result}
         if fit.bridging {result.holding=true;return result}
         result.scale=guideScale.reference.map {simd_length(fit.projection.right)*320/$0}
-        result.chest=m.trunk?.chestYaw ?? fit.yaw
-        if let trunk=m.trunk,trunk.support>0.85 {result.hips=trunk.hipYaw}
+        let body=displayedTrunk
+        result.linked=pairedPose != nil
+        result.chest=body?.chestYaw ?? fit.yaw
+        if let body,body.support>0.85 || pairedPose != nil {result.hips=body.hipYaw}
         return result
     }
     @Published var visible=true
@@ -151,10 +174,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v9") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror8") {
+            if !prefs.bool(forKey:"mirror.migrated.v10") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror9") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v8"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v9"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -163,7 +186,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v9")
+                prefs.set(true,forKey:"mirror.migrated.v10")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -183,6 +206,7 @@ final class Session:ObservableObject {
         guard source == .mac else {return}
         if pairedScan {personal.cancelCalibration()}
         standing=Standing()
+        fusion=PairedPose()
         if let phone {
             phone.stop()
             self.phone=nil
@@ -278,6 +302,8 @@ final class Session:ObservableObject {
     private func clear() {
         clearRock()
         front?.standing=Standing()
+        front?.fusion=PairedPose()
+        fusion=PairedPose()
         standing=Standing()
         profileTracker.reset()
         stability=Stability()
@@ -322,7 +348,10 @@ final class Session:ObservableObject {
         guard state == .live,!held else {return}
         if let old=match?.frame,old.width != f.width || old.height != f.height {clear()}
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
-        if f.personCount>1 {fixed=nil; dragStart=nil}
+        if f.personCount>1 {
+            fixed=nil;dragStart=nil
+            fusion=PairedPose();front?.fusion=PairedPose()
+        }
         let sampling=personal.progress != nil
         let refined=personal.update(f,fit:fit)
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
@@ -331,12 +360,24 @@ final class Session:ObservableObject {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
             if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio) {tracked=profile}
         }
-        tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
-        let sample=StandingSample(f,tracked,side:isPhone)
         let side=phone?.match
+        let axes=BodyAxes(f)
+        let base=isPhone ? front:self
+        let offset=base?.fusion.offset
+        let other=isPhone ? front?.match:side
+        let concurrent=other.map {abs($0.frame.time-f.time)<=0.15 && $0.frame.personCount==1} ?? false
+        let shared=concurrent && base?.progress==nil ? base?.fusion.current(f.time):nil
+        let viewOffset=isPhone ? (offset ?? 0):0
+        if offset != nil,concurrent,base?.progress==nil {
+            let yaw=(shared?.chest ?? 0)+viewOffset
+            let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
+            tracked=axes.registered(f,tracked,ratio:ratio,yaw:yaw)
+        }
+        tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
+        let sample=StandingSample(f,tracked,side:isPhone,offset:offset)
         let upright=side?.standing.map {abs(f.time-$0.time)<=0.15 && abs($0.lean ?? 2)<0.34} ?? !dual
         if !isPhone,upright,personal.shape?.torsoLength==nil,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
-            let last=torsoRatio ?? personal.shape?.torsoLength ?? ratio
+            let last=torsoRatio ?? ratio
             torsoRatio=last+clipped(ratio-last,-0.10,0.10)*0.12
         }
         let paired=pairedScan
@@ -391,12 +432,14 @@ final class Session:ObservableObject {
                 expansion.observe(f.mask == nil || pose.bridging ? nil:mask,projection:pose.projection,yaw:pose.yaw,time:f.time)
                 m.centerHips(mask,projection:pose.projection)
                 return motion.update(m,pose.projection,yaw:pose.yaw,time:f.time,mask:mask,
-                                     shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f)
+                                     shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
+                                     pairedYaw:shared.map{$0.chest+viewOffset},
+                                     pairedHip:shared.map{$0.hips+viewOffset})
             }
         } else {motion=Motion();expansion=Excursion()}
         if guides,practice == nil,fixed == nil {
             if f.personCount>1 {guideScale=GuideScale()}
-            else {guideScale.observe(f,tracked)}
+            else {guideScale.observe(f,tracked,profile:isPhone)}
         }
         if isPhone {
             // Evaluate every new phone observation, even if the front view
@@ -404,7 +447,7 @@ final class Session:ObservableObject {
             if f.personCount>1 {clearRock()}
             let reference=front?.pairedScan == true
             if reference {measuringRock=true}
-            if measuringRock {
+            if measuringRock && (shared.map { abs(cos($0.hips+viewOffset))<0.46 } ?? true) {
                 let seam=belt.update(f,tracked,reference:reference)
                 let outline=contour.update(f,tracked,reference:reference)
                 if !reference {
@@ -427,6 +470,10 @@ final class Session:ObservableObject {
                 standing=Standing()
                 phone?.clearRock()
             }
+            if accepted,let side,let mainFit=tracked,let secondFit=side.fit,
+               f.personCount==1,side.frame.personCount==1 {
+                fusion.calibrate(axes,BodyAxes(side.frame),front:mainFit,side:secondFit)
+            }
             if accepted {
                 standing.update(time:f.time,front:sample,side:side?.standing,
                                 rock:side?.trunk?.pelvicRock,sampling:paired,torso:&trunk,
@@ -435,6 +482,12 @@ final class Session:ObservableObject {
             if paired && progress==nil {
                 if personal.failed {standing=Standing();phone?.clearRock()} else {standing.finishScan()}
             }
+        }
+        if !isPhone,let side,let tracked,let sideFit=side.fit,let body=trunk,
+           f.personCount==1,side.frame.personCount==1,progress==nil {
+            let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
+            fusion.update(axes,BodyAxes(side.frame),widths:widths,hipRatio:shape?.hipSpan ?? 174.0/320,
+                          body:body)
         }
         match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
                     standing:sample,currentMask:f.mask != nil)
@@ -468,7 +521,7 @@ final class Session:ObservableObject {
             if held {return "Frozen"}
             if fixed != nil {return "Pinned"}
             if let p=match?.fit {
-                if abs(p.yaw)>0.76 {return "Profile"}
+                if abs(cos(displayedTrunk?.chestYaw ?? p.yaw))<0.72 {return "Profile"}
                 if p.bridging {return "Holding"}
                 return p.partial ? "Shoulders":"Tracking"
             }
@@ -485,7 +538,7 @@ final class Session:ObservableObject {
         switch status {
         case "Pairing":return "Face the Mac with the iPhone to one side • Keep both hips and shoulders in view"
         case "Atlas": return "Reference anatomy • Camera off"
-        case "Profile":return "Using the current turn and the last frontal proportions"
+        case "Profile":return pairedPose == nil ? "Using the current turn and the last frontal proportions":"Tracking the same torso and pelvis from both cameras"
         case "Holding":return "Following the silhouette through a gap in the joint detections"
         case "Front":return "Face forward with your shoulders relaxed"
         case "Side":return "Turn your body to either side and hold still"
@@ -512,7 +565,10 @@ final class Session:ObservableObject {
     }
     private func setFrozen(_ value:Bool) {
         held=value
-        if !held {stability=Stability();profileTracker.reset();tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()}
+        if !held {
+            fusion.resetMotion();stability=Stability();profileTracker.reset()
+            tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()
+        }
         else if progress != nil {personal.cancelCalibration()}
     }
     func cameraSettings() {
@@ -545,6 +601,7 @@ final class Session:ObservableObject {
     }
     func reset() {
         phone?.reset()
+        fusion=PairedPose()
         clearRock()
         profileTracker.reset()
         stability=Stability()
@@ -565,15 +622,7 @@ final class Session:ObservableObject {
         var rig:Rig?
         if let f=match?.frame,let p=activeFit {
             let t=match?.fit
-            var trunk=match?.trunk
-            if isPhone,let front,let main=front.match,abs(main.frame.time-f.time)<=0.15,
-               let a=main.trunk,let side=match?.standing,front.stanceReading.relative,
-               a.support>0.85,let measured=front.stanceReading.level,abs(a.chestYaw)<0.65 {
-                // View the same pelvis from the side, rotating the reference
-                // basis before local rock. Do not transfer pixel positions.
-                let camera=simd_quatf(angle: -side.direction * .pi/2,axis:CameraPoint(0,1,0))
-                trunk?.pairedPelvis=camera*Bone.rotation(measured,a.hipYaw,0)
-            }
+            let trunk=displayedTrunk
             let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
                             face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:trunk)
             rig=Silhouette.read(f.mask,size:map.frameSize) {mask in

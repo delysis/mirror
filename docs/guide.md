@@ -1,4 +1,4 @@
-# Transparency Mirror 9
+# Transparency Mirror 10
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -26,12 +26,20 @@ the front and depth from the side. A dropped, repeated or unmatched
 frame cannot advance the scan. If the phone loses you, check its framing
 or press **U** and repeat **K** for the single camera scan.
 
-The two streams arrive separately. The app compares local arrival times
-within 150 milliseconds and normalizes each view by its own scale. The
-side view can recover scale from the length of your torso even when your
-shoulders overlap. The front fit uses the side view's change in lean and,
-when the hip landmarks agree, its evidence of a turn. Space freezes the
-latest frame from each camera.
+When **G** shows a chain link, both panes use the same chest and pelvis
+rotations. Each angle is shown from that camera’s viewpoint. As you turn
+toward a phone placed at your side, the Mac angle approaches 90° and
+the phone angle approaches zero. Turn your shoulders while keeping your
+hips still to check the two segments separately. Press **Space** to freeze
+both views. Repeat **K** if you move a camera.
+
+The paired fit estimates the angle between cameras while you face the Mac.
+It compares the left and right shoulder and hip positions across both views,
+including which joint is nearer the edge of the picture after you pass
+profile. The app uses each frame’s capture time when the clocks line up,
+with arrival time as a fallback. Frames more than 150 milliseconds apart
+are excluded from the joint estimate. If the phone stops delivering frames,
+the Mac can continue alone.
 
 The mirror compares apparent size with recent movement, shoulder spacing
 and the scanned shoulder-to-hip length. During a forward bend, the phone
@@ -112,8 +120,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 9
-imports a valid v8 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 10
+imports a valid v9 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -237,7 +245,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 9.app"
+    open "build/Transparency Mirror 10.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

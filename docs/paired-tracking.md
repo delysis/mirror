@@ -1,10 +1,16 @@
 # One body, two views
 
-**Next-build requirement · Mirror 9 baseline**
+**Tracking goals · Mirror 9 baseline**
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
-## Rotation failure
+## Mirror 10
+
+[PairedPose](../Sources/PairedPose.swift) fits signed shoulder and hip axes in a common coordinate system. Both renderers draw the same chest and pelvis rotations from the two estimated angles. The link symbol in **G** marks a shared solution. The head and limbs still use camera-specific fits. A full joint-by-joint body solve and full camera calibration remain open.
+
+[PairedChecks](../Tests/PairedChecks.swift) runs the two sessions from synthetic landmarks through the rendered bone transforms. It checks the change of camera roles during a quarter turn, a separate hip twist, the return, and missing landmarks as the wearer turns away.
+
+## Mirror 9 rotation failure
 
 In the live session, the wearer reported unstable anatomy on rotation. The saved arms-crossed frame documents a different issue, a forward lumbar curve in the phone view. It does not establish the size or timing of a rotation error.
 
@@ -32,7 +38,7 @@ The phone check requires yaw magnitude above 1.08 radians. The Mac check require
 
 ## What changes during motion
 
-1. **Time.** Pair observations using capture timestamps mapped to a common clock. Estimate residual wireless delay from shared motion. The current [capture callback](../Sources/Camera.swift) uses delivery time. A fresh arrival can still show an earlier pose. Buffer briefly, reject stale or repeated observations, and count each image once.
+1. **Time.** Pair observations using capture timestamps mapped to a common clock. Estimate residual wireless delay from shared motion. Mirror 9 used delivery time. The [capture callback](../Sources/Camera.swift) now maps valid presentation timestamps to the host clock. A fresh arrival can still show an earlier pose. Buffer briefly, reject stale or repeated observations, and count each image once.
 2. **Pose.** Maintain one persistent 3D root position, orientation, joint rotations and velocities. Predict from recent motion over the measured interval. Fit the projected joints and body outlines to both cameras together. Weight each observation by visibility, confidence, timing and agreement. Use a robust loss so one mistaken landmark has limited influence.
 3. **Constraints.** Preserve bone lengths, shared joint centers, anatomical left and right, and connected vertebrae. Bound joint movement and penalize implausible acceleration. Allow independent head, jaw, shoulder girdle, chest and pelvis movement. Estimate the curve of the back from unobstructed contour samples with the scanned tissue depth. Reject arm and clothing edges that conflict with other views.
 4. **Occlusion.** If one view loses a joint, keep the other view and connected bones in the solve. With neither view observing it, allow a short bounded prediction, reduce confidence, then hold or fade the unsupported part. Reacquire smoothly. Never let the previous subject’s state attach to another person.

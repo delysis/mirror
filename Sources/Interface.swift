@@ -77,13 +77,17 @@ private struct GuideStrip:View {
             cell("Head",angle(reading.head))
             cell("Chest",angle(reading.chest))
             cell("Hips",angle(reading.hips))
+            if reading.linked {
+                Image(systemName:"link").foregroundStyle(patina)
+                    .accessibilityLabel("Shared rotation")
+            }
             if reading.holding {Text("Hold").foregroundStyle(brass)}
         }
         .font(.system(size:12,weight:.medium,design:.monospaced))
         .fixedSize().padding(.horizontal,13).padding(.vertical,9)
         .background(midnight.opacity(0.88),in:RoundedRectangle(cornerRadius:10))
         .overlay {RoundedRectangle(cornerRadius:10).stroke(seam)}
-        .help("Scale from the first steady frontal pose • R to reset • Arrows follow the mirror • Dashes mark unavailable readings")
+        .help("Scale from each camera’s starting pose • Link means shared chest and hip rotation • R to reset • Arrows follow the mirror")
         .padding(14)
     }
 }

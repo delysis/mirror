@@ -4,7 +4,129 @@ import simd
 /// Exercise the two real session filters without permission checks, camera
 /// startup, saved preferences, or synthetic "already tracked" projections.
 enum PairedChecks {
+    // A quarter turn exchanges the roles of the two cameras. Inject only
+    // image observations, then read the signed lateral axes used by Metal.
+    private static func rotations(_ sign:Float,placement:Int=90) {
+        let mac=Session()
+        mac.togglePhone()
+        let phone=mac.phone!
+        mac.transition(.live)
+        phone.transition(.live)
+        defer {mac.transition(.off)}
+        mac.plate = .bones
+        mac.stance=true
+        let rad=Float.pi/180
+        let macSpan:Float=142,phoneSpan:Float=92
+        // Reuse a view's synthetic matte when only the pelvis turns.
+        var cache=[Int:PoseFrame]()
+        var occludePhone:Bool?
+        func frame(_ degrees:Int,_ hips:Int,phone:Bool,time:Double)->PoseFrame {
+            let key=degrees+(phone ? 200:0)
+            let offset=phone ? placement:0
+            let span=phone ? phoneSpan:macSpan
+            if cache[key]==nil {
+                let yaw=sign*Float(degrees-offset)*rad
+                cache[key]=ScanChecks.fixture(yaw:yaw,shoulders:span)
+            }
+            let f=cache[key]!
+            var joints=f.joints
+            if hips != degrees {
+                let yaw=sign*Float(hips-offset)*rad
+                let dx=Double(0.27*span*cos(yaw))/Double(f.width)
+                for name in ["hip","knee","ankle"] {
+                    for side in ["right_","left_"] {
+                        let old=joints[side+name]!
+                        joints[side+name]=Landmark(x:0.5+(side=="right_" ? -dx:dx),
+                                                   y:old.y,confidence:old.confidence)
+                    }
+                }
+            }
+            if occludePhone==phone {
+                joints.removeValue(forKey:"left_shoulder")
+                joints.removeValue(forKey:"right_hip")
+            }
+            return PoseFrame(pixelBuffer:f.pixelBuffer,time:time,personCount:1,joints:joints,
+                             mask:f.mask,face:f.face,head:f.head,extremities:f.extremities)
+        }
+        var tick=0,previous=(0,0)
+        var maximum:Float=0
+        var prior=[Int:(yaw:Float,width:Float)]()
+        func step(_ chest:Int,_ hips:Int,check:Bool=true,settled:Bool=false) {
+            let t=Double(tick)/30
+            phone.accept(frame(previous.0,previous.1,phone:true,time:t-1.0/30))
+            mac.accept(frame(chest,hips,phone:false,time:t))
+            defer {tick+=1;previous=(chest,hips)}
+            guard check else {return}
+            let label="placement \(placement)°, turn \(sign), frame \(tick), chest \(chest)°, hips \(hips)°"
+            precondition(mac.stanceReading.paired,"Lost paired evidence: "+label)
+            func verify(_ rig:Rig?,_ span:Float,_ offset:Int,_ a:Int,_ b:Int) {
+                let view=offset==0 ? "Mac":"iPhone"
+                guard let rig else {fatalError("Missing \(view) rig: "+label)}
+                precondition((0.78...1.22).contains(rig.scale*320/span),"\(view) scale: "+label)
+                for (index,deg) in [(0,a),(130,b)] {
+                    let bone=rig.transforms[index]
+                    // Positive camera yaw takes anatomical +x away from
+                    // the lens. depth uses the opposite sign to camera z.
+                    let x=bone.dx.x,z = -bone.depth.x*rig.scale
+                    let size=hypot(x,z)*320/span
+                    let expected=sign*Float(deg-offset)
+                    let actual=atan2(z,x)/rad
+                    let detail="\(view) group \(index), wanted \(expected)°, got \(actual)°, size \(size): "+label
+                    precondition(bone.active && (0.70...1.30).contains(size),detail)
+                    precondition(abs(expected)<10 || expected*actual>0,detail)
+                    let error=abs(actual-expected)
+                    precondition(error<(settled ? 8:15),detail)
+                    let key=offset*1000+index
+                    if let last=prior[key] {
+                        precondition(abs(last.yaw-actual)<8 && abs(last.width-size)<0.12,detail)
+                    }
+                    prior[key]=(actual,size)
+                    maximum=max(maximum,error)
+                }
+            }
+            verify(mac.exposure.rig,macSpan,0,chest,hips)
+            verify(phone.exposure(using:mac).rig,phoneSpan,placement,previous.0,previous.1)
+        }
+        for _ in 0..<18 {step(0,0,check:false)}
+        mac.calibrate()
+        for _ in 0..<55 {step(0,0,check:false)}
+        precondition(mac.calibrated && mac.stanceReading.relative)
+        func hold(_ chest:Int,_ hips:Int) {
+            for n in 0..<14 {step(chest,hips,settled:n>=10)}
+        }
+        for angle in 0...45 {step(angle,angle)}
+        hold(45,45)
+        // Hold the chest at the crossover while the pelvis twists each way.
+        for hip in 46...69 {step(45,hip)}
+        hold(45,69)
+        for hip in (21...68).reversed() {step(45,hip)}
+        hold(45,21)
+        for hip in 22...45 {step(45,hip)}
+        for angle in 46...90 {step(angle,angle)}
+        hold(90,90)
+        for angle in (0...89).reversed() {step(angle,angle)}
+        hold(0,0)
+        // Turn away through the phone's profile into a rear three-quarter
+        // view. Lose opposite landmarks on one sensor for four frames.
+        let gap=(-47)...(-44)
+        for angle in (-60 ... -1).reversed() {
+            occludePhone=gap.contains(angle) ? false:nil
+            step(angle,angle)
+        }
+        hold(-60,-60)
+        for angle in -59...0 {
+            occludePhone=gap.contains(angle) ? true:nil
+            step(angle,angle)
+        }
+        hold(0,0)
+        print("PASS paired turns and independent hip twist • placement",placement,"sign",sign,"max error in degrees",maximum)
+    }
+
     static func run() {
+        rotations(-1)
+        rotations(1)
+        rotations(-1,placement:75)
+        rotations(1,placement:75)
         for sign:Float in [-1,1] {
             let mac=Session()
             mac.togglePhone()  // only before entering the simulated live state

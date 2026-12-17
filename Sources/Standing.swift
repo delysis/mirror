@@ -7,7 +7,6 @@ struct StandingSample {
     var line:Float?
     var lean:Float?
     var neck:Float?
-    var separation:Float?
     var ratio:Float?
     var hipOffset:Float
     var hipCenter:V2
@@ -15,10 +14,10 @@ struct StandingSample {
     var time:Double
     var scale:Float
 
-    init?(_ f:PoseFrame,_ fit:TrackingFit?,side:Bool) {
+    init?(_ f:PoseFrame,_ fit:TrackingFit?,side:Bool,offset:Float?=nil) {
         guard let fit,!fit.bridging,f.personCount==1,f.time.isFinite else {return nil}
         let yaw=fit.yaw
-        guard side ? abs(yaw)>1.08:abs(yaw)<0.68 else {return nil}
+        guard offset != nil || (side ? abs(yaw)>1.08:abs(yaw)<0.68) else {return nil}
         let span=simd_length(fit.projection.right)*320
         guard span>44,span.isFinite else {return nil}
         let size=V2(Float(f.width),Float(f.height))
@@ -36,7 +35,7 @@ struct StandingSample {
               (0.80...2.35).contains(simd_distance(hip,shoulder)/span),
               (hip.y-shoulder.y)>(side ? 0.04:0.65)*span else {return nil}
         time=f.time
-        direction=side && yaw<0 ? -1:1
+        direction=side && (offset ?? yaw)<0 ? -1:1
         hipOffset=(hip.x-shoulder.x)*direction/span
         hipCenter=hip
         scale=span
@@ -46,7 +45,6 @@ struct StandingSample {
         if let l=point("left_hip"),let r=point("right_hip") {
             let d=(l-r)/span
             if abs(d.x)<0.92,abs(d.y)<0.35 {
-                separation=d.x
                 if !side,d.x>0.23 {line=atan2(d.y,d.x)}
             }
         }
@@ -75,8 +73,6 @@ struct Standing {
     private struct Reference {
         var lean:Float
         var head:Float?
-        var width:Float?
-        var cross:Float?
         var offset:Float
         var direction:Float
     }
@@ -89,8 +85,6 @@ struct Standing {
     private var flexion:Float?
     private var flexTime:Double?
 
-    private var lastTurn:Float?
-    private var votes=0
     private(set) var reading=StanceReading()
 
     mutating func finishScan() {
@@ -103,8 +97,6 @@ struct Standing {
         guard let first=samples.first,samples.count>=6,
               let lean=stable(samples.compactMap{$0.1.lean},0.08) else {self=Standing();return}
         zero=Reference(lean:lean,head:stable(samples.compactMap{$0.1.neck},0.16),
-                       width:stable(samples.compactMap{$0.0.separation},0.075),
-                       cross:stable(samples.compactMap{$0.1.separation},0.065),
                        offset:stable(samples.map{$0.1.hipOffset},0.12) ?? first.1.hipOffset,
                        direction:first.1.direction)
     }
@@ -154,7 +146,7 @@ struct Standing {
                 torso=body
             }
         }
-        guard let b,let slope=b.lean else {votes=0;return}
+        guard let b,let slope=b.lean else {return}
         reading.paired=true
         let fresh=lastSide != b.time
         if fresh {
@@ -189,27 +181,6 @@ struct Standing {
             trunk.pelvicDepth=toward+(depth-toward)*deep
         }
         trunk.pelvicRock=reading.rock
-        guard let a=front else {torso=trunk;votes=0;return}
-        // At a side-on camera, the normally hidden hip baseline becomes
-        // visible during a twist. Compare its signed change with the front
-        // projection. Reject swapped hips or a poor fit to the same segment.
-        if let x=a.separation,let z=b.separation,let w=ref.width,let c=ref.cross,
-           (0.32...0.82).contains(w),abs(c)<0.25,x>0.22,abs(z)<0.6,trunk.support>0.85 {
-            let dz=(c-z)*b.direction
-            let turn=atan2(dz,x)
-            if fresh {
-                let credible=abs(hypot(x,dz)-w)<0.12 && abs(turn)<0.98 &&
-                    (abs(turn)<0.20 || x<w*0.99 || abs(trunk.hipYaw)>0.07)
-                let continuous=lastTurn.map{abs(turn-$0)<0.20} ?? false
-                votes=credible ? (continuous ? votes+1:1):0
-                lastTurn=turn
-            }
-            if votes>=3,abs(turn)>0.045,turn*trunk.hipYaw >= -0.032 {
-                let angle=smooth(turn,previous.turn) ?? turn
-                trunk.hipYaw += clipped(angle-trunk.hipYaw,-0.52,0.52)*0.72
-                reading.turn=angle
-            }
-        } else {votes=0}
         torso=trunk
     }
 }

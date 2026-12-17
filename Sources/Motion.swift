@@ -17,6 +17,7 @@ struct Trunk {
     var support: Float
     var pelvicRock:Float? = nil
     var pelvicDepth:Float? = nil
+    var pairedChest:simd_quatf? = nil
     var pairedPelvis:simd_quatf? = nil
     var shoulders=[V2.zero,V2.zero]
     var arm=[ArmEstimate(),ArmEstimate()]
@@ -121,7 +122,8 @@ struct Motion {
     }
 
     mutating func update(_ map:PoseMap,_ p:Projection,yaw:Float,time t:Double,mask:Silhouette?,
-                         shape:ScanShape?,spatial:SpatialPose?,raw:[String:Landmark],source:PoseFrame?=nil) -> Trunk {
+                         shape:ScanShape?,spatial:SpatialPose?,raw:[String:Landmark],source:PoseFrame?=nil,
+                         pairedYaw:Float?=nil,pairedHip:Float?=nil) -> Trunk {
         let frame=map.frameSize, k=simd_length(p.right), width=max(1,k*320)
         let u=unit(p.right),v=perpendicular(u)
         let dt=t-time
@@ -132,7 +134,7 @@ struct Motion {
         let shoulderRoll=atan2(u.y,u.x)
         let expected=p.origin+p.down*504
         let carried=old.map{p.origin+($0.center-origin)*(width/max(1,span))} ?? expected
-        let nearHip=old?.hipYaw ?? yaw
+        let nearHip=pairedHip ?? old?.hipYaw ?? yaw
         func observed(_ key:String)->V2? {
             guard let j=raw[key],j.confidence>=0.29,(0...1).contains(j.x),(0...1).contains(j.y),
                   let h=map.joint(key,0.25) else {return nil}
@@ -155,7 +157,10 @@ struct Motion {
         let oldDirection=V2(cos(hipRoll),sin(hipRoll))
         let half=oldDirection*(width*natural*0.5*cos(nearHip))
         if let l=left,let r=right {
-            let line=l-r, length=simd_length(line)
+            // The order of the sockets reverses when the wearer turns
+            // past profile. Preserve both endpoints in the camera plane.
+            let swap=pairedHip.map{cos($0)<0} ?? false
+            let line=swap ? r-l:l-r, length=simd_length(line)
             let c=(l+r)*0.5
             if length<width*1.09 && simd_dot(line,u) > -0.105*width &&
                 (evidence != nil || simd_distance(c,expected)<width*0.65 || simd_distance(c,carried)<width*0.43) {
@@ -310,8 +315,9 @@ struct Motion {
             size += clipped(observed-size,-0.055,0.055)*0.64
         }
         if let old {size=old.hipScale+(size-old.hipScale)*gain(0.12)}
+        if let pairedYaw {heading=pairedYaw}
         var state=Trunk(center:center,chestRoll:roll,chestYaw:heading,pitch:pitch,
-                        hipRoll:hipRoll,hipYaw:clipped(hipYaw,-1.49,1.49),hipScale:size,
+                        hipRoll:hipRoll,hipYaw:pairedHip ?? clipped(hipYaw,-1.49,1.49),hipScale:size,
                         waist:waist,spineLength:fittedLength*width,depth:depth,support:confidence)
         let posture=Bone.rotation(roll,heading,pitch)
         for i in 0...1 {

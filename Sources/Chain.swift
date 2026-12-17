@@ -98,7 +98,7 @@ extension Rig {
         let raised=(state.arm[0].lift+state.arm[1].lift)*0.5
         let o=q.origin+unit(q.down)*((abs(sin(lift))*84+raised*30)*k)+both*0.71
         let size=clipped(state.spineLength/504*Float(trim.height),k*0.76,k*1.27)
-        let orientation=Bone.rotation(state.chestRoll,state.chestYaw,state.pitch)
+        let orientation=state.pairedChest ?? Bone.rotation(state.chestRoll,state.chestYaw,state.pitch)
         return .basis(orientation,CameraPoint(k,k,size),pivot:CameraPoint(0,-77,1315),
                       target:CameraPoint(o.x,o.y,0),scale:k)
     }
@@ -153,7 +153,7 @@ extension Rig {
     ]
 
     private func fitBack(_ target:inout [CameraPoint],_ m:PoseMap,_ mask:Silhouette,_ yaw:Float) {
-        let span=320*scale, view=clipped((abs(yaw)-1.12)/0.32,0,1)
+        let span=320*scale, view=clipped((acos(abs(cos(yaw)))-1.12)/0.32,0,1)
         guard view>0,span*min(mask.scale.x,mask.scale.y)>20 else {return}
         func xy(_ i:Int)->V2 {V2(target[i-7].x,target[i-7].y)}
         let axis=xy(24)-xy(7)

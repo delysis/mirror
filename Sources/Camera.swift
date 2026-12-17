@@ -280,6 +280,38 @@ final class MirrorCamera {
     deinit { tearDown() }
 }
 
+/// One per capture run, confined to its serial frame queue. Sample PTS is
+/// expressed on the session clock. Convert both cameras to host uptime
+/// before comparing observations, leaving the delivery watchdog independent.
+struct CaptureTiming {
+    private var previous = -Double.infinity
+    private var lastPTS = -Double.infinity
+    private var lastDelivery = -Double.infinity
+
+    mutating func measurement(_ pts:CMTime, clock:CMClock?, delivery:Double) -> Double {
+        var time=delivery
+        if let clock,pts.isNumeric,pts.epoch==0 {
+            let host=CMSyncConvertTime(pts,from:clock,to:CMClockGetHostTimeClock())
+            let value=host.seconds
+            // Reject unrelated epochs, future times and stale buffers
+            // well before the 850 ms presentation timeout.
+            if host.isNumeric,host.epoch==0,(0...0.35).contains(delivery-value) {
+                if value>lastPTS {
+                    // A fallback to receipt time can put us ahead of the
+                    // next few exposures. Advance in delivery order until
+                    // the exposure clock catches up instead of staying on
+                    // receipt time for the remainder of this stream.
+                    time=value>previous ? value : previous+max(0,delivery-lastDelivery)*0.25
+                }
+                lastPTS=value
+            }
+        }
+        lastDelivery=delivery
+        previous=max(previous.nextUp,min(delivery,time))
+        return previous
+    }
+}
+
 /// Each start has its own delegate, session and Vision request. Any late
 /// permission, AVFoundation or frame callback carries its original run identity.
 private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -297,6 +329,7 @@ private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private let cancelLock = NSLock()
     private var cancelled = false
     private var visionFailures = 0 // frames queue only
+    private var timing = CaptureTiming()
 
     init(owner: MirrorCamera, source: CameraSource, queue: DispatchQueue) {
         self.owner = owner
@@ -386,7 +419,9 @@ private final class CaptureRun: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             // Never queue an unbounded stream of camera buffers behind a busy UI.
             guard !isCancelled, let source = CMSampleBufferGetImageBuffer(sampleBuffer),
                   deliverySlot.wait(timeout: .now()) == .success else { return }
-            let time = ProcessInfo.processInfo.systemUptime
+            let time = timing.measurement(CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                                          clock:session.synchronizationClock,
+                                          delivery:ProcessInfo.processInfo.systemUptime)
             guard let pixels = PoseFrame.cameraSurface(source) else {
                 deliverySlot.signal()
                 fail(.failed("Camera"))
