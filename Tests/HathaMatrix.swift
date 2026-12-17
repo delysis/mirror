@@ -101,7 +101,12 @@ extension HathaChecks {
             // Inspect every exposure, including the phone update between
             // two Mac frames. Keep the display-tick metrics comparable.
             let window:ClosedRange<Int>?
+            var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (216513,"671503","mac-1080-phone-sensor26-l-stress"):
+                window=562...580;region = .arms
+            case (216513,"172607821","mac-1080-phone-sensor26-l-stress"):
+                window=562...590;region = .arms
             case (23,nil,"mac-center-phone-sensor26-r-stress"):window=1312...1354
             case (21,nil,"mac-center-phone-sensor-r-stress"):window=1588...1605
             case (20261217,nil,"mac-720-phone-crop-r-stress"):window=488...562
@@ -112,8 +117,8 @@ extension HathaChecks {
             case (172313,nil,"mac-center-phone-crop-l-stress"):window=1210...1230
             default:window=nil
             }
-            let audit=window.map {LegAudit(window:$0)}
-            let result=replay(test,record:only != nil,legAudit:audit)
+            let audit=window.map {LimbAudit(window:$0,region:region)}
+            let result=replay(test,record:only != nil,limbAudit:audit)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
                       String(test.focal.x),String(test.focal.y),String(test.macFPS),String(test.phoneFPS),
@@ -142,6 +147,21 @@ extension HathaChecks {
             if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 216513:
+                    // During Low Cobra a wrist can return before its
+                    // elbow. Check the jump between exposures as well
+                    // as the elbow branch several frames later.
+                    if standard {
+                        audit.validateArm(side:0,maxWristStep:225)
+                        result.validateWindow(audit.window,["right_elbow"],under:110)
+                        if noise=="671503" {
+                            result.validateWindow(audit.window,["right_wrist"],under:350,maxVelocityError:7000)
+                            result.validateWindow(572...580,["right_wrist"],under:120)
+                            result.validateWindow(1297...1344,["right_ankle"],under:560,maxVelocityError:8000)
+                        } else {
+                            result.validateWindow(audit.window,["right_wrist"],under:180,maxVelocityError:4000)
+                        }
+                    }
                 case 23:
                     // A foreshortened pelvic line used to throw a planted
                     // foot sideways when the Mac recovered both hips.
@@ -202,10 +222,23 @@ extension HathaChecks {
                test.phoneLead==0.001 {
                 result.validateWindow(1406...1412,["right_wrist"],under:300,maxVelocityError:6500)
             }
+            if seed==213719,noise=="11138097",test.label=="mac-1080-phone-main24-r-field",
+               test.phoneLead==0.017 {
+                result.validateWindow(1053...1097,["left_wrist"],under:320)
+            }
             if test.phoneLead==base.phoneLead {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // Lowering a straight arm crosses a depth ambiguity.
+                // Overweighting the previous elbow here sent the returning
+                // wrist a metre behind its target on the way to Mountain.
+                case (213719,"881609","mac-1080-phone-main24-r-stress"):
+                    result.validateWindow(1056...1088,["left_wrist"],under:300,maxVelocityError:4500)
+                case (213719,"881609","mac-1080-phone-main24-r-field"):
+                    result.validateWindow(1056...1088,["left_wrist"],under:240,maxVelocityError:4700)
+                case (218306,"482671","mac-1080-phone-crop-r-field"):
+                    result.validateWindow(1824...1850,["left_wrist"],under:180,maxVelocityError:3600)
                 // Partial profile arms during the two transitions between
                 // half lift and chair. Test the complete exchange of depth,
                 // including the return, in both reconstructions.
@@ -218,6 +251,10 @@ extension HathaChecks {
                 // once moved the far ankle 351 mm within one tick.
                 case (211266,"712483","mac-1080-phone-sensor26-r-stress"):
                     result.validateWindow(978...1080,["left_knee","left_ankle"],under:320,maxVelocityError:5000)
+                // Ankle reappears before either camera sees the knee.
+                case (211258,"639205","mac-1080-phone-main24-r-stress"):
+                    result.validateWindow(1590...1608,["left_ankle"],under:550,maxVelocityError:5000)
+                    result.validateWindow(1598...1598,["left_ankle"],under:360)
                 case (211258,"639205","mac-center-phone-ultra13-r-stress"):
                     result.validateWindow(14...20,["right_ankle"],under:340,maxVelocityError:4500)
                 case (219203,"394529","mac-720-phone-crop-r-stress"):

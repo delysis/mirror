@@ -92,17 +92,7 @@ extension HathaChecks {
         }
     }
 
-    // Boot a real paired session and do a neutral scan. Exercise the solver
-    // on one continuous trajectory, with no resets between the 39 holds.
-    static func replay(_ trial:Trial,record:Bool,legAudit:LegAudit?=nil)->Metrics {
-        let mac=Session()
-        mac.togglePhone()
-        let phone=mac.phone!
-        mac.transition(.live);phone.transition(.live)
-        defer {mac.transition(.off)}
-        mac.plate = .bones
-        mac.guides=true
-        let poses=sequence()
+    static func enroll(_ trial:Trial,neutral:[P],mac:Session,phone:Session)->Double {
         let (a,b)=trial.lenses(0)
         // Calibrate on the actual dressed subject. A wide lens can require
         // a closer neutral scan. All transitions after that are scored.
@@ -111,14 +101,13 @@ extension HathaChecks {
             var view=Lens(yaw:lens.yaw,range:distance,pitch:lens.pitch,
                           offset:P(0,-distance*tan(lens.pitch),0),outfit:trial.outfit,build:trial.build)
             view.focal=lens.focal
-            return view.frame(trial.model(poses[0],0),0,0,false)
+            return view.frame(neutral,0,0,false)
         }
         let start:Double
         if trial.scan == .field {
             // No clean bootstrap. Both cameras remain where the trial
             // puts them. Feed noisy occluded observations at native cadence.
             start=4
-            let neutral=trial.model(poses[0],0)
             var tick=1,scanNoise=trial.seed ^ 0x91a7
             for i in 1...Int(start*Double(trial.macFPS)) {
                 let now=Double(i)/Double(trial.macFPS)
@@ -144,6 +133,21 @@ extension HathaChecks {
                 if n==15 {mac.calibrate()}
             }
         }
+        return start
+    }
+
+    // Boot a real paired session and do a neutral scan. Exercise the solver
+    // on one continuous trajectory, with no resets between the 39 holds.
+    static func replay(_ trial:Trial,record:Bool,limbAudit:LimbAudit?=nil)->Metrics {
+        let mac=Session()
+        mac.togglePhone()
+        let phone=mac.phone!
+        mac.transition(.live);phone.transition(.live)
+        defer {mac.transition(.off)}
+        mac.plate = .bones
+        mac.guides=true
+        let poses=sequence()
+        let start=enroll(trial,neutral:trial.model(poses[0],0),mac:mac,phone:phone)
         var metrics=Metrics(),noiseState=trial.seed,evidence=Evidence()
         metrics.fit=mac.calibrated
         metrics.linked=mac.guideReading?.linked==true
@@ -163,7 +167,7 @@ extension HathaChecks {
         var sideTick=1
         let duration=Float(poses.count)*1.6
         let ticks=1...Int((duration*trial.macFPS).rounded())
-        let legs=legAudit ?? (record ? LegAudit(window:ticks):nil)
+        let audit=limbAudit ?? (record ? LimbAudit(window:ticks):nil)
         for n in ticks {
             let elapsed=Float(n)/trial.macFPS
             let frame=elapsed*20
@@ -183,8 +187,8 @@ extension HathaChecks {
                 phone.accept(side)
                 // The pair can change twice before the next display tick.
                 // Include both states at a tie, in actual submission order.
-                if let legs,legs.window.contains(n),n>legs.window.lowerBound || u==elapsed {
-                    legs.observe(n,afterPhone:true,now:side.time,truth:sideBody,lenses:lenses,
+                if let audit,audit.window.contains(n),n>audit.window.lowerBound || u==elapsed {
+                    audit.observe(n,afterPhone:true,now:side.time,truth:sideBody,lenses:lenses,
                                  mac:mac.exposure,phone:phone.exposure(using:mac))
                 }
                 sideTick+=1
@@ -196,12 +200,12 @@ extension HathaChecks {
             let main=mac.exposure,side=phone.exposure(using:mac)
             metrics.measure(body,pose,Double(elapsed),left,main,right,side,
                             evidence:evidence,now:now,record:record)
-            if let legs,legs.window.contains(n) {
-                legs.observe(n,afterPhone:false,now:now,truth:body,lenses:(left,right),mac:main,phone:side)
+            if let audit,audit.window.contains(n) {
+                audit.observe(n,afterPhone:false,now:now,truth:body,lenses:(left,right),mac:main,phone:side)
             }
         }
-        legs?.checkCoverage(trial,sideTick:sideTick)
-        if record {legs?.report(trial)}
+        audit?.checkCoverage(trial,sideTick:sideTick)
+        if record {audit?.report(trial)}
         return metrics
     }
 
@@ -213,7 +217,7 @@ extension HathaChecks {
         checkBuilds()
         HathaGeometry.check()
         ViewAudit.check()
-        LegAudit.check()
+        LimbAudit.check()
         HathaVisibility.check()
         HathaDevices.check()
         let trials=controls

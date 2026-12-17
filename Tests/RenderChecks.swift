@@ -243,6 +243,15 @@ import ImageIO
 
     static func main() throws {
         let args=CommandLine.arguments
+        if args.dropFirst().first=="--wrists" {
+            guard args.count==5,let index=Int(args[4]),(0..<48).contains(index),
+                  args[3]=="reach" || (args[3]=="gap" && index%6<2) else {
+                fatalError("Expected --wrists file reach|gap index (gap uses the first pair per rig)")
+            }
+            let test=HathaChecks.Wrist(index:index,gap:args[3]=="gap")
+            try test.run(URL(fileURLWithPath:args[2]))
+            return
+        }
         if args.dropFirst().first=="--hatha" {
             guard (6...7).contains(args.count),let shard=Int(args[3]),
                   let count=Int(args[4]),let seed=UInt64(args[5]) else {

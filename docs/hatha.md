@@ -826,3 +826,99 @@ MIRROR_HATHA_NOISE_SEED=671503 scripts/test-hatha.sh build/tests 216513 mac-1080
 MIRROR_HATHA_NOISE_SEED=639205 scripts/test-hatha.sh build/tests 211258 mac-1080-phone-main24-r-stress
 MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-center-phone-main24-l-field
 ```
+
+## Mirror 21.16 — recovering an arm or leg after partial tracking loss
+
+In Low Cobra, the first usable pair of wrist observations arrived before the phone could see the elbow. The Mac alone had placed the wrist about 555 model mm from an elbow with a 251 mm forearm. The paired estimate put it about 270 mm away. The old solver pulled the elbow toward the first point and used the second only to aim the forearm. By then the joint had moved.
+
+The solver now checks whether the paired wrist fits the shoulder and elbow before constraining both links. A bent arm can have several plausible elbow positions. When the wrist lies within 90% of full reach, switching depth must also improve on the elbow carried forward with the shoulder. At greater extension a stale elbow can put a descending hand behind the body. Requiring the old elbow to agree there produced a new 1,014 mm miss during the return to Mountain. The final rule cut that case to 255 mm. The 90% boundary is an empirical choice. The three candidate rules were compared on the same noise and timing trials.
+
+After the arm stops being drawable, a wrist seen by both cameras can keep the last parent-relative arm rotation for up to 67 ms. A blank observation cannot extend the interval. Preserving the rotation unconditionally added 132 wrong-depth samples when both cameras lost the arm.
+
+The ankle correction handles a different order of return. Both cameras may see the ankle after the previous thigh direction expires. A reachable ankle can now initialize the two-link solve without a knee observation. In a deep fold one ankle ray can also use the other leg's profile geometry. When one camera sees only the knee and the other sees only the ankle, the fallback uses each marker's previous depth along its own ray, subject to length and timing checks.
+
+### Previously failing windows
+
+These are maxima across the two rigs at the standard 8 ms phone lead. Missing either target fails the corresponding test. Velocity is the change in world position error per second between display ticks.
+
+| Window | 21.15 | 21.16 |
+| --- | ---: | ---: |
+| Low Cobra, right elbow error, ticks 562–580 | 227 mm | 62 mm |
+| Right wrist velocity error, same window | 11.71 m/s | 6.07 m/s |
+| Right wrist error, same window | 329 mm | 329 mm |
+| Right wrist error, ticks 572–580 | 208 mm | 98 mm |
+| Right wrist velocity error, second noise stream, ticks 562–590 | 5.18 m/s | 2.91 m/s |
+| Planted right ankle step, ticks 1297–1344 | 349 mm | 238 mm |
+| Left ankle error on return, tick 1598 | 1,135 mm | 335 mm |
+| Left ankle error, ticks 1590–1608 | 1,135 mm | 518 mm |
+
+The smaller planted step came with a cost. Mean absolute right ankle error over those 48 ticks rose from 307 to 316 mm. At the wrist, checking both exposures separately still catches a 197 mm change in error on the phone update before Mac tick 568. The intermediate forearm direction misses by as much as 83°. The right elbow and wrist remain measurable in both rigs throughout those windows.
+
+### Reaching and losing an arm
+
+[Wrist results](hatha-v21.16-reach.csv) cover a separate 37.2-second motion with fixed-length arms, alternating presses, cross-body retrieval, reaches behind the hips, and a low reach with the torso bent. Each of eight body, clothing and lens combinations runs with the phone on either side. In addition to the ordinary observations, the challenge removes elbows and briefly exchanges wrist labels. Six of 48 scans fail for the same cropped tall configuration on both builds. The table counts each wrist in each rig after every exposure of the 42 accepted runs. Two views of the same pose are correlated.
+
+| Across 321,408 wrist samples | 21.15 | 21.16 |
+| --- | ---: | ---: |
+| Reconstructed within 100 mm | 67.43% | 68.36% |
+| In-frame targets with a live, in-frame hit | 67.42% | 68.34% |
+| Reconstructed by intersecting the two rendered rays, within 100 mm | 81.45% | 82.48% |
+| Unlocated wrists | 1,868 | 1,868 |
+| 95th percentile world error among located wrists | 232 mm | 225 mm |
+| Changes in position error over 100 mm | 3,511 | 3,348 |
+| Same changes with truth stationary | 487 | 473 |
+| Wrong side of the shoulder in depth | 7,077 | 5,923 |
+| Peak display-tick velocity error | 19.22 m/s | 11.69 m/s |
+
+The display score requires the true wrist center within the 1280 × 720 source, a current exposure with positive opacity, the estimated center in frame, error under 100 mm and no contact with the fitted rib proxy. The world score also counts offscreen reconstructions. Missing positions count as misses, and break step adjacency. A depth sign error requires the true wrist to be over 140 mm ahead of or behind the shoulder along the scene's depth axis. The depth count includes repeated errors. The physical build, garment and lens change together across some configurations, so these trials cannot isolate an individual garment effect.
+
+The gain is concentrated in low reaches (72.88% to 76.92%). Front-camera presses toward the lens stayed at 60.95% in the unmodified observations. At the other extreme, the largest wrist miss remained 895 mm. A separate 14-run test hides one elbow and wrist in both feeds for 246–400 ms with one feed sometimes masked for an additional 28 ms. Over 107,136 opportunities accuracy rose from 66.27% to 66.63%. In the first 250 ms after the earliest possible return it changed from 60.77% to 60.79% and jumps increased from 250 to 252. Visually convincing recovery during an actual occlusion remains unsolved.
+
+```sh
+MIRROR_BUILD_ONLY=1 scripts/test-render.sh build/tests/fixtures build/tests
+python3 scripts/audit-wrists.py build/tests/check --verify > build/tests/reach.csv
+python3 scripts/audit-wrists.py build/tests/check --gap --verify > build/tests/gap.csv
+python3 scripts/audit-depth-phase.py build/tests/check --recovery > build/tests/recovery.csv
+```
+
+### Timing, absolute placement and remaining misses
+
+[Recovery by lens](hatha-v21.16-timing.csv) covers 33 phone leads from 0 to 32 ms in each of four windows. Right wrist peak velocity error fell in both views at every lead for both noise streams. The worst values fell from 12.03 to 6.17 m/s and from 11.03 to 6.59 m/s. The maximum right ankle step fell from 373 to 288 mm. Position error at the returning left ankle fell at every lead, from a worst 1,136 to 518 mm. At leads 18–32 ms, both versions missed the first ankle sample in both views. Velocity peaks for that ankle rose in 22 of the 66 lens and timing combinations. The file records the largest peak, the mean of the 33 peaks and the mean of the 33 window means. Screen position uses source pixels. Step error is chest-relative. Velocity and planted steps include movement of the origin.
+
+Another 21 trials varied both noise and timing to compare the three elbow rules. Mean peak wrist error over the selected windows went from 314 to 295 mm. The worst case still put a wrist **958 mm** from its target. At tick 1072 it missed by just 15 pixels in the Mac view but 177 pixels in the phone view. The target was 479 mm forward of the scene origin. The Mac reconstruction was 464 mm behind it. The phone view was already 61 pixels off while its recent wrist evidence still counted. On a different course a hidden ankle regressed from 343 to 565 mm at tick 1574, with 12 missing samples in the surrounding 19 ticks across the two views on both builds. The previous 6.53 m/s wrist jump at tick 1594 also remains.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=11033915 scripts/test-hatha.sh build/tests 213719 mac-1080-phone-main24-r-stress-lead-22
+MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-720-phone-sensor26-r-stress
+MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-center-phone-main24-l-field
+```
+
+The 99 earlier depth trials retained their peak position and velocity errors. All 198 leg timing checks passed, as did the 50 selected regression runs, ten anatomy views, five image fixtures and nine layouts. Across nine complete courses the independent mannequin torso check measured up to 61 mm of excess arm penetration, unchanged. This compares the arm centerlines with an approximation of the reference torso. A zero count against the fitted rig's own ribs does not guarantee clearance against the reference body.
+
+### Full matrix
+
+[Results by trial family](hatha-v21.16.csv) repeat the eight configurations from 21.15 and add 218306 with noise 482671 and 2317029 with noise 8930145. The first addition exposed a regression and became a development set. The second was reserved for validation. Accuracy there went from 75.10% to 75.16%. All sets share the same 39-pose sequence. The 1,380 runs include correlated camera placements and repeated controls. Both builds rejected the same 83 scans and scored 2,240,784 display ticks apiece. Rejections count as zero in trial accuracy. Error summaries use only runs that produced samples.
+
+| Across all ten configurations | 21.15 | 21.16 |
+| --- | ---: | ---: |
+| World joints within 100 mm | 74.62% | 74.69% |
+| Simultaneous torso hits | 76.03% | 76.03% |
+| Mean p95 absolute chest anchor error | 43.89 mm | 43.89 mm |
+| Mean p95 thorax angle error | 6.97° | 6.97° |
+| Mean p95 hip axis error | 7.04° | 7.04° |
+| Mean p95 relative scale error | 11.41% | 11.41% |
+| Missing joint samples | 2,277,893 | 2,250,785 |
+| Unlocated samples including absent anchors | 2,543,002 | 2,515,894 |
+| Mean longest failure per course | 15.32 s | 15.19 s |
+| Largest joint error | 1,175 mm | 1,175 mm |
+| Largest planted step | 349 mm | 324 mm |
+| Peak velocity error | 11.71 m/s | 11.62 m/s |
+
+Joint accuracy increased in 368 trials and fell in 59. There were 27,108 fewer missing samples and no detached chains. Peak velocity error fell in 46 runs and rose in 27. Mean p95 step error rose from 17.71 to 17.74 mm. When neither camera had seen a joint recently, only 31.63% of Mac and 31.27% of phone samples fell within 100 mm of truth. These synthetic tests exercise the solver and rig after detection. They do not establish live pose accuracy.
+
+The new validation set exposed the largest remaining miss. At tick 1336, the first return of the left ankle after a gap in Low Cobra, the Mac missed by only 10 pixels. The phone missed by 304 pixels and 1,175 mm in world space. Both versions chose the same wrong depth. In a separate right lunge at tick 1588 the wrist correction still reached 11.62 m/s. Preserve both cases for the next pass.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=8930145 scripts/test-hatha.sh build/tests 2317029 mac-720-phone-sensor-r-field
+MIRROR_HATHA_NOISE_SEED=8930145 scripts/test-hatha.sh build/tests 2317029 mac-center-phone-sensor26-l-stress
+```

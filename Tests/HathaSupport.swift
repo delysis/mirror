@@ -104,7 +104,7 @@ extension HathaChecks {
 
     // Independent of the Mac-tick score. Track both views after every input
     // within the closed interval between the requested Mac timestamps.
-    final class LegAudit {
+    final class LimbAudit {
         let window:ClosedRange<Int>
         private var lastTime:Double?
         private var macCount=0,phoneCount=0
@@ -112,7 +112,12 @@ extension HathaChecks {
         private var axisError=[Peak(),Peak()],absentAxis=[0,0]
         private var anchors=[Anchor(),Anchor()]
 
-        init(window:ClosedRange<Int>) {self.window=window}
+        enum Region { case legs, arms }
+        private let region:Region
+        init(window:ClosedRange<Int>,region:Region = .legs) {
+            self.window=window
+            self.region=region
+        }
 
         private struct Peak {
             var value:Float?
@@ -173,7 +178,7 @@ extension HathaChecks {
                     missing+=1
                     lastAngle=nil
                 }
-                // Change of world position error at the knee or ankle.
+                // Change of world position error at the link endpoint.
                 // Break adjacency on loss. Never divide by zero on return.
                 if error==nil {unlocated+=1}
                 if let error,let lastError {
@@ -205,13 +210,14 @@ extension HathaChecks {
                 if live,let axis=view.axis {
                     axisError[i].observe(acos(clipped(simd_dot(axis,up),-1,1))/rad,at)
                 } else {absentAxis[i]+=1}
-                for j in 8...11 {
+                let first=region == .arms ? 2:8
+                for j in first..<(first+4) {
                     // A displacement needs the other camera's chest ray.
                     // A direction needs only this view's active chain.
                     var drawn:P?
                     if live,let a=view.relative[j-2],let b=view.relative[j] {drawn=b-a}
                     let error=live ? view.world[j].map{$0-truth[j]}:nil
-                    links[4*i+j-8].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
+                    links[4*i+j-first].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
                 }
             }
         }
@@ -253,9 +259,22 @@ extension HathaChecks {
             validate(side:0,thighUnder:80,shinUnder:60,maxMissingThigh:83,maxMissingShin:83)
         }
 
+        func validateArm(side:Int,maxWristStep:Float) {
+            precondition(region == .arms && (0...1).contains(side) && phoneCount>0)
+            for i in 0...1 {
+                let arm=links[4*i+side],forearm=links[4*i+side+2]
+                for link in [arm,forearm] {
+                    precondition(link.missing==0 && link.unlocated==0 && link.pairs==macCount+phoneCount-1,
+                                 "Incomplete arm in \(window), lens \(i)")
+                }
+                precondition((forearm.step.value ?? .infinity)<maxWristStep,
+                             "Wrist jump in \(window), lens \(i): \(forearm.step.fields) mm")
+            }
+        }
+
         func validate(side:Int,thighUnder:Float,shinUnder:Float,maxMissingThigh:Int=0,
                       maxMissingShin:Int=0,maxAnkleStep:Float?=nil) {
-            precondition(macCount==window.count && (0...1).contains(side))
+            precondition(region == .legs && macCount==window.count && (0...1).contains(side))
             for i in 0...1 {
                 let thigh=links[4*i+side],shin=links[4*i+side+2]
                 precondition(thigh.missing<=maxMissingThigh && (thigh.angle.value ?? .infinity)<thighUnder,
@@ -270,11 +289,13 @@ extension HathaChecks {
         }
 
         func report(_ trial:Trial) {
-            print("HathaLeg,course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at")
-            let base=["HathaLeg",trial.label,String(Int((trial.phoneLead*1000).rounded())),
+            let label=region == .arms ? "HathaArm":"HathaLeg"
+            let names=region == .arms ? ["upper","forearm"]:["thigh","shin"]
+            print("\(label),course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at")
+            let base=[label,trial.label,String(Int((trial.phoneLead*1000).rounded())),
                       String(window.lowerBound),String(window.upperBound),String(macCount),String(phoneCount)]
             for (i,s) in links.enumerated() {
-                var row=base+[i<4 ? "mac":"phone",i%2==0 ? "right":"left",i%4<2 ? "thigh":"shin"]
+                var row=base+[i<4 ? "mac":"phone",i%2==0 ? "right":"left",names[i%4/2]]
                 row+=[String(s.missing),String(s.missingTime),String(s.over45),String(s.over45Time),String(s.over90)]
                 row+=s.angle.fields
                 row+=[String(s.unlocated),String(s.pairs),String(s.ties)]

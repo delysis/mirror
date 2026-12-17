@@ -247,9 +247,9 @@ struct PoseMap {
 
 struct Rig {
     var limbGaps = [Float](repeating: 0, count: 12)
-    // Parent-local thigh/shin priors, separate from drawable transforms.
-    typealias LegLimit = (rotation:simd_quatf, age:Float)
-    var hiddenLegs = [Int:LegLimit]()
+    // Parent-local limb rotations, separate from drawable transforms.
+    typealias LinkLimit = (rotation:simd_quatf, age:Float)
+    var hiddenLinks = [Int:LinkLimit]()
     var handAge = V2(repeating: .infinity)
     static let count=175
     var transforms=Array(repeating:Bone(),count:Rig.count)
