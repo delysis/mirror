@@ -27,7 +27,7 @@ func checkHinge() {
         let side=ScanChecks.fixture(yaw:sign * .pi/2,shoulders:span)
         let pivot=V2(640,153+1.5*span)
         var tick=0
-        func step(_ pitch:Float=0,missing:Bool=false) {
+        func step(_ pitch:Float=0,missing:Bool=false,corrupt:Bool=false) {
             tick+=1
             let t=Double(tick)/30
             let theta=sign*pitch
@@ -37,7 +37,12 @@ func checkHinge() {
                 for name in ["right_shoulder","left_shoulder","left_hip","right_hip"] {
                     let j=side.joints[name]!
                     let d=V2(Float(j.x)*1280,Float(j.y)*720)-pivot
-                    let point=pivot+d*cos(theta)+perpendicular(d)*sin(theta)
+                    var point=pivot+d*cos(theta)+perpendicular(d)*sin(theta)
+                    // Fabricate a broad, displaced shoulder line along the
+                    // spine while the other detector sees only the eyes.
+                    if corrupt && name.hasSuffix("shoulder") {
+                        point+=span*V2(name.hasPrefix("left") ? 0.36:-0.36,0.48)
+                    }
                     joints[name]=Landmark(x:Double(point.x)/1280,y:Double(point.y)/720,confidence:0.96)
                 }
             }
@@ -67,6 +72,22 @@ func checkHinge() {
         print("Profile hinge",sign,"holding frames",held,"max lateral",sideways,"pitch",deep)
         precondition(held>=30 && sideways<0.05 && abs(deep-target)<0.06,
                      "Profile bend became front roll when the front body went missing")
+        var twist:Float=0,bend:Float=0
+        for n in 1...95 {
+            let angle=target*max(0,min(1,Float(min(n,81-n))/25))
+            step(angle,missing:n<=80,corrupt:(35...50).contains(n))
+            guard let profile=phone.exposure(using:mac).rig else {fatalError("Lost profile during conflict")}
+            let undo=simd_quatf(angle:sign * .pi/2,axis:CameraPoint(0,1,0))
+            let q=undo*profile.transforms[0].orientation(profile.scale)
+            let axis=q.act(CameraPoint(0,0,1))
+            if (32...55).contains(n) {
+                twist=max(twist,acos(clipped(q.act(CameraPoint(1,0,0)).x,-1,1)))
+                bend=max(bend,abs(atan2(-axis.z,-axis.y)-target))
+            }
+            if n==95 {precondition(-axis.y>0.99,"Stuck after bad shoulders")}
+        }
+        print("Conflicting profile",sign,"twist and bend error degrees",twist*180/Float.pi,bend*180/Float.pi)
+        precondition(twist<0.25 && bend<0.25,"A bad profile line twisted the chest")
     }
 }
 

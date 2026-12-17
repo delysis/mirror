@@ -390,7 +390,7 @@ private extension LimbViews {
     // Keep both roots until the whole bend can be evaluated.
     func legTargets(_ name:String,hip:CameraPoint,thigh:Float,shin:Float,lateral:CameraPoint,
                     localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?,
-                    allowProfile:Bool)
+                    oppositeAnkle:CameraPoint?,allowProfile:Bool)
                     ->(knee:CameraPoint,ankle:CameraPoint?)? {
         let lone=confidence(name+"ankle") == .zero
         guard projection != nil || (lone && lastKnee==nil && single?.phone==false) else {return nil}
@@ -525,6 +525,22 @@ private extension LimbViews {
         let seen=kneeSupport+confidence(name+"ankle")
         let alignment=seen.y==0 ? lateral.z:s*lateral.x+c*lateral.z
         let travelScale:Float=seen.min()==0 && abs(alignment)<0.55 ? 0.30*thigh:.infinity
+        // A knee crossing tangency can reverse both links in depth while
+        // fitting every frontal pixel. If the shin and opposite ankle
+        // were level, check whether that ankle's new ray still agrees.
+        // Use its height only to rank candidates, capped at the travel cost.
+        let level:Float? = {
+            let peer=name=="left_" ? "right_ankle":"left_ankle"
+            let tolerance=0.10*shin
+            guard seen.y==0,travelScale.isFinite,kneeSupport.x>0.5,confidence(name+"ankle").x>0.5,
+                  let lastAnkle,let lastKnee,abs(lastKnee.y-lastAnkle.y)<tolerance,
+                  let oppositeAnkle,abs(oppositeAnkle.y-lastAnkle.y)<tolerance,
+                  let projection,let p=pixel(front,peer) else {return nil}
+            let (origin,ray)=projection.ray(pixel:p,side:false)
+            let point=atDepth(oppositeAnkle,origin:origin,ray:ray,phone:false)
+            guard simd_distance(point,oppositeAnkle)<tolerance else {return nil}
+            return point.y
+        }()
         var best:(CameraPoint,CameraPoint)?,cost=Float.infinity
         for (knee,kneeCost) in knees {
             let a=knee-hip
@@ -552,7 +568,8 @@ private extension LimbViews {
                     let swing=simd_distance(b,lastAnkle-lastKnee)
                     if swing>travelScale {distance+=travelScale*log(swing/travelScale)}
                 }
-                let score=kneeCost+footCost+0.15*distance+0.45*across+300*max(0,-0.08-bend)
+                let heightCost=level.map{min(abs(ankle.y-$0),0.15*travelScale)} ?? 0
+                let score=kneeCost+footCost+0.15*distance+0.45*across+300*max(0,-0.08-bend)+heightCost
                 if score<cost {best=(knee,ankle);cost=score}
             }
         }
@@ -852,6 +869,7 @@ extension Rig {
                 let lastKnee=thigh.map{start+$0}
                 if let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
                     lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle,
+                    oppositeAnkle:swapped ? nil:offset(19-i,EndAtlas.ankle[1-i]).map{start+$0},
                     allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle

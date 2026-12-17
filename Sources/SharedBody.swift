@@ -367,6 +367,29 @@ struct SharedBody {
         return valid(base+limited(valid(v)-base,travel))
     }
 
+    // Rotating a monocular chest to match the spine leaves rotation
+    // *around* the spine unconstrained. For an oblique hinge, solve both
+    // directions in one frame. A common range error scales both lengths,
+    // so compare their ratio with the scan before accepting the frame.
+    private static func pairedBend(_ front:BodyAxes,_ side:BodyAxes,_ projection:PairedProjection,
+                                   ratio:Float,prior:simd_quatf?)->simd_quatf? {
+        guard min(front.chest.quality,side.chest.quality,front.hip.quality,side.hip.quality)>0.5,
+              let a=front.chest.middle,let b=side.chest.middle,
+              let u=front.chest.line,let v=side.chest.line,
+              let h=front.hip.middle,let k=side.hip.middle,
+              let right=projection.locate(a-u*0.5,b-v*0.5),
+              let left=projection.locate(a+u*0.5,b+v*0.5),
+              let hips=projection.locate(h,k) else {return nil}
+        let shoulders=left-right,spine=(left+right)*0.5-hips
+        let width=simd_length(shoulders),length=simd_length(spine)
+        guard (200...510).contains(width),abs(length/(width*ratio)-1)<0.21 else {return nil}
+        let x=shoulders/width,up=spine/length
+        guard abs(simd_dot(x,up))<0.20,up.y > -0.94 else {return nil}
+        if let prior,simd_dot(x,prior.act(CameraPoint(1,0,0)))<0 {return nil}
+        let y=simd_normalize(simd_cross(up,x))
+        return simd_quatf(simd_float3x3(columns:(x,y,simd_cross(x,y))))
+    }
+
     init?(_ main:Rig,_ side:Rig,front:PoseFrame,other:PoseFrame,
           frontBody:Bool,sideBody:Bool,offset:Float,head:PairedHead?,
           plate:Plate,shape:ScanShape?,headFactor:Float,trim:Trim,
@@ -397,7 +420,8 @@ struct SharedBody {
         // flank across opposite labels. Keep that same frame's original
         // shoulder-to-hip direction for pitch only. Limb identities and
         // left/right heading still come from the shared assignment.
-        var profile=BodyAxes(other)
+        let sideAxes=BodyAxes(other)
+        var profile=sideAxes
         if let rawProfile,rawProfile.time==other.time,profile.profileChord(offset)==nil {
             profile=rawProfile
         }
@@ -462,6 +486,15 @@ struct SharedBody {
                 }
             }
         }
+        // Do not let the same rejected shoulder line drive pitch through
+        // its midpoint. Bridge a short conflict up to the rig's continuity
+        // horizon, keeping the timestamp of the last supported observation.
+        if hinge==nil,axes.chest.line==nil,!profile.reliableProfile(offset,span:side.scale*320),
+           let prior=previous?.bend,(0...0.65).contains(stamp-prior.time) {
+            hinge=prior.axis
+            bend=prior
+            constrainedBend=true
+        }
         // A signed profile with shoulders below the hips, or two deep
         // frontal roots, rules out the upright local solution. Keep chest
         // and pelvis on the same measured chord before the motion limits.
@@ -477,13 +510,17 @@ struct SharedBody {
         let projection=(frontBody || cropAnchor) && sideBody && onlyPhone==nil ?
             PairedProjection(front,other,offset:offset,mac:left.calibrated,phone:right.calibrated,
                              supportedCrop:cropAnchor):nil
-        if let roll {
+        let pairedBend=projection.flatMap {Self.pairedBend(axes,sideAxes,$0,ratio:ratio,prior:priorChest)}
+        if let pairedBend {
+            observedChest=pairedBend
+            hinge=pairedBend.act(CameraPoint(0,0,1))
+        } else if let roll {
             let up=observedChest.act(CameraPoint(0,0,1))
             if up.y < -0.70 {
                 observedChest=simd_quatf(angle:roll-atan2(up.x,-up.y),axis:CameraPoint(0,0,1))*observedChest
             }
         }
-        if let hinge {
+        if pairedBend==nil,let hinge {
             let up=observedChest.act(CameraPoint(0,0,1))
             let weight=useChord ? 1:clipped((abs(hinge.z)-0.44)/0.26,0,1)
             let swing=simd_quatf(from:up,to:hinge)
@@ -518,18 +555,20 @@ struct SharedBody {
         let ha=hipWeight(front,qa),hb=hipWeight(other,qb)
         let pa=a.transforms[130].camera(hip,1),pb=b.transforms[130].camera(hip,1)
         var measured=ha+hb>0 ? Self.locate(pa,pb,offset,ha,hb):primary.transforms[130].camera(hip,1)
-        if roll != nil && ha==0 {
-            // Only the depth along the surviving camera ray is unknown.
+        if ha==0 && (roll != nil || hb>0 && profile.profileChord(offset) != nil) {
+            // A profile alone cannot locate the pelvis along the phone
+            // axis. Match the chest's predicted lateral displacement
+            // while preserving both measured phone coordinates.
             let ray=CameraPoint(sin(offset),0,cos(offset))
             let expected=chestQ.act(CameraPoint(0,0,-504*length))
-            measured+=ray*simd_dot(expected-measured,ray)
+            measured+=ray*((expected.x-measured.x)/ray.x)
         }
         if let projection,let l=BodyAxes(front).hip.middle,let r=BodyAxes(other).hip.middle,
            let stereo=projection.locate(l,r),abs(simd_length(stereo)/(504*length)-1)<0.16 {
             measured+=(stereo-measured)*0.7
         }
         if let hinge {
-            let weight=useChord ? 1:clipped((abs(hinge.z)-0.5)/0.36,0,1)
+            let weight=useChord || pairedBend != nil ? 1:clipped((abs(hinge.z)-0.5)/0.36,0,1)
             measured+=(-hinge*(504*length)-measured)*weight
         }
         let priorCenter=old.map { $0.transforms[0].orientation(1).inverse.act($0.transforms[130].camera(hip,1)) }

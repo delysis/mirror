@@ -884,14 +884,19 @@ final class Session:ObservableObject {
             let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
             let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
             tracked=axes.registered(f,tracked,ratio:ratio,yaw:yaw)
-            // A noisy heading can disqualify the only visible flank. If
-            // the Mac still sees a level frontal pair, retry a deep bend
-            // in the calibrated side view. Never replace a live fit.
+            // A noisy heading can disqualify the only visible flank. A
+            // close frontal face can corroborate the calibrated side view
+            // through a shoulder crop and the return from a deep bend.
+            // The flank still supplies the direction. Never replace a live fit.
             if isPhone,concurrent,tracked?.bridging != false,let other,
-               let line=BodyAxes(other.frame).chest.line,line.x>35,abs(line.y)<0.28*line.x,
-               let chord=axes.profileChord(offset),
-               abs(chord.top.x-chord.bottom.x)>0.56*simd_distance(chord.top,chord.bottom) {
-                tracked=axes.registered(f,tracked,ratio:ratio,yaw:offset)
+               let chord=axes.profileChord(offset) {
+                let front=BodyAxes(other.frame),d=chord.top-chord.bottom
+                let level=front.chest.line.map{$0.x>35 && abs($0.y)<0.28*$0.x} ?? false
+                let close=front.hip.middle==nil && (front.faceSpan ?? 0)>front.minimumSpan &&
+                    (other.frame.face.map{abs($0.leftEye.y-$0.rightEye.y)<0.25*($0.leftEye.x-$0.rightEye.x)} ?? false)
+                if close || (level && abs(d.x)>0.56*simd_length(d)) {
+                    tracked=axes.registered(f,tracked,ratio:ratio,yaw:offset)
+                }
             }
             if !isPhone,concurrent,let other,
                let span=axes.hingeSpan(profile:BodyAxes(other.frame),offset:offset) {
@@ -909,6 +914,12 @@ final class Session:ObservableObject {
             tracked=base.fusion.constrain(local,axes,other:BodyAxes(other.frame),
                                          second:second,phone:isPhone,ratio:ratio,
                                          confirmedCrop:stability.confirmedCrop)
+        }
+        if let offset,base?.progress==nil,let other,concurrent {
+            let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
+            let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
+            tracked=axes.obliqueFold(f,BodyAxes(other.frame),ratio:ratio,yaw:yaw,offset:offset,phone:isPhone,
+                                     local:tracked,prior:match?.fit,elapsed:f.time-(match?.frame.time ?? f.time))
         }
         if isPhone,let sensors=front?.room,let role=sensors.primary,let local=tracked,
            front?.progress==nil {

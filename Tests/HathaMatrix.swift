@@ -125,7 +125,14 @@ extension HathaChecks {
             if only != nil {
                 try result.csv.write(to:folder.appendingPathComponent(label+".csv"),atomically:true,encoding:.utf8)
             }
-            if test.name.isEmpty {result.validate(test.path)}
+            if test.name.isEmpty {
+                result.validate(test.path)
+                // Both depths agree in the frontal image during this plank
+                // transition. Check both legs of the chain in world space.
+                if test.path == .moving && test.phoneLead==base.phoneLead {
+                    result.validateWindow(332...342,["left_knee","left_ankle"],under:150)
+                }
+            }
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")

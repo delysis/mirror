@@ -507,3 +507,44 @@ The [per-tier comparison](hatha-v21.10.csv) includes three repeated seeds and on
 Both versions rejected 31 of 552 trials and scored 900,432 frames. Missing joint samples went from 909,806 to 908,520. Samples without a world position, including lost camera anchors, went from 1,019,058 to 1,017,782. The CSV separates self-visible, partner-only and hidden samples for each lens. No camera input or personal recordings were used.
 
 The mean p95 scale error was unchanged at 11.00% on repeats and 12.23% on the withheld seed. Neither build detached a link or reported a crossing of the fitted rib proxy. The largest increase in a course maximum was the right ankle in seed 3121709, mac-center-phone-main24-l-stress. The peak went from 489 mm at frame 1377 to 597 mm at frame 1571. Preserve both windows in the next comparison.
+
+## Mirror 21.11 — keeping the chest oriented during a forward bend
+
+A tilted shoulder line and a sloping spine are separate errors. In a paired fold, both views could agree to within 0.05° while placing the shoulders more than 34° off their known direction. The same error occurred after a six-angle Sweep ended with a hips warning and when the replay skipped Sweep entirely. This isolates a tracking failure independent of calibration completion. The tests do not identify which landmarks were lost in a particular live frame.
+
+The solver now accounts for the viewing direction at each measured joint pair. With enough evidence, it reconstructs the shoulder line and the direction toward the hips together, then applies the usual motion limits to the resulting chest orientation. When the Mac sees only part of the torso, the profile can still supply the direction of the bend. The solver keeps the unobserved lateral displacement consistent with that bend. During a deep fold, the two projected body axes together provide a scale estimate even when the projected height approaches zero.
+
+### Simulated movements
+
+Run `scripts/test-render.sh` for the permanent checks. The paired reach tests place the phone on either side at 65°, 74°, 90° and 103°. They vary the timing of the crop and the shoulder errors, with a 10 or 38 ms offset between exposures. The Mac loses the hips and may see a narrow shoulder pair, then one shoulder. The phone loses the far shoulder and in some runs one hip. Two controls use real 62° turns with the face remaining toward the Mac.
+
+The comparison uses the 21.10 solver and the new fixtures, with failure reporting in place of early termination for that baseline. A missing view counts as a missing pair. Angular and pixel maxima include only available measurements. The oblique tests cover five bends per side from 73° to 120°, with and without a failed Sweep. The settled measurements and the full motion have separate checks.
+
+| Replay and measure | 21.10 | 21.11 |
+| --- | ---: | ---: |
+| Twelve cropped reaches, missing frame pairs out of 1,404 | 174 | 0 |
+| Largest lateral step of a Mac spine guide point, 1280 × 720 | 43.6 px | 6.9 px |
+| Largest chest transverse axis error during the reaches | 74.6° | 4.0° |
+| Largest error in the phone's projected spine direction | 111.5° | 12.5° |
+| Largest held or recovered error in the two real turns | 3.0° | 2.4° |
+| Four off-axis bends, largest false shoulder roll | 88.2° | 4.5° |
+| Twenty oblique bends, missing frame pairs out of 1,900 | 252 | 0 |
+| Largest settled oblique shoulder axis error | 34.3° | 3.8° |
+| Largest settled oblique spine axis error | 50.9° | 3.8° |
+
+An additional asynchronous fold places the phone at −112° and samples its pose 31 ms earlier. Even with all four torso landmarks visible, a prototype lost 33 consecutive phone fits. Its first recovery jumped 15.2% in scale. The final check requires the paired view and both local fits at every tick, with less than a 10% step after accounting for actual travel toward each lens.
+
+During the moving-camera plank transition, a knee and ankle could each project to the right Mac pixels on the wrong side of their depth ambiguity. In a near-level pose the other ankle can help choose between those solutions if its current ray still supports the previous position. The new regression bounds both joint errors in both views through frames 332–342.
+
+### Generalization and limits
+
+Two exploratory sweeps used 135 and 153 combinations of heading, camera separation and depth of fold. The second varied camera range and image offsets and advanced the mannequin separately at each exposure. All 288 kept both fits. The peak settled direction error across the two chest axes was 11.9°. During motion the superior axis still missed by as much as 24.2°, and the largest single scale step after removing real depth change was 14.7%. The specific −112° regression above now peaks at 8.1%. A held pose alone is a weak test of stability.
+
+The [matched comparison](hatha-v21.11.csv) uses the four 21.10 configurations again. The fourth was held out in 21.10. All four are known inputs for this release. Both builds rejected 31 of 552 trials and scored 900,432 frames. No detached leg chains were recorded. A missing observation or chain is scored separately. The timing checks cover 198 variations in the leg and recovery tests.
+
+| Cases | World joints within 100 mm | Mean p95 chest error | Mean p95 step error |
+| --- | ---: | ---: | ---: |
+| Three repeated seeds | 74.18 → 74.51% | 7.10 → 7.07° | 17.92 → 17.98 mm |
+| Fourth configuration | 72.43 → 72.53% | 6.88 → 6.86° | 17.44 → 17.39 mm |
+
+The broad improvement is small. The far field trial `3121709 mac-1080-phone-sensor26-r-field` regressed from 47.42% to 30.22% of joints within 100 mm. Its p95 chest orientation error remained 27.1°, while the p95 chest position error rose from 79.5 to 93.4 mm. Disabling the camera bearing correction for both joint pairs restored 47.42% on this input. Disabling it only for the hips left the score at 30.22%. The unresolved case is how to weight the shoulder correction when the view is distant and heavily occluded. These tests start with simulated observations. A live detector can make different errors.
