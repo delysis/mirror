@@ -182,3 +182,34 @@ The six seeds were 21, 22, 23, 20261217, [20261218](hatha-v21.2-seed-20261218.cs
 Among the 775 completed trials, the peak knee error improved in 22 and increased in one by 17.5 mm. World hit rates improved in 105 and dropped in 24. The largest drop was 0.68 percentage points in seed 23, `mac-720-phone-sensor26-r-field`. Whole-frame accuracy there fell from 11.16% to 7.64%. The longest miss in seed 22, `mac-1080-phone-crop-l-stress`, grew from 10.5 to 12.6 seconds. Planted-ankle peaks, scale and hip-axis percentiles were unchanged. The largest planted step was still 641 mm. The largest velocity error was 28.3 m/s.
 
 Each view had 386 proxy contacts. Every contact began with a socket inside the proxy. There were no additional inward entries. There were 967,856 joint samples per camera without recent detections on either feed. About 30.4% of those in the Mac rig and 29.2% in the phone rig passed the per-view check, compared with 85.0% and 82.0% when detected locally. These percentages pool samples and use the rounded per-trial rates. No displayed frame exceeded 100 ms in these trials. Stale-image rejection has a separate synthetic check.
+
+## Mirror 21.3 results
+
+### When one ankle returns first
+
+In seed 20261218, `mac-1080-phone-sensor26-r-stress`, the Mac saw the left ankle before either feed recovered that knee. The ordinary monocular leg needed a local hip and omitted the entire chain. Its later depth guess folded the leg toward the chest. That guess then influenced the next frame.
+
+A single ankle pixel leaves many possible depths. When neither a previous knee nor a local ankle fit survives, Mirror can now use a second clue. Both cameras must see the opposite knee and ankle within 50 ms of each other. The missing leg must be farther from the camera that lost the ankle. The tracker finds the depth along the observed ankle ray that best explains a roughly parallel stance, bounded by the two link lengths. It checks the implied foot separation in both views and whether the visible shin can reach the other ankle. This is an initialization estimate. Similar projections can still conceal an asymmetric pose.
+
+Two counterexamples changed the implementation. A straight-leg fallback put a real crouch 647 mm off at the knee. A later version accepted a single profile ankle outlier and kept a roughly 300 mm error for 25 ticks. [Mirrored controls](../Tests/LegContinuityChecks.swift) now exercise a crouch, a raised foot, timing disagreement and both signs of a false ankle observation. In the clean paired crouch, both joints returned within 1 mm. The tracker rejected both corrupted observations, then recovered on the following tick. Without opposite-leg evidence the local crouch stayed within 78 mm.
+
+| Frame 577, left ankle | 21.2 world error | 21.3 world error | 21.2 image error | 21.3 image error |
+| --- | ---: | ---: | ---: | ---: |
+| Mac | 1,755 mm | 345 mm | 20.6 px | 1.9 px |
+| Phone | 1,767 mm | 418 mm | 596.6 px | 138.2 px |
+
+Across frames 542–585, each joint had 48 of 88 locatable observations in 21.2 and all 88 in 21.3. Peak knee error fell from 1,035 to 299 mm and peak ankle error from 1,767 to 430 mm. [The test](../Tests/HathaMatrix.swift) requires every sample in both views. Neither version located the ankle on frames 586–620. With field enrollment, frame 577 still missed by 611 mm and 602 mm. A close match in one image remains weak evidence of correct depth.
+
+### Matched trials and tradeoffs
+
+The 21.2 and 21.3 matrices used seeds 21, 22, 23, 20261217, 20261218, 3121709, 172313 and 214137. The last two add new camera, build and clothing combinations on the existing motion. Repeated controls are included. Each version attempted 1,104 trials with 75 rejected scans and 1,776,528 scored frames. No active link detached. The 100 mm world hit rate stayed at 98.74% for standard pairings. Difficult pairings averaged 58.69% with clean enrollment and 42.29% with field enrollment. These are camera-free simulations using projected landmarks and synthetic silhouettes.
+
+[Joint-level comparisons](hatha-v21.3-joints.csv) cover the 13 trials whose reported metrics changed. There were 872 newly located joint observations and none lost. Only 304 of those additions landed within 100 mm and 15 were at least 400 mm off. Across new and previously located samples, 340 observations entered the 100 mm band and 10 left it. All ten losses occurred at frames 916–919 in seed 172313, `mac-center-phone-sensor26-r-field`. On the original low cobra trial the right knee in the Mac view got 193 mm worse at frame 588. The planted-step and peak velocity metrics stayed unchanged. Residual errors include a 1,522 mm right ankle miss at frame 1328 of the field variant, when the phone still saw the ankle, and a 1,388 mm knee miss after a tracking gap in seed 214137, `mac-720-phone-crop-r-field`, frame 582.
+
+To audit one changed trial, run the same named case for each build in separate output directories and pass the two per-joint files to the comparison tool. It checks the ground truth and evidence on each row. A recovered sample has a new world position. A hit has less than 100 mm of world error. Peak increase uses only samples locatable in both builds.
+
+```sh
+trial=mac-1080-phone-sensor26-r-stress
+trace=hatha-20261218/$trial/$trial.csv
+python3 scripts/compare-joints.py "build/before/$trace" "build/after/$trace"
+```

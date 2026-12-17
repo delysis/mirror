@@ -130,6 +130,93 @@ func checkLegContinuity() {
     precondition(missing==0 && detached==0 && error.max()<55,"Leg continuity")
     checkLegCrop(image!,crossing:false)
     checkLegCrop(image!,crossing:true)
+    for support in LegSupport.allCases {checkBentLegReturn(image!,support:support)}
+}
+
+private enum LegSupport:CaseIterable {
+    case local, parallel, split, delayed, longShin, shortShin
+    var outlier:Bool {self == .longShin || self == .shortShin}
+}
+
+// A crouch puts the hip and ankle at the same depth. The profile can
+// lose its ankle to occlusion even though both full-reach solutions of
+// the frontal ray are inside the image. Neither proves a straight leg.
+private func checkBentLegReturn(_ image:CVPixelBuffer,support:LegSupport) {
+    let paired=support != .local
+    typealias P=CameraPoint
+    let size=V2(1280,720),center=size*0.5,focal:Float=910,range:Float=2600
+    let optics=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
+    let k=focal/range
+    var worst=V2.zero
+    for i in 0...1 {
+        let s:Float=i==0 ? -1:1,name=i==0 ? "right_":"left_",offset=s*Float.pi/2
+        let root=P(s*87,-80,811),mid=P(s*73,-82,374),end=EndAtlas.ankle[i]
+        let hip=P(s*87,0,504),span:Float=470,ankle=hip+P(0,span,0)
+        let a=simd_distance(root,mid),b=simd_distance(mid,end)
+        let y=(a*a-b*b+span*span)/(2*span)
+        let knee=hip+P(0,y,-sqrt(a*a-y*y))
+        var previous:SharedBody?
+        for tick in 0...(support.outlier ? 25:1) {
+            func lens(_ phone:Bool)->(Rig,PoseFrame) {
+                let yaw=phone ? offset:0
+                let rotate=simd_quatf(angle:-yaw,axis:P(0,1,0))
+                let origin=P(center.x,center.y,0)
+                var rig=Rig(scale:k),joints=[String:Landmark]()
+                func mark(_ key:String,_ point:P) {
+                    let p=rotate.act(point)
+                    let uv=(center+V2(p.x,p.y)*(focal/(range+p.z)))/size
+                    precondition(uv.min()>0 && uv.max()<1)
+                    joints[key]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:0.95)
+                }
+                for sign:Float in [-1,1] {
+                    let key=sign<0 ? "right_":"left_"
+                    mark(key+"shoulder",P(160*sign,0,0))
+                    if !paired || key != name {mark(key+"hip",P(87*sign,0,504))}
+                    if paired && key != name {
+                        let reflect=P(-1,1,1)
+                        mark(key+"knee",knee*reflect)
+                        let bad=phone && tick==1 && support.outlier
+                        let error:Float = support == .longShin ? 300:-300
+                        mark(key+"ankle",ankle*reflect+P(0,0,bad ? error:0))
+                    }
+                }
+                // The torso is known. Start without any leg history, then
+                // return just the ankle. Without a local hip, an old or
+                // displaced opposite ankle cannot supply its depth.
+                rig.transforms[0]=Bone.basis(rotate*Bone.rotation(0,0,.pi/2),P(repeating:k),
+                    pivot:P(0,-77,1315),target:origin,scale:k)
+                rig.transforms[130]=Bone.basis(rotate*Bone.rotation(0,0,0.65),P(repeating:k),
+                    pivot:root,target:origin+rotate.act(hip)*k,scale:k)
+                if tick>0 && !phone {
+                    mark(name+"ankle",support == .split ? ankle-P(0,180,0):ankle)
+                    rig.leg(PoseMap(frameSize:size,joints:joints),i,s,yaw)
+                }
+                let skew:Double=phone && support == .delayed ? 0.080:0
+                return (rig,PoseFrame(pixelBuffer:image,time:Double(tick)/30+skew,personCount:1,
+                                      joints:joints,optics:optics))
+            }
+            let (mac,front)=lens(false),(phone,side)=lens(true)
+            guard let body=SharedBody(mac,phone,front:front,other:side,frontBody:true,sideBody:true,
+                    offset:offset,head:nil,plate:.bones,shape:nil,headFactor:1,trim:Trim(),previous:previous)
+            else {fatalError("Lost bent leg model")}
+            previous=body
+            let t=body.view(phone:false).transforms,upper=t[16+i],lower=t[18+i]
+            if tick==0 || support == .split || support == .delayed || (tick==1 && support.outlier) {
+                precondition(!upper.active && !lower.active,"Copied an incompatible opposite leg")
+                continue
+            }
+            let start=upper.camera(root,k)
+            precondition(upper.active && lower.active && simd_distance(start,t[130].camera(root,k))<0.01 &&
+                         simd_distance(upper.camera(mid,k),lower.camera(mid,k))<0.01,"Disconnected leg")
+            let e=V2(simd_distance((upper.camera(mid,k)-start)/k,knee-hip),
+                     simd_distance((lower.camera(end,k)-start)/k,ankle-hip))
+            worst=simd_max(worst,e)
+        }
+    }
+    if support == .split || support == .delayed {return}
+    if paired {precondition(worst.max()<2,"Bilateral return lost depth")}
+    print("Bent leg return •",support,"peak knee and ankle errors",worst)
+    precondition(worst.max()<100,"An occluded knee became a straight leg")
 }
 
 /// The side camera crops the ankle, then both knee and ankle as the

@@ -96,6 +96,12 @@ extension HathaChecks {
                 precondition(result.worst.mm<1000,"Lost forward bend in \(test.label)")
                 if movingCrop {result.validateKnees(test.label)}
             }
+            if seed==20261218 && test.label=="mac-1080-phone-sensor26-r-stress" {
+                // The Mac recovered an ankle before either camera saw
+                // the knee. A reversed depth survived the next 40 frames.
+                result.validateWindow(542...585,["left_knee"],under:350)
+                result.validateWindow(542...585,["left_ankle"],under:500)
+            }
             if seed==20261217 && test.label=="mac-720-phone-crop-l-field" {
                 // Low cobra to tabletop. Both knees must recover as the
                 // profile returns. The later lunge used to invert the shin.

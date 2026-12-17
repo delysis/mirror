@@ -292,6 +292,55 @@ private struct LimbViews {
 }
 
 private extension LimbViews {
+    // After a long dropout a single ankle ray has no depth. If the legs
+    // overlap in the profile and both feet have the expected separation
+    // in the other view, use the visible foot as a one-frame depth prior.
+    // Minimize distance to its ray over the reachable interval. A bent
+    // knee can place the solution anywhere between the two endpoints.
+    func ankleReturn(_ i:Int,hip:CameraPoint,span:CameraPoint,reach:Float,shin:Float)->CameraPoint? {
+        let own=i==0 ? "right_":"left_",other=i==0 ? "left_":"right_"
+        let q=confidence(own+"ankle")
+        guard let projection,q.min()==0,q.max()>=0.5,abs(front.time-side.time)<=0.05,
+              confidence(other+"ankle").min()>=0.5,confidence(other+"knee").min()>=0.5 else {return nil}
+        let phone=q.x==0
+        func pixel(_ frame:PoseFrame,_ key:String)->V2? {
+            guard let p=frame.joints[key] else {return nil}
+            return V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
+        }
+        guard let foot=pixel(phone ? side:front,own+"ankle"),
+              let ankleA=pixel(front,other+"ankle"),let ankleB=pixel(side,other+"ankle"),
+              let kneeA=pixel(front,other+"knee"),let kneeB=pixel(side,other+"knee") else {return nil}
+        // One bad partner observation could otherwise seed the entire
+        // dropout. Check the shin in 3D whenever stereo is well conditioned.
+        if let ankle=projection.locate(ankleA,ankleB),let knee=projection.locate(kneeA,kneeB),
+           !(0.55...1.45).contains(simd_distance(ankle,knee)/shin) {return nil}
+        let (o,d)=projection.ray(pixel:foot,side:phone)
+        let (a,u)=projection.ray(pixel:phone ? ankleB:ankleA,side:phone)
+        let (b,v)=projection.ray(pixel:phone ? ankleA:ankleB,side:!phone)
+        // The lost ankle must be on the far side of the other leg.
+        guard simd_dot(span,v)>0.5*simd_length(span) else {return nil}
+        let mid=o+d*simd_dot(hip-o,d)
+        let r2=reach*reach-simd_distance_squared(mid,hip)
+        guard r2>0 else {return nil}
+        // Remove components parallel to the profile sightline before
+        // minimizing. Reject nearly parallel rays and inconsistent spans.
+        let axis=d-v*simd_dot(d,v)
+        let length2=simd_length_squared(axis)
+        guard length2>0.25 else {return nil}
+        let t=simd_dot(b+span-mid,axis)/length2
+        let radius=sqrt(r2)
+        let ankle=mid+d*clipped(t,-radius,radius)
+        let expected=ankle-span
+        guard simd_length(simd_cross(expected-a,u))<0.3*simd_length(span),
+              simd_length(simd_cross(expected-b,v))<0.35*reach else {return nil}
+        // Even without triangulation, the visible shin must reach the
+        // partner ankle at some depth on the observed profile knee ray.
+        let mate=b+v*simd_dot(expected-b,v)
+        let (k,w)=projection.ray(pixel:phone ? kneeA:kneeB,side:!phone)
+        guard simd_length(simd_cross(mate-k,w))<1.25*shin else {return nil}
+        return ankle
+    }
+
     // A cropped knee or ankle still constrains a ray. Intersect that
     // ray with the sphere swept out by its fixed-length parent link.
     // Keep both roots until the whole bend can be evaluated.
@@ -621,6 +670,10 @@ extension Rig {
                     lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle) {
                     middle=solve.knee
                     tip=solve.ankle
+                } else if !swapped,joint == .zero,thigh==nil,tip==nil,
+                          let recovered=views.ankleReturn(i,hip:start,
+                              span:start-transforms[130].camera(root*CameraPoint(-1,1,1),1),reach:a+b,shin:b) {
+                    tip=recovered
                 } else {
                     middle=motion.legPoint(views,upper,mid,&joint,expected:lastKnee)
                     tip=motion.legPoint(views,lower,end,&distal,expected:lastAnkle)
