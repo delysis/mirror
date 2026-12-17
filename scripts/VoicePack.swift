@@ -8,13 +8,19 @@ import Foundation
     }
 
     static func main() throws {
-        let cues=Cue.score+Cue.breastplate
-        let args=CommandLine.arguments
+        var args=CommandLine.arguments
+        let sweep=args.dropFirst().first=="--sweep"
+        if sweep {args.remove(at:1)}
+        let cues=sweep ? SweepCue.allCases.map {Cue(.room,"Sweep",$0.rawValue,5)}:Cue.score+Cue.breastplate
+        if sweep {
+            let manifest=try String(contentsOfFile:"Resources/Sweep.txt",encoding:.utf8)
+            guard manifest.split(separator:"\n").map(String.init)==cues.map({$0.text}) else {fail("Sweep cue list mismatch")}
+        }
         if args.count==2,args[1]=="--lines" {
             for cue in cues {print(cue.text)}
             return
         }
-        guard (2...3).contains(args.count) else {fail("Usage: VoicePack --lines | source [destination]")}
+        guard (2...3).contains(args.count) else {fail("Usage: VoicePack [--sweep] --lines | source [destination]")}
         let source=URL(fileURLWithPath:args[1],isDirectory:true)
         let fm=FileManager.default
         var clips=Set<String>()

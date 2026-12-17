@@ -12,13 +12,13 @@ Use macOS 14 or later with Xcode and its Metal toolchain installed.
 git clone https://github.com/delysis/mirror.git
 cd mirror
 ./scripts/build.sh
-open "build/Transparency Mirror 13.app"
+open "build/Transparency Mirror 14.app"
 ```
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.
 
-- **U** adds an iPhone [second angle](docs/guide.md#second-angle) through Continuity Camera. **C** starts or stops both views. Keep facing the Mac for a paired scan. A link in the guide strip means both views share chest and pelvic rotation.
-- **Shift K** starts [Sweep](docs/guide.md#sweep) after the paired scan. Turn your whole body slowly each way, then face the Mac. Both views use the fitted torso sections. See [how the fit works](docs/mannequin.md).
+- **U** adds an iPhone [second angle](docs/guide.md#second-angle) through Continuity Camera. **C** starts or stops both views. Keep facing the Mac for a paired scan. The link in **G** means both views project [one solved 3D pose](docs/paired-tracking.md#mirror-14).
+- **Shift K** starts [Sweep](docs/guide.md#sweep) after the paired scan. Follow the voice and seven targets through a slow turn each way, then face the Mac. **N** toggles Sweep audio. Both views use the fitted torso sections. See [how the fit works](docs/mannequin.md).
 - **J** pairs [Mirror Sensor](docs/sensors.md) with up to three phones. Each phone processes its own view. LiDAR adds distance measurements on supported models. Video is optional.
 - **D** opens the [standing check](docs/guide.md#standing). Compare **Level** across both views with **Shift** and **Rock** in profile. Use the arrows to explore how much effort it takes to stand comfortably.
 - **6** shows the skeleton. **G** compares detected landmarks with the fit and shows scale and rotation. **Space** freezes a frame.
@@ -41,7 +41,7 @@ Press **Space** at the first bad frame. Tap **V** to compare the underlying view
 
 ## Narration
 
-The 41 practice cues and 10 recitation cues use [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) and the stock Alba prompt. The bundled 24 kHz clips play through AVAudioPlayer. Playback needs no microphone, speech service or model inference. Each filename comes from the exact cue text. The build checks every clip against its slot in the score.
+The 20 sweep cues, 41 practice cues and 10 recitation cues use [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts) and the stock Alba prompt. The bundled 24 kHz clips play through AVAudioPlayer. Playback needs no microphone, speech service or model inference. Each filename comes from the exact cue text. The build checks every clip against its slot in the score.
 
 To generate a different local voice, install `uv` and `ffmpeg`. Model downloads are needed on a fresh machine. For a WAV prompt, use a voice you have permission to use and a Pocket TTS checkpoint with voice conditioning.
 
@@ -52,7 +52,7 @@ uv run --python 3.12 scripts/render-voice.py build/score.txt build/my-voice --vo
 MIRROR_VOICE_DIR=build/my-voice ./scripts/build.sh
 ```
 
-Omit `--voice` to regenerate Alba. Use `--offline` with cached model files. For a different take on one line, add `--only 29 --seed 23000`. The reference stays outside the app. The resulting app contains the generated speech. Keep custom packs in the ignored build directory.
+To replace the scan prompts, use `Resources/Sweep.txt` as the script and `MIRROR_SWEEP_DIR` for the generated directory. Omit `--voice` to regenerate Alba. Use `--offline` with cached model files. For a different take on one line, add `--only 29 --seed 23000`. The reference stays outside the app. The resulting app contains the generated speech. Keep custom packs in the ignored build directory.
 
 ## Tests
 

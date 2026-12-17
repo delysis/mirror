@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build="${1:-build}"
-app="$build/Transparency Mirror 13.app"
+app="$build/Transparency Mirror 14.app"
 bin="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$bin" "$res"
@@ -11,6 +11,7 @@ cp Resources/{Mirror.icns,mesh.bin,parts.json,Anatomy.txt,Voice.txt} "$res/"
 voice=$(mktemp -d "$build/voice.XXXXXXXX")
 trap 'rm -rf "$voice"' EXIT
 ./scripts/voice.sh "${MIRROR_VOICE_DIR:-Resources/Alba}" "$voice"
+build/VoicePack --sweep "${MIRROR_SWEEP_DIR:-Resources/Sweep}" "$voice"
 mkdir -p "$res/Narration"
 rsync -a --delete "$voice/" "$res/Narration/"
 chmod 755 "$res/Narration"

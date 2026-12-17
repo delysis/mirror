@@ -156,7 +156,7 @@ private struct CranialFit {
     /// Iteratively reweighted least squares with a bounded influence function.
     /// All residuals are in local millimetres, independent of sensor resolution.
     /// An 8 x 8 positive definite system is small enough to solve every frame.
-    func solve()->State {
+    func solve(fixedJaw:Bool)->State {
         var x=prior
         for _ in 0..<5 {
             let base=projected(x)
@@ -165,6 +165,8 @@ private struct CranialFit {
             var du=[State](repeating:.zero,count:base.count)
             var dv=du
             for j in 0..<8 {
+                // Keep the paired opening fixed while fitting local landmarks.
+                if fixedJaw && j==5 {rows[j][j]=1; continue}
                 let step:Float=j<6 ? 0.001:0.05
                 var shifted=x
                 shifted[j]+=step
@@ -201,7 +203,9 @@ private struct CranialFit {
             x[2]=clipped(x[2],prior[2]-0.22,prior[2]+0.22)
             x[3]=clipped(x[3],0.76,1.26)
             x[4]=clipped(x[4],max(0.76,x[3]*0.84),min(1.28,x[3]*1.22))
-            x[5]=opening<0.8 ? 0:clipped(x[5],max(0,prior[5]-0.095),min(0.61,prior[5]+0.095))
+            if !fixedJaw {
+                x[5]=opening<0.8 ? 0:clipped(x[5],max(0,prior[5]-0.095),min(0.61,prior[5]+0.095))
+            }
             x[6]=clipped(x[6],-5,5); x[7]=clipped(x[7],-5,5)
             if b.magnitudeLimit<0.0008 {break}
         }
@@ -286,9 +290,9 @@ extension Rig {
         }
     }
 
-    mutating func refineHead(_ m:PoseMap,_ p:Projection,_ headSize:Float,_ mask:Silhouette?,_ shape:ScanShape?=nil) {
+    mutating func refineHead(_ m:PoseMap,_ p:Projection,_ headSize:Float,_ mask:Silhouette?,_ shape:ScanShape?=nil,fixedJaw:Bool=false) {
         guard let fit=CranialFit(m,transforms[1],scale,shape) else {return}
-        let state=fit.solve()
+        let state=fit.solve(fixedJaw:fixedJaw)
         var skull=fit.build(state,headSize,scale)
         let eye=skull.point(-0.66,1517.74,y:-161.16)
         guard simd_distance(eye,fit.center)<fit.k*8,simd_distance(eye,p.origin)<scale*435 else {return}

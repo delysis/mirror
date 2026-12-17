@@ -77,6 +77,8 @@ import ImageIO
     static func main() throws {
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
+            checkPairedHead()
+            try BrainChecks.main()
             checkCropContinuity()
             checkTurnScan()
             checkSweepSession()
@@ -112,6 +114,9 @@ import ImageIO
         }
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
+        let portrait=pairedPortrait()
+        try save("paired-head-front",portrait.0,540,620)
+        try save("paired-head-profile",portrait.1,540,620)
         Articulation.check()
         PracticeChecks.check()
         let ctx=CIContext(options:[.cacheIntermediates:false])

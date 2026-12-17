@@ -1,4 +1,4 @@
-# Transparency Mirror 13
+# Transparency Mirror 14
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -27,8 +27,8 @@ the front and depth from the side. A dropped, repeated or unmatched
 frame cannot advance the scan. If the phone loses you, check its framing
 or press **U** and repeat **K** for the single camera scan.
 
-When **G** shows a chain link, both panes use the same chest and pelvis
-rotations. Each angle is shown from that camera’s viewpoint. As you turn
+When **G** shows a chain link, both panes project one 3D pose, including
+the skull, jaw, spine, shoulders, hips, limbs and organs. Each angle is shown from that camera’s viewpoint. As you turn
 toward a phone placed at your side, the Mac angle approaches 90° and
 the phone angle approaches zero. Turn your shoulders while keeping your
 hips still to check the two segments separately. Press **Space** to freeze
@@ -38,9 +38,9 @@ The paired fit estimates the angle between cameras while you face the Mac.
 It compares the left and right shoulder and hip positions across both views,
 including which joint is nearer the edge of the picture after you pass
 profile. The app uses each frame’s capture time when the clocks line up,
-with arrival time as a fallback. Frames more than 150 milliseconds apart
-are excluded from the joint estimate. If the phone stops delivering frames,
-the Mac can continue alone.
+with arrival time as a fallback. Mirror selects the closest recent image from the faster camera. A pair must be within 100 milliseconds. When a view goes stale the link disappears and the available camera can continue alone.
+
+Try **Head** after scanning. Move closer until the Mac shows only your face. Open and close your jaw while watching the phone profile. The teeth should move in both panes even if the profile loses sight of your mouth. Each pane centers the portrait independently. Gold rings still show what that camera detected. Mint dots show where the shared model landed.
 
 After the paired scan, you can step close enough to crop your hips on the
 Mac. Keep both hips in the phone view. The phone can pick up a hip turn
@@ -64,19 +64,27 @@ to each camera’s own starting position.
 
 With both cameras live, face the Mac and press **K** for a neutral scan.
 Keep your shoulders and hips in both pictures. When the two bars finish,
-press **Shift K** or choose **Sweep** in Adjustments.
+choose **Sweep** beside Rescan or press **Shift K**.
 
-1. **Turn** slowly about 50° in either direction. Turn shoulders and hips
-   together. Leave a little space between your elbows and ribs.
-2. **Reverse** through the center and about 50° to the other side.
-3. **Return** to the Mac and pause there for a beat.
+1. Start facing the Mac. Let your arms hang a little clear of your ribs.
+2. Turn your shoulders and hips together toward the gold target. Ease through 18°, 29° and 45°. You can start on either side.
+3. Reverse through center and visit the same angles on the other side. Turn only as far as the targets.
+4. Face the Mac and hold for verification. Allow roughly 10–15 seconds in all.
 
-Allow roughly 10–15 seconds. The bar fills as Mirror sees different angles.
-If it stalls, slow down through the middle of the turn. **Fitted** means
-the check passed. **Retry** leaves your previous profile intact. Press
-**Escape** or **K** to cancel. A new neutral scan replaces this refinement.
-The torso measurements stay on this Mac. The camera angle belongs to this
-setup and is estimated again in a new session.
+The seven circles track observations. **Verify** checks the fit against frames set aside during the turn. **Fitted** confirms a save. **Retry** keeps the old fit. A chime and spoken cue mark the result. **N** toggles scan audio. **Escape** closes the result or cancels a sweep.
+
+| If the guide shows | Try |
+|---|---|
+| Frame, Shoulders, Hips | Check both views from shoulders through upper thighs. |
+| Multiple | Keep one person in view. |
+| Distance | Step a little closer while keeping both hips visible. |
+| Twist, Upright | Stay tall and turn the whole torso together. |
+| Timing, Timeout | Check that both pictures are moving. Pause at the target. |
+| Outline, Coverage, Geometry | Let some light through between your elbows and sides. Slow down at the empty circles. |
+| Alignment | Keep the cameras still. Repeat **K** if either one moved. |
+| Turn, Return | Face the Mac and pause. |
+
+A new neutral scan replaces this refinement. The torso measurements stay on this Mac. The camera angle belongs to this setup and is estimated again in a new session.
 
 ## Standing
 
@@ -151,8 +159,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 13
-imports a valid v12 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 14
+imports a valid v13 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -280,7 +288,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 13.app"
+    open "build/Transparency Mirror 14.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

@@ -8,6 +8,44 @@ import Vision
 /// Supply the actual offscreen Metal result in their place for this test.
 @main enum LayoutChecks {
     static var canvas:String=""
+    @MainActor private static func checkSweep(_ out:URL) throws {
+        let s=Session()
+        var guide=SweepGuide()
+        func snapshot(_ name:String,_ stage:String,_ failure:String?=nil) throws {
+            let panel=SweepPanel(s:s,guide:guide,stage:stage,failure:failure)
+                .padding(12).background(Color.black).environment(\.colorScheme,.dark)
+            let bitmap=NSBitmapImageRep(cgImage:ImageRenderer(content:panel).cgImage!)
+            precondition(bitmap.pixelsWide<720 && bitmap.pixelsHigh<115)
+            try bitmap.representation(using:.png,properties:[:])!
+                .write(to:out.appendingPathComponent("layout-sweep-"+name+".png"))
+        }
+        func update(_ t:Double,_ bins:[Double],_ degrees:Float,_ issue:String?=nil)->SweepCue? {
+            guide.update(time:t,coverage:bins,yaw:degrees * .pi/180,fault:issue,busy:false)
+        }
+        let empty=Array(repeating:0.0,count:7),full=Array(repeating:1.0,count:7)
+        precondition(update(0,empty,0)==nil)
+        precondition(update(1.1,empty,0) == .face)
+        guide=SweepGuide()
+        precondition(update(0,[0,0,0,0.25,0,0,0],0)==nil)
+        precondition(update(0.2,[0,0,0,1,0,0,0],0) == .left)
+        _=update(1,[0,0,0,1,1,0.5,0],29)
+        precondition(guide.atTarget && guide.direction=="Left" && SweepGuide.mirroredTargets[1]==guide.target)
+        try snapshot("hold","Turn")
+        let reverse:[Double]=[0,0,0,1,1,1,1]
+        precondition(update(2,reverse,45) == .right)
+        precondition(guide.direction=="Right" && SweepGuide.mirroredTargets[4]==guide.target)
+        _=update(2.1,reverse,45,"Shoulders")
+        precondition(guide.issue==nil)
+        _=update(2.7,reverse,45,"Shoulders")
+        precondition(guide.issue=="Shoulders")
+        try snapshot("issue","Reverse")
+        try snapshot("failure","Retry","Alignment")
+        precondition(update(4,full,-45) == .center)
+        precondition(guide.issue==nil && guide.direction=="Center")
+        try snapshot("verify","Return")
+        try snapshot("fitted","Fitted")
+        print("PASS mirrored Sweep targets, stalled prompt, debounced issue and result panels")
+    }
     private static func checkGuides(_ buffer:CVPixelBuffer) {
         let s=Session()
         s.guides=true
@@ -70,6 +108,7 @@ import Vision
         precondition(scan.results?.first?.payloadStringValue==text)
         print("PASS pairing QR round trip at display size")
         let out=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        try checkSweep(out)
         let renderer=try Renderer(resources:out)
         let s=Session()
         let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]

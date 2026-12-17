@@ -227,7 +227,8 @@ struct Rig {
     var guides=[V2]()
     var arms=[V4](repeating:V4(-9000,-9000,-9000,-9000),count:2)
     let scale:Float
-    init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0) {
+    init(scale:Float) {self.scale=scale}
+    init(_ p:Projection,map:PoseMap?,trim:Trim,plate:Plate,idle:Bool=false,yaw:Float=0,headSize:Float=1, shape:ScanShape?=nil,mask:Silhouette?=nil,scapula:Float=0,pairedHead:PairedHead?=nil) {
         if let bands=shape?.bands,bands.count==33 {self.bands=bands}
         if let limbs=shape?.limbs,limbs.count==12 {self.limbs=limbs}
         let q=p.applying(trim)
@@ -256,13 +257,25 @@ struct Rig {
             // the same evidence, before the cervical chain is fitted.
             if m.envelope?.incomplete != true,
                let crop=HeadEnvelope.cropped(m,p,mask,shape,yaw:heading) {m.envelope=crop}
+            if let pairedHead { m.face?.gape=pairedHead.gape }
             attachHead(m,q,u,v,heading,headSize,shape,mask)
-            refineHead(m,q,headSize,mask,shape)
+            refineHead(m,q,headSize,mask,shape,fixedJaw:pairedHead != nil)
             boundHeadScale(m,p,headSize,mask,shape)
+            if let pairedHead {
+                transforms[1]=pairedHead.orient(transforms[1],scale:scale,map:m)
+            }
             articulate(m,q,torso,state,trim,mask:mask)
+            // Even a profile with no face fit gets the same condylar
+            // advance, drop and rotation on its final, depth-aligned skull.
+            if let pairedHead,transforms[1].active {
+                transforms[25]=JawTravel.opening(pairedHead.gape).applied(to:transforms[1])
+            }
             for i in 0...1 {attachSide(m,torso,shoulderFrame,state,i,scapula)}
             if plate.showsLimbs {attachExtremities(m,yaw:heading)}
         }
+        finishSurfaces(plate)
+    }
+    mutating func finishSurfaces(_ plate:Plate) {
         // Rigid parents for each soft-tissue region. At multi-joint insertions
         // the vertex shader blends the parents, keeping tendons connected.
         let parents=[25,25,109,109,10,11,28,29,0,0,125,125,10,11,12,13,14,15,130,130,16,17,18,19,20,21,0,0,130,

@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 
 // A real paired, stationary scan with a bulky waist outline followed by a
@@ -70,6 +71,7 @@ func checkTurnScan() {
                      abs(band.z-waist)<abs(seed.z-waist) && abs(band.w-depth)<abs(seed.w-depth),
                      "Oblique silhouettes must improve both waist diameters")
         guard placement==75 else {continue}
+        checkSweepEvidence(prior,offset:offset,path:path,sample:sample)
 
         var reused=start
         let (m,p)=sample(0,4)
@@ -95,12 +97,104 @@ func checkTurnScan() {
             precondition(noMask.observe(a,missing)==nil,"Missing phone mask accepted")
         }
         precondition(repeatOffset==offset,"Repeat sweep changed an accurate offset")
-        precondition(stale.progress==0 && noMask.progress==0)
+        precondition(stale.progress==0 && stale.issue=="Timing")
+        precondition(noMask.progress==0 && noMask.issue=="Outline")
+        precondition(still.coverage==[0,0,0,1,0,0,0] && still.issue==nil,
+                     "Valid stationary evidence should fill just the center bin")
         let (a,b)=sample(0,50)
-        precondition(still.observe(a,b)==nil && still.failed,"Stationary scan failed to time out")
-        precondition(oneSided.observe(frame(a,16),frame(b,16,people:2))==nil && oneSided.failed,
+        precondition(still.observe(a,b)==nil && still.failed && still.issue=="Coverage",
+                     "A stationary timeout should identify insufficient angular coverage")
+        precondition(stale.observe(a,b)==nil && stale.failed && stale.issue=="Timing",
+                     "A timeout after persistent skew must retain the timing diagnosis")
+        precondition(oneSided.observe(frame(a,16),frame(b,16,people:2))==nil &&
+                     oneSided.failed && oneSided.issue=="Multiple",
                      "Second subject must abort a partial sweep")
     }
+}
+
+private func checkSweepEvidence(_ shape:ScanShape,offset:Float,path:[Int],
+                                sample:(Int,Double)->(PoseFrame,PoseFrame)) {
+    let start=TurnScan(shape:shape,offset:offset)
+    var scan=start
+    for i in 0..<15 {
+        let (a,b)=sample(-45,4+Double(i)/20)
+        precondition(scan.observe(a,b)==nil)
+    }
+    let plateau=scan.coverage
+    precondition(plateau==[1,0,0,0,0,0,0] && scan.issue==nil &&
+                 abs((scan.yaw ?? 0) + .pi/4)<0.04,"A filled bin is not a tracking failure")
+    for (i,missing) in [("shoulder","Shoulders"),("hip","Hips")].enumerated() {
+        let (a,b)=sample(45,5+Double(i)/10)
+        let joints=b.joints.filter{!$0.key.hasSuffix(missing.0)}
+        let phone=PoseFrame(pixelBuffer:b.pixelBuffer,time:b.time,personCount:1,joints:joints,mask:b.mask)
+        precondition(scan.observe(a,phone)==nil && scan.coverage==plateau && scan.issue==missing.1,
+                     "Missing \(missing.0) must explain the pause without advancing coverage")
+    }
+    let (a,b)=sample(45,5.2)
+    precondition(scan.observe(a,b)==nil && scan.issue==nil && scan.coverage[6]>0 &&
+                 abs((scan.yaw ?? 0) - .pi/4)<0.04,"Recovery must update yaw and clear the issue")
+
+    // The fixture is 1280x720 with a half-size matte. A cut at 0.84
+    // shoulder spans below the shoulder line lies between bands 15 and 16.
+    // Keep complementary sets of bands in the two cameras. No row is ever
+    // measured simultaneously, but both see every row at multiple angles.
+    func partial(_ f:PoseFrame,span:Int,upper:Bool,tick:Int)->PoseFrame {
+        let src=f.mask!,dest=ScanChecks.buffer(640,360,kCVPixelFormatType_OneComponent8)
+        precondition(CVPixelBufferLockBaseAddress(src,.readOnly)==0 && CVPixelBufferLockBaseAddress(dest,[])==0)
+        let cut=Int((153+0.84*Double(span))/2)
+        for row in 0..<360 {
+            let out=CVPixelBufferGetBaseAddress(dest)!+row*CVPixelBufferGetBytesPerRow(dest)
+            if (row<cut)==upper {
+                memcpy(out,CVPixelBufferGetBaseAddress(src)!+row*CVPixelBufferGetBytesPerRow(src),640)
+            } else {memset(out,0,640)}
+        }
+        CVPixelBufferUnlockBaseAddress(dest,[])
+        CVPixelBufferUnlockBaseAddress(src,.readOnly)
+        var joints=f.joints
+        for (i,key) in ["left_shoulder","right_shoulder","left_hip","right_hip"].enumerated() {
+            let p=joints[key]!
+            let dx=1.3*sin(Double(tick)*1.39+Double(span)+Double(i/2))*(i%2==0 ? 1.0:-1.0)
+            joints[key]=Landmark(x:p.x+dx/Double(f.width),y:p.y,confidence:p.confidence)
+        }
+        return PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:1,joints:joints,mask:dest)
+    }
+    // A false foreground strip is wide enough for reliable edge detection
+    // but irreconcilable with the measured body, even with perfect joints.
+    func strip(_ span:Int)->CVPixelBuffer {
+        let mask=ScanChecks.buffer(640,360,kCVPixelFormatType_OneComponent8)
+        precondition(CVPixelBufferLockBaseAddress(mask,[])==0)
+        for row in 0..<360 {
+            let p=CVPixelBufferGetBaseAddress(mask)!+row*CVPixelBufferGetBytesPerRow(mask)
+            memset(p,0,640)
+            memset(p+320-span/10,255,span/5)
+        }
+        CVPixelBufferUnlockBaseAddress(mask,[])
+        return mask
+    }
+    let front=strip(142),side=strip(92)
+    var bad=start,noisy=start,full=false,recovered:ScanShape?
+    for (i,angle) in path.enumerated() {
+        var (m,p)=sample(angle,6+Double(i)/20)
+        if recovered==nil {
+            let upper=i%7<3
+            let u=partial(m,span:142,upper:upper,tick:i)
+            let v=partial(p,span:92,upper:!upper,tick:i)
+            recovered=noisy.observe(u,v)?.shape
+        }
+        if !bad.failed {
+            m.mask=front
+            p.mask=side
+            precondition(bad.observe(m,p)==nil,"Impossible silhouettes produced a saved fit")
+            if bad.coverage.count==7 && bad.coverage.allSatisfy({$0==1}) {full=true}
+        }
+    }
+    precondition(full && bad.failed && bad.issue=="Geometry",
+                 "Expected rejection after a complete sweep, got \(bad.issue ?? bad.stage), full \(full)")
+    guard let fit=recovered,fit.valid else {fatalError("Partial rows failed · \(noisy.issue ?? noisy.stage)")}
+    let band=fit.bands[17]
+    precondition(abs(band.z-0.82)<0.04 && abs(band.w-0.62)<0.04,
+                 "Complementary views must retain waist width and thickness")
+    print("Turn scan partial rows",band.z,band.w,"inconsistent outline",bad.issue ?? "")
 }
 
 #if TURN_SCAN_MAIN

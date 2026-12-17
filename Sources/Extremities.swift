@@ -266,7 +266,8 @@ extension Rig {
 
 // Derived from the adjacent bone surfaces in parts.json. Keep these constants
 // available to standalone tests and avoid loading a resource on the camera queue.
-private enum EndAtlas {
+enum EndAtlas {
+    typealias D3 = CameraPoint
     static let hand: [[[D3]]] = [
         [
             [D3(-277.655, -128.481, 792.569), D3(-303.775, -148.816, 764.09), D3(-314.888, -160.678, 739.072), D3(-322.37, -170.691, 720.148)],

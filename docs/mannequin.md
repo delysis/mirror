@@ -1,6 +1,6 @@
 # One body from a moving scan
 
-**Mirror 13** · [Try Sweep](guide.md#sweep) · [Two-camera tests](paired-tracking.md)
+**Mirror 14** · [Try Sweep](guide.md#sweep) · [Two-camera tests](paired-tracking.md)
 
 The strongest constraint is structural. Give the person a single set of dimensions. For each instant, estimate where those dimensions project into each camera. When the head leaves the picture, a projection above the frame is a valid answer.
 
@@ -41,9 +41,9 @@ A separate [geometry experiment](../Studies/TurnScan.swift) compares equal budge
 
 Reproduce with `swift Studies/TurnScan.swift` and `./scripts/test.sh --render` on the development Mac.
 
-## The next constraint solver
+## Remaining calibration work
 
-The two live rigs still have separate head, limb and some spine estimates. The next architectural step is one time-indexed pose, shared by every viewport. Keep three kinds of state separate.
+[The paired pose](paired-tracking.md#mirror-14) now drives both viewports. Its origin is the chest. The cameras still estimate their own image scale and translation. Further calibration can recover camera position and a persistent body trajectory across the room. Keep three kinds of state separate.
 
 | Lifetime | Parameters | Update rule |
 |---|---|---|
@@ -51,7 +51,7 @@ The two live rigs still have separate head, limb and some spine estimates. The n
 | Camera setup | Lens and crop, distortion, 3D pose, clock offset and drift | Re-estimate on framing or equipment changes. Preserve the person. |
 | Instant | Root position and orientation, pelvis, coupled vertebral rotations, girdles, jaw, limbs, hands, breathing | Fit every active view to the same pose at a common exposure time. |
 
-**Timing first.** Mirror accepts live pairs up to 150 ms apart. At one meter per second, that can be 15 cm of apparent disagreement. Use short per-camera buffers, estimate residual lag from a brief irregular hand sweep, and interpolate confident landmarks to a common time. Reject ambiguous periodic matches. Keep timestamps and uncertainty when forced to extrapolate. [Takahashi and colleagues](https://openaccess.thecvf.com/content_cvpr_2018_workshops/papers/w34/Takahashi_Human_Pose_As_CVPR_2018_paper.pdf) use human joint observations for spatial and temporal calibration. [OpenCap](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1011462) synchronizes keypoint motion before reconstructing the body.
+**Timing first.** Mirror buffers recent frames and accepts pairs up to 100 ms apart. At one meter per second, that can be 10 cm of apparent disagreement. Estimate residual lag from a brief irregular hand sweep, and interpolate confident landmarks to a common time. Reject ambiguous periodic matches. Keep timestamps and uncertainty when forced to extrapolate. [Takahashi and colleagues](https://openaccess.thecvf.com/content_cvpr_2018_workshops/papers/w34/Takahashi_Human_Pose_As_CVPR_2018_paper.pdf) use human joint observations for spatial and temporal calibration. [OpenCap](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1011462) synchronizes keypoint motion before reconstructing the body.
 
 **Decide how much geometry to measure.** A slow turn works with the present video setup in relative units. For a fixed room, offer a separate calibration with a rigid checkerboard of measured square size. Use several tilted observations spanning each lens, then shared stationary placements facing halfway between cameras to recover relative placement. Validate on withheld corners. A known distance sets metric scale. The board also supplies many point correspondences for lens and camera pose estimation. [Zhang's planar calibration method](https://www.microsoft.com/en-us/research/publication/a-flexible-new-technique-for-camera-calibration/) provides the starting point. Detect crop changes, because an automatically reframed camera can invalidate that fit.
 

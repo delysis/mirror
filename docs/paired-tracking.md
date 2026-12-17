@@ -4,6 +4,19 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 14
+
+[Session](../Sources/Session.swift) aligns the two views on the Mac clock. The slower feed supplies its latest frame. The other offers its current frame and up to two previous frames within 150 ms. Selected frames must be within 100 ms of one another. The selected images, masks and observations stay together. Stale or multiple-person observations cannot supply a shared pose.
+
+After camera separation is established, [SharedBody](../Sources/SharedBody.swift) converts the two candidate fits into observations relative to the center of the chest. It solves in Mac coordinates with right, down and away axes. A horizontal image coordinate constrains X in the Mac and X cos φ − Z sin φ in the phone. Both vertical observations constrain Y. This assumes level cameras and weak perspective. Each camera retains its own pixels per atlas unit and image origin.
+
+- [The head](../Sources/PairedHead.swift) uses the clearer view of the jaw and combines compatible skull rotations. A close portrait registers its camera using the eyes when the other camera supplies the torso. An observed zero opening is a valid measurement.
+- Both silhouettes can constrain the curve of one spine between the skull, upper thorax and pelvis. One rib cage carries the thoracic organs. Both views receive the same breathing excursion.
+- [The limbs](../Sources/SharedLimbs.swift) use confidence at each joint. Fixed lengths constrain the collarbones and long bones. Each hand or foot uses the better observed distal chain attached at the shared wrist or ankle.
+- The renderers receive two projections of that solution. A chain link confirms the shared model. Local projection and framing still differ. Without a camera baseline or a current fit for a pane, local tracking can continue without the link. A paired face can still supply jaw motion before camera calibration.
+
+[The paired replay](../Tests/PairedHeadChecks.swift) injects a false profile opening, a cropped front camera, delayed frames and a conflicting arm. It compares every active transform in chest coordinates and checks that a phone-only arm raise changes the Mac wrist in height and depth. Agreement here measures internal consistency. Real registration accuracy also depends on landmark quality and camera calibration.
+
 ## Mirror 13
 
 The [crop replay](../Tests/CropContinuityChecks.swift) checks the scale

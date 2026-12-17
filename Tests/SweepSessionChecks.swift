@@ -45,6 +45,8 @@ func checkSweepSession() {
     }
     precondition(!mirror.sweeping && cues.isSuperset(of:["Turn","Reverse","Return","Fitted"]),
                  "Sweep cues or completion missing \(cues)")
+    sample(0,54)
+    precondition(mirror.sweepStage=="Fitted" && mirror.sweepFailure==nil)
     guard let fit=mirror.shape else {fatalError("Lost calibration")}
     let section=fit.bands[17]
     precondition(abs(section.z-0.82)<abs(initial.bands[17].z-0.82))
@@ -56,5 +58,8 @@ func checkSweepSession() {
     precondition(mirror.sweeping)
     phone.transition(.interrupted)
     precondition(!mirror.sweeping && mirror.shape?.bands==fit.bands)
+    precondition(mirror.sweepStage=="Retry" && mirror.sweepFailure=="Timing")
+    mirror.dismissSweep()
+    precondition(mirror.sweepStage==nil && mirror.sweepFailure==nil)
     print("PASS live sweep handoff, cancellation, two rendered profiles, phone interruption",section)
 }

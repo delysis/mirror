@@ -9,7 +9,26 @@ private struct Match {
     var trunk:Trunk?
     var standing:StandingSample?
     var currentMask:Bool
+    var excursion:Float
 }
+
+// Main queue only. A selected frame pair, the atlas and its two projections
+// are a single snapshot. A slider redraw can invalidate the geometry but
+// cannot advance tracking or select a different instant in the second pane.
+private struct PairSettings:Equatable {
+    let plate:Plate
+    let trim,otherTrim:Trim
+    let head,scapula:Double
+}
+private struct PairSnapshot {
+    let main,side:Match
+    let pose:PairedPose.Solution?
+    let offset:Float?
+    let head:PairedHead?
+    var rendered:(settings:PairSettings,main:Rig?,side:Rig?,shared:Bool)?
+    var excursion:Float {abs(main.excursion)>abs(side.excursion) ? main.excursion:side.excursion}
+}
+
 
 // Keep the fit check independent of framing, manual trim and the saved scan.
 // A short, steady frontal sample sets 100% once. Walking toward the camera
@@ -54,18 +73,69 @@ final class Session:ObservableObject {
     private var profileTracker=ProfileTracker()
     private var stability=Stability()
     private var fusion=PairedPose()
-    private var pairedPose:PairedPose.Solution? {
-        guard let frame=match?.frame,frame.personCount==1,fixed==nil,
-              let base=isPhone ? front:self,base.progress==nil,
-              base.match?.fit != nil,base.phone?.match?.fit != nil,
-              let other=base.phone?.match?.frame,let main=base.match?.frame,
-              other.personCount==1,main.personCount==1,abs(other.time-main.time)<=0.15 else {return nil}
-        return base.fusion.current(frame.time)
+    private var recent=[Match]()
+    private var snapshot:PairSnapshot?
+    private var pair:PairSnapshot? {
+        guard let base=isPhone ? front:self,base.fixed==nil,base.progress==nil,
+              base.phone?.fixed==nil else {return nil}
+        return base.snapshot
     }
+    private var shown:Match? {
+        guard let pair else {return match}
+        return isPhone ? pair.side:pair.main
+    }
+    private var pairedPose:PairedPose.Solution? {pair?.pose}
     private var displayedTrunk:Trunk? {
-        guard var body=match?.trunk else {return nil}
-        if let pose=pairedPose {pose.project(&body,phone:isPhone)}
+        guard var body=shown?.trunk else {return nil}
+        pairedPose?.project(&body,phone:isPhone)
         return body
+    }
+    private func clearPair() {
+        guard let base=isPhone ? front:self else {return}
+        base.recent.removeAll()
+        base.phone?.recent.removeAll()
+        base.snapshot=nil
+        if isPhone {base.objectWillChange.send()}
+    }
+    // Only the leading stream needs history. At 30 fps two prior samples
+    // cover a typical delayed wireless image. Never wait for a stalled feed.
+    private func nearest(to t:Double)->Match? {
+        guard var best=match else {return nil}
+        for sample in recent where abs(sample.frame.time-t)+0.002<abs(best.frame.time-t) {
+            best=sample
+        }
+        return best
+    }
+    private func publishPair() {
+        guard let phone else {return}
+        defer {objectWillChange.send()}
+        guard progress==nil,fixed==nil,phone.fixed==nil,
+              var a=match,var b=phone.match,
+              a.frame.personCount<=1,b.frame.personCount<=1,
+              abs(a.frame.time-b.frame.time)<=0.15 else {snapshot=nil;return}
+        if a.frame.time>b.frame.time {a=nearest(to:b.frame.time) ?? a}
+        else {b=phone.nearest(to:a.frame.time) ?? b}
+        let f=a.frame,g=b.frame
+        guard abs(f.time-g.time)<=0.10 else {snapshot=nil;return}
+        if let old=snapshot,old.main.frame.time==f.time,old.side.frame.time==g.time,
+           old.offset==fusion.offset {return}
+        var pose:PairedPose.Solution?
+        if let tracked=a.fit,let sideFit=b.fit,let body=a.trunk,
+           f.personCount==1,g.personCount==1 {
+            let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
+            let hipRatio=shape?.hipSpan ?? 174.0/320
+            var extra=SensorEvidence()
+            if let room,let role=room.primary {
+                extra=room.rig.evidence(time:f.time,primary:role,
+                    ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320,hipRatio:hipRatio)
+            }
+            fusion.update(BodyAxes(f),BodyAxes(g),widths:widths,hipRatio:hipRatio,body:body,extra:extra)
+            pose=fusion.current(max(f.time,g.time))
+        }
+        // Vision counts bodies separately. A face in a close crop is
+        // still a measurement even with zero recognized body skeletons.
+        let head=PairedHead.solve(f.face,g.face,offset:fusion.offset)
+        snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head)
     }
     private var standing=Standing()
     private var belt=PelvicRock()
@@ -97,7 +167,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v13"
+    private static let profileKey="mirror.profile.v14"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -136,10 +206,20 @@ final class Session:ObservableObject {
     // A moving scan observes the live paired solve. It must not switch off
     // fusion or clear the standing references as a new neutral scan would.
     private var sweep:TurnScan?
-    private var sweepResult:(stage:String,until:Double)?
+    private var sweepResult:String?
+    private(set) var sweepGuide=SweepGuide()
+    private(set) var sweepFailure:String?
+    private var coach:Reader?
+    private var chime:NSSound?
+    @Published var sweepAudio=true {
+        didSet {
+            preferences?.set(sweepAudio,forKey:"mirror.sweepAudio")
+            if !sweepAudio {stopCues()}
+        }
+    }
     var sweeping:Bool {sweep != nil}
     var scanProgress:Double? {sweep?.progress ?? progress}
-    var sweepStage:String? {sweep?.stage ?? sweepResult?.stage}
+    var sweepStage:String? {sweep?.stage ?? sweepResult}
     var canSweep:Bool {
         guard !held,fixed==nil,practice==nil,scanProgress==nil,
               let shape,shape.sideViews>0,shape.torsoLength != nil,
@@ -163,17 +243,24 @@ final class Session:ObservableObject {
     }
     var guideReading:GuideReading? {
         guard guides,state == .live,fixed == nil,practice == nil,
-              let m=match else {return nil}
+              let m=shown else {return nil}
         var result=GuideReading()
         guard m.frame.personCount<=1 else {return result}
         // The tracker carries the face and pelvis through short dropouts.
         // Don't display a stale angle as a new measurement.
         result.head=m.frame.face?.yaw ?? m.frame.head?.yaw
+        if let pair,let base=isPhone ? front:self,pair.offset != nil,
+           let rendered=base.pairedRigs(pair,side:isPhone),base.snapshot?.rendered?.shared==true {
+            result.linked=true
+            let skull=rendered.transforms[1]
+            if skull.active,pair.head != nil {
+                result.head=atan2(-skull.depth.x*rendered.scale,skull.dx.x)
+            }
+        }
         guard let fit=m.fit else {return result}
         if fit.bridging {result.holding=true;return result}
         result.scale=guideScale.reference.map {simd_length(fit.projection.right)*320/$0}
         let body=displayedTrunk
-        result.linked=pairedPose != nil
         result.chest=body?.chestYaw ?? fit.yaw
         if let body,pairedPose?.hipsObserved ?? (body.support>0.85 || body.pairedPelvis != nil) {
             result.hips=body.hipYaw
@@ -193,10 +280,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v13") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror12") {
+            if !prefs.bool(forKey:"mirror.migrated.v14") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror13") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v12"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v13"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -205,12 +292,13 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v13")
+                prefs.set(true,forKey:"mirror.migrated.v14")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
             scapula=clipped(prefs.object(forKey:"mirror.scapula") as? Double ?? 0,-15,20)
             voice=prefs.object(forKey:"mirror.narration") as? Bool ?? true
+            sweepAudio=prefs.object(forKey:"mirror.sweepAudio") as? Bool ?? true
         }
         personal=PersonalFit(saved:preferences?.data(forKey:Self.profileKey))
         camera.onState = { [weak self] state in
@@ -222,6 +310,7 @@ final class Session:ObservableObject {
         camera.onFrame = { [weak self] f in self?.accept(f) }
     }
     private func replacePhone(_ enabled:Bool) {
+        clearPair()
         cancelSweep()
         if pairedScan {personal.cancelCalibration()}
         standing=Standing()
@@ -349,7 +438,8 @@ final class Session:ObservableObject {
     }
     private func clear() {
         cancelSweep()
-        front?.cancelSweep()
+        if front?.sweeping==true {front?.finishSweep("Timing")}
+        clearPair()
         clearRock()
         front?.standing=Standing()
         front?.fusion=PairedPose()
@@ -371,38 +461,74 @@ final class Session:ObservableObject {
     }
     func startSweep() {
         guard canSweep,let shape,let offset=fusion.offset else {return}
-        sweepResult=nil
+        cancelSweep()
         sweep=TurnScan(shape:shape,offset:offset)
         objectWillChange.send()
     }
+    private func stopCues() {
+        coach?.stop()
+        chime?.stop()
+        chime=nil
+    }
+    private func sound(_ cue:SweepCue,terminal:Bool=false) {
+        // Only a running desktop session has preferences. Offline tests
+        // exercise the same guide without touching the user's audio output.
+        guard preferences != nil,sweepAudio else {return}
+        if terminal {
+            stopCues()
+            chime=NSSound(named:NSSound.Name(cue == .fitted ? "Glass":"Basso"))
+            chime?.volume=0.36
+            chime?.play()
+        }
+        if coach==nil {coach=Reader(volume:0.91)}
+        _=coach?.speak(cue.rawValue)
+    }
+    func dismissSweep() {
+        cancelSweep()
+        objectWillChange.send()
+    }
     private func cancelSweep() {
+        stopCues()
+        sweepGuide=SweepGuide()
         sweep=nil
         sweepResult=nil
+        sweepFailure=nil
+    }
+    private func finishSweep(_ failure:String?=nil) {
+        sweep=nil
+        sweepFailure=failure
+        sweepResult=failure==nil ? "Fitted":"Retry"
+        sound(failure.map(SweepCue.advice) ?? .fitted,terminal:true)
+        objectWillChange.send()
     }
     private func collectSweep(_ f:PoseFrame,_ side:PoseFrame?) {
-        if let result=sweepResult,f.time>result.until {sweepResult=nil}
         guard sweeping else {return}
-        guard let side,f.time-side.time<0.85,f.personCount<=1,side.personCount<=1,
-              fusion.offset != nil else {
-            sweep=nil
-            sweepResult=("Retry",f.time+3)
-            return
-        }
+        guard f.personCount<=1,(side?.personCount ?? 0)<=1 else {finishSweep("Multiple");return}
+        guard let side,abs(f.time-side.time)<0.85 else {finishSweep("Timing");return}
+        guard fusion.offset != nil else {finishSweep("Alignment");return}
         let result=sweep?.observe(f,side)
-        guard result != nil || sweep?.failed==true else {return}
-        sweep=nil
-        guard let result,personal.refineShape(result.shape),let data=personal.saved else {
-            sweepResult=("Retry",f.time+3)
+        guard let current=sweep else {return}
+        if current.failed {finishSweep(current.issue ?? "Geometry");return}
+        guard let result else {
+            if let hint=sweepGuide.update(time:f.time,coverage:current.coverage,yaw:current.yaw,
+                                          fault:current.issue,busy:coach?.busy==true) {
+                sound(hint)
+            }
             return
         }
+        var candidate=personal
+        guard candidate.refineShape(result.shape),let data=candidate.saved else {finishSweep("Geometry");return}
+        personal=candidate
         fusion.refineOffset(result.offset)
+        snapshot=nil
+        publishPair()
         phone?.personal=PersonalFit(saved:data)
         preferences?.set(data,forKey:Self.profileKey)
-        sweepResult=("Fitted",f.time+3)
+        finishSweep()
     }
     func calibrate(frontOnly:Bool=false) {
-        if sweeping {cancelSweep();objectWillChange.send();return}
-        sweepResult=nil
+        if sweeping {dismissSweep();return}
+        cancelSweep()
         if progress != nil {personal.cancelCalibration();standing=Standing();phone?.clearRock()}
         else if hasFrame && !held && fixed == nil {
             let priorScale=guideScale
@@ -430,12 +556,14 @@ final class Session:ObservableObject {
         if !held,let frame=match?.frame,time-frame.time>0.85 { clear() }
     }
     func accept(_ f:PoseFrame) {
-        guard state == .live,!held else {return}
+        guard state == .live,!held,f.time.isFinite else {return}
+        if let t=match?.frame.time,f.time<=t {return}
         if let old=match?.frame,old.width != f.width || old.height != f.height {clear()}
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
+            clearPair()
             fixed=nil;dragStart=nil
-            front?.cancelSweep()
+            if front?.sweeping==true {front?.finishSweep("Multiple")}
             fusion=PairedPose();front?.fusion=PairedPose()
         }
         let sampling=personal.progress != nil
@@ -602,25 +730,25 @@ final class Session:ObservableObject {
                 if personal.failed {standing=Standing();phone?.clearRock()} else {standing.finishScan()}
             }
         }
-        if !isPhone,let side,let tracked,let sideFit=side.fit,let body=trunk,
-           f.personCount==1,side.frame.personCount==1,progress==nil {
-            let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
-            let hipRatio=shape?.hipSpan ?? 174.0/320
-            var extra=SensorEvidence()
-            if let room,let role=room.primary {
-                extra=room.rig.evidence(time:f.time,primary:role,
-                    ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320,hipRatio:hipRatio)
-            }
-            fusion.update(axes,BodyAxes(side.frame),widths:widths,hipRatio:hipRatio,body:body,extra:extra)
-        }
-        if !isPhone {
-            // A carried matte is for rendering only.
-            var rawSide=side?.frame
-            if side?.currentMask != true {rawSide?.mask=nil}
-            collectSweep(f,rawSide)
-        }
+        if base?.dual==true,base?.progress==nil,let last=match,
+           last.frame.personCount<=1,f.personCount<=1,f.time>last.frame.time {
+            recent.insert(last,at:0)
+            recent.removeAll{f.time-$0.frame.time>0.15}
+            if recent.count>2 {recent.removeLast()}
+        } else {recent.removeAll()}
         match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
-                    standing:sample,currentMask:f.mask != nil)
+                    standing:sample,currentMask:f.mask != nil,excursion:expansion.value)
+        base?.publishPair()
+        if !isPhone,sweeping {
+            // Sweep uses the same aligned pair. Carried mattes are for
+            // presentation only. Continue the timeout clock on a dropout.
+            var main=snapshot?.main.frame ?? f
+            let second=snapshot?.side ?? side
+            var profile=second?.frame
+            if snapshot?.main.currentMask==false {main.mask=nil}
+            if second?.currentMask != true {profile?.mask=nil}
+            collectSweep(main,profile)
+        }
         // Keep a close-up attached to the body across changes in distance.
         if let current=focus,let tracked,fixed==nil {
             let next=tracked.projection.applying(applied).at(0,focusHeight)
@@ -634,8 +762,8 @@ final class Session:ObservableObject {
     var canPin:Bool {hasFrame && (match?.frame.personCount ?? 2) <= 1}
     var activeFit:Projection? {
         if let fixed {return fixed}
-        if let p=match?.fit {return p.projection}
-        guard plate == .head,let f=match?.frame,f.personCount<=1 else {return nil}
+        if let p=shown?.fit {return p.projection}
+        guard plate == .head,let f=shown?.frame,f.personCount<=1 else {return nil}
         return Rig.faceProjection(f)
     }
     var status:String {
@@ -650,12 +778,12 @@ final class Session:ObservableObject {
             }
             if held {return "Frozen"}
             if fixed != nil {return "Pinned"}
-            if let p=match?.fit {
+            if let p=shown?.fit {
                 if abs(cos(displayedTrunk?.chestYaw ?? p.yaw))<0.72 {return "Profile"}
                 if p.bridging {return "Holding"}
                 return p.partial ? "Shoulders":"Tracking"
             }
-            if (match?.frame.personCount ?? 0)>1 {return "Multiple"}
+            if (shown?.frame.personCount ?? 0)>1 {return "Multiple"}
             if plate == .head && activeFit != nil {return "Face"}
             return "Searching"
         case .denied: return "Denied"
@@ -697,6 +825,7 @@ final class Session:ObservableObject {
         cancelSweep()
         held=value
         if !held {
+            clearPair()
             fusion.resetMotion();stability=Stability();profileTracker.reset()
             tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()
         }
@@ -732,6 +861,7 @@ final class Session:ObservableObject {
         focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
     }
     func reset() {
+        clearPair()
         cancelSweep()
         phone?.reset()
         fusion=PairedPose()
@@ -749,19 +879,52 @@ final class Session:ObservableObject {
         dragStart=nil
     }
     var exposure:Exposure {exposure(using:self)}
-    // The two cameras share display settings, measured proportions and
-    // trunk rotations. Each has its own projection, outline and local fit.
+    private func candidate(_ m:Match,controls:Session,pose:PairedPose.Solution?,
+                           head:PairedHead?,portrait:Bool)->Rig? {
+        let f=m.frame,t=m.fit
+        guard let p=fixed ?? t?.projection ?? (portrait ? Rig.faceProjection(f):nil) else {return nil}
+        var trunk=m.trunk
+        if let pose,var observed=trunk {pose.project(&observed,phone:isPhone);trunk=observed}
+        let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
+                        face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:m.envelope,
+                        extremities:f.extremities,trunk:trunk)
+        return Silhouette.read(f.mask,size:map.frameSize) {mask in
+            Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
+                headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,
+                scapula:Float(controls.scapula),pairedHead:head)
+        }
+    }
+
+    private func pairedRigs(_ pair:PairSnapshot,side:Bool)->Rig? {
+        guard let phone else {return nil}
+        let settings=PairSettings(plate:plate,trim:applied,otherTrim:phone.applied,
+                                  head:headFactor,scapula:scapula)
+        if let cached=pair.rendered,cached.settings==settings {return side ? cached.side:cached.main}
+        let a=pair.main,b=pair.side
+        let portrait=plate == .head || (pair.offset != nil && (a.fit != nil || b.fit != nil))
+        let first=candidate(a,controls:self,pose:pair.pose,head:pair.head,portrait:portrait)
+        let second=phone.candidate(b,controls:self,pose:pair.pose,
+                    head:pair.head?.projected(pair.offset ?? 0),portrait:portrait)
+        if let first,let second,let offset=pair.offset,
+           let model=SharedBody(first,second,front:a.frame,other:b.frame,
+                                frontBody:a.fit?.bridging == false,
+                                sideBody:b.fit?.bridging == false,
+                                offset:offset,head:pair.head,plate:plate,shape:shape,
+                                headFactor:Float(headFactor),trim:applied) {
+            snapshot?.rendered=(settings,model.view(phone:false),model.view(phone:true),true)
+        } else {
+            snapshot?.rendered=(settings,first,second,false)
+        }
+        return side ? snapshot?.rendered?.side:snapshot?.rendered?.main
+    }
+
     func exposure(using controls:Session)->Exposure {
-        var rig:Rig?
-        if let f=match?.frame,let p=activeFit {
-            let t=match?.fit
-            let trunk=displayedTrunk
-            let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
-                            face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:trunk)
-            rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
-                return Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
-                           headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,scapula:Float(controls.scapula))
-            }
+        let match=shown
+        let rig:Rig?
+        if let pair,let base=isPhone ? front:self {
+            rig=base.pairedRigs(pair,side:isPhone)
+        } else {
+            rig=match.flatMap{candidate($0,controls:controls,pose:nil,head:nil,portrait:plate == .head)}
         }
         let scanning=controls.progress != nil
         var travel:Float?
@@ -774,7 +937,7 @@ final class Session:ObservableObject {
                         guides:guides || fixed != nil,idle:!running && source == .mac,
                         opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
                         light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,
-                        excursion:progress==nil && fixed==nil ? expansion.value:0,paired:controls.dual,
+                        excursion:!scanning && fixed==nil ? (pair?.excursion ?? expansion.value):0,paired:controls.dual,
                         profileTravel:travel)
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {

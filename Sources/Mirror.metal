@@ -174,13 +174,15 @@ float diffusion(texture2d<half> light,float2 uv,float radius) {
 
 float3 spectral(int g,float3 albedo,float2 img,constant Bone *bones) {
     float3 sky=float3(.19,.69,1.), lemon=float3(1.,.81,.20);
-    if(g==1||g==166) {
+    // Reserve the crown gradient for the cortex. Coloring the overlying
+    // bone too makes even the outer table read as exposed brain.
+    if(g==166) {
         Bone h=bones[1];
         float2 eyes=h.baseX.xy-161.*h.side.xy+1518.*h.zDepth.xy;
         float height=dot(img-eyes,h.zDepth.xy)/max(.001,dot(h.zDepth.xy,h.zDepth.xy));
         float3 crown=mix(float3(.40,.39,1.),float3(.85,.48,1.),smoothstep(10.,88.,height));
         crown=mix(crown,float3(.99,.94,1),smoothstep(85.,124.,height));
-        return mix(albedo,crown,(g==166 ? 1.:.73)*smoothstep(-43.,6.,height));
+        return mix(albedo,crown,smoothstep(-43.,6.,height));
     }
     if(g==24||g==3||(g>=106&&g<=112)||g==133||g==134) return mix(albedo,sky,g==3 ? .89:.74);
     if(g==22) return float3(.20,.96,.60);
@@ -377,6 +379,10 @@ fragment float4 composite(float4 position [[position]],
             // Transparent lungs and diaphragm enclose the airways.
             if(o.opacity>0) {
                 float occlusion=b.depth>o.depth ? .68:1.;
+                // Near the vault silhouette the ray travels farther through
+                // the skull. Keep the folds visible under thin, face-on bone.
+                if(o.id==166 && b.id==1)
+                    occlusion*=1.-.55*smoothstep(16.,42.,b.depth-o.depth);
                 structure=mix(structure,o.rgb,o.opacity*occlusion);
             }
             if(l.opacity>0) {

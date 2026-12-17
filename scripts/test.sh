@@ -15,7 +15,7 @@ swiftc -O -swift-version 5 Sources/{Landmark,SurfaceDetection,Spatial}.swift "$o
 swiftc -swift-version 5 Sources/SurfaceDetection.swift Tests/JawSynthetic.swift -o "$out/jaw"
 "$out/jaw"
 suites=(FitChecks ScanChecks ExtremityChecks TurnDirection SpatialChecks HoldChecks CraniumChecks ChainChecks DistanceChecks DistalChecks GirdleChecks RockChecks ContourChecks StabilityChecks RestShapeChecks)
-core=(Sources/{Camera,SurfaceDetection,Landmark,Registration,Body,PersonalFit,Scan,Extremities,Spine,Spatial,Motion,Girdle,Cranium,Chain,Spectral,TurnTracker,Stability,HipContour,PelvicRock}.swift)
+core=(Sources/{Camera,SurfaceDetection,Landmark,Registration,Body,PairedHead,PersonalFit,Scan,Extremities,Spine,Spatial,Motion,Girdle,Cranium,Chain,Spectral,TurnTracker,Stability,HipContour,PelvicRock}.swift)
 for suite in "${suites[@]}"; do
   swiftc -swift-version 5 "${core[@]}" "Tests/$suite.swift" -o "$out/$suite"
 done

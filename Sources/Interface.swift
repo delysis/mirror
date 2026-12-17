@@ -80,7 +80,7 @@ private struct GuideStrip:View {
             cell("Hips",angle(reading.hips))
             if reading.linked {
                 Image(systemName:"link").foregroundStyle(patina)
-                    .accessibilityLabel("Shared rotation")
+                    .accessibilityLabel("Shared 3D pose")
             }
             if reading.holding {Text("Hold").foregroundStyle(brass)}
         }
@@ -88,8 +88,106 @@ private struct GuideStrip:View {
         .fixedSize().padding(.horizontal,13).padding(.vertical,9)
         .background(midnight.opacity(0.88),in:RoundedRectangle(cornerRadius:10))
         .overlay {RoundedRectangle(cornerRadius:10).stroke(seam)}
-        .help("Scale from each camera’s starting pose • Link means shared chest and hip rotation • R to reset • Arrows follow the mirror")
+        .help("Scale from each camera’s starting pose • Link means both views project one 3D pose • R to reset • Arrows follow the mirror")
         .padding(14)
+    }
+}
+
+struct SweepPanel:View {
+    @ObservedObject var s:Session
+    let guide:SweepGuide
+    let stage:String
+    let failure:String?
+    private var fitted:Bool {stage=="Fitted"}
+    private var finished:Bool {fitted || failure != nil}
+    private var validating:Bool {stage=="Return" && guide.coverage.allSatisfy{$0>=1}}
+
+    private func marker(_ index:Int)->some View {
+        let degrees=SweepGuide.angles[index]
+        let value=fitted ? 1:guide.coverage[index]
+        let done=value>=1
+        let current = !finished && !validating && index==guide.target
+        let color=current ? brass:done ? patina:boneWhite.opacity(0.50)
+        let side=degrees==0 ? "Center":degrees>0 ? "Left":"Right"
+        let label="\(side) \(abs(degrees))°"
+        return VStack(spacing:5) {
+            ZStack {
+                Circle().stroke(color.opacity(current ? 0.56:0.34),lineWidth:2)
+                Circle().trim(from:0,to:value).stroke(color,style:StrokeStyle(lineWidth:2,lineCap:.round))
+                    .rotationEffect(.degrees(-90))
+                if done {Image(systemName:"checkmark").font(.system(size:9,weight:.bold))}
+                else if current {Circle().fill(brass).frame(width:7,height:7)}
+            }.frame(width:18,height:18)
+            Text("\(abs(degrees))°").font(.system(size:11,weight:.medium,design:.monospaced))
+        }.frame(width:32).foregroundStyle(color)
+            .accessibilityElement(children:.ignore).accessibilityLabel(label)
+            .accessibilityValue("\(current ? "Target, ":"")\(Int(value*100)) percent")
+            .help("\(label) • \(Int(value*100))%")
+    }
+
+    @ViewBuilder private var instruction:some View {
+        if let failure {
+            Label(failure,systemImage:"exclamationmark.triangle")
+                .foregroundStyle(ember).help(SweepCue.advice(failure).rawValue)
+                .accessibilityHint(SweepCue.advice(failure).rawValue)
+        } else if fitted {
+            Label("Fitted",systemImage:"checkmark.circle.fill").foregroundStyle(patina)
+                .help("Sweep saved for both cameras")
+        } else {
+            let cue:SweepCue=guide.degrees>0 ? .left:guide.degrees<0 ? .right:validating ? .center:.face
+            VStack(alignment:.leading,spacing:5) {
+                HStack(spacing:6) {
+                    Image(systemName:guide.degrees==0 ? "scope":guide.degrees>0 ? "arrow.left":"arrow.right")
+                    Text(guide.direction)
+                    Text("\(abs(guide.degrees))°").monospacedDigit()
+                }
+                .foregroundStyle(brass).help(cue.rawValue)
+                .accessibilityElement(children:.combine).accessibilityHint(cue.rawValue)
+                if let issue=guide.issue {
+                    Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(ember)
+                        .help(SweepCue.advice(issue).rawValue).accessibilityHint(SweepCue.advice(issue).rawValue)
+                } else if guide.atTarget {
+                    Text("Hold").foregroundStyle(patina).help(SweepCue.hold.rawValue)
+                } else {
+                    Text(validating ? "Return":"Turn").foregroundStyle(boneWhite.opacity(0.78)).help(cue.rawValue)
+                }
+            }
+        }
+    }
+
+    var body:some View {
+        HStack(spacing:13) {
+            instruction.frame(width:115,alignment:.leading)
+            HStack(spacing:4) {
+                ForEach(SweepGuide.mirroredTargets,id:\.self) {i in marker(i)}
+            }
+            Divider().frame(height:34)
+            VStack(spacing:4) {
+                Image(systemName:fitted ? "checkmark.seal.fill":"checkmark.seal").font(.system(size:18))
+                Text("Verify").font(.system(size:11,weight:.medium))
+            }
+            .foregroundStyle(fitted ? patina:validating ? brass:boneWhite.opacity(0.48))
+            .help("Return to center and hold while both cameras check the fit")
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(fitted ? "Fit verified":validating ? "Hold at center for verification":"Verification pending")
+            if let failure {
+                Button {s.startSweep()} label: {
+                    Label("Retry",systemImage:"arrow.clockwise").frame(width:76,height:32)
+                }.buttonStyle(ToolStyle(active:true)).disabled(!s.canSweep)
+                    .help("\(SweepCue.advice(failure).rawValue) • Restart Sweep • Shift K")
+                    .accessibilityHint(SweepCue.advice(failure).rawValue)
+            }
+            HStack(spacing:2) {
+                Tool(s.sweepAudio ? "speaker.wave.2.fill":"speaker.slash","Sweep audio • N",active:s.sweepAudio) {
+                    s.sweepAudio.toggle()
+                }.keyboardShortcut("n",modifiers:[])
+                    .accessibilityValue(s.sweepAudio ? "On":"Off")
+                Tool("xmark",finished ? "Dismiss • Esc":"Cancel Sweep • Esc"){s.dismissSweep()}
+            }
+        }.font(.system(size:13,weight:.medium)).lineLimit(1).fixedSize()
+            .padding(.leading,19).padding(.trailing,10).padding(.vertical,12)
+            .background(midnight.opacity(0.95),in:RoundedRectangle(cornerRadius:14))
+            .overlay {RoundedRectangle(cornerRadius:14).stroke(seam).allowsHitTesting(false)}
     }
 }
 
@@ -485,8 +583,11 @@ struct MirrorInterface:View {
 
     private var header:some View {
         HStack(spacing:4) {
-            Text("Transparency Mirror").font(.system(size:20,weight:.medium,design:.serif))
-                .foregroundStyle(boneWhite).lineLimit(1).fixedSize()
+            ViewThatFits(in:.horizontal) {
+                Text("Transparency Mirror").fixedSize()
+                Text("Mirror").fixedSize()
+            }.font(.system(size:20,weight:.medium,design:.serif))
+                .foregroundStyle(boneWhite).lineLimit(1)
             Tool("info.circle","Anatomy and narration credits") {source.toggle()}
                 .popover(isPresented:$source,arrowEdge:.bottom) {credits}
             Spacer(minLength:4)
@@ -518,9 +619,16 @@ struct MirrorInterface:View {
             }.buttonStyle(ToolStyle(active:s.progress != nil || s.calibrated))
                 .help(s.scanProgress != nil ? "Cancel calibration • K" : s.dual ? "Face the Mac • K for both angles • Shift K to refine with a slow turn • Q for front only":"Front, side, then front again • K   /   Front only • Q")
                 .keyboardShortcut("k",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil)
-            Button(""){s.startSweep()}.frame(width:0,height:0).opacity(0)
-                .keyboardShortcut("k",modifiers:.shift).disabled(!s.canSweep)
-                .accessibilityHidden(true)
+            if s.dual {
+                Button {if s.sweeping {s.dismissSweep()} else {s.startSweep()}} label: {
+                    Label("Sweep",systemImage:"rotate.3d")
+                        .font(.system(size:12,weight:.medium)).frame(width:78,height:32)
+                }.buttonStyle(ToolStyle(active:s.sweeping || s.canSweep,tint:s.sweeping ? brass:patina))
+                    .keyboardShortcut("k",modifiers:.shift).disabled(!s.sweeping && !s.canSweep)
+                    .help(s.sweeping ? "Cancel Sweep • Shift K":"After a paired scan, turn slowly each way and face forward again • Shift K")
+                    .accessibilityLabel(s.sweeping ? "Cancel Sweep":"Sweep")
+                    .accessibilityHint("Refine a paired scan by slowly turning each way")
+            }
             Button(""){s.calibrate(frontOnly:true)}.frame(width:0,height:0).opacity(0)
                 .keyboardShortcut("q",modifiers:[]).disabled(!s.hasFrame || s.held || s.fixed != nil || s.scanProgress != nil)
                 .accessibilityHidden(true)
@@ -570,17 +678,7 @@ struct MirrorInterface:View {
 
     @ViewBuilder private var scanDisplay:some View {
         if let stage=s.sweepStage {
-            HStack(spacing:12) {
-                Image(systemName:stage=="Fitted" ? "checkmark.circle.fill":stage=="Retry" ? "arrow.clockwise":"rotate.3d")
-                Text(stage).fontWeight(.medium)
-                if let value=s.scanProgress {
-                    ProgressView(value:value).progressViewStyle(.linear).tint(patina).frame(width:136)
-                }
-            }
-            .foregroundStyle(stage=="Retry" ? brass:patina)
-            .font(.system(size:14)).padding(.horizontal,20).padding(.vertical,14)
-            .background(midnight.opacity(0.93),in:RoundedRectangle(cornerRadius:14))
-            .padding(.bottom,25).allowsHitTesting(false)
+            SweepPanel(s:s,guide:s.sweepGuide,stage:stage,failure:s.sweepFailure).padding(.bottom,25)
         } else if let scan=s.scanStatus {
             let step:Int=scan.stage == .front ? 0:scan.stage == .side ? 1:2
             let labels=scan.paired ? ["Mac","iPhone"]:scan.frontOnly ? ["Front"]:["Front","Side","Return"]
@@ -683,7 +781,13 @@ struct MirrorInterface:View {
         }
         .background(midnight).ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .onExitCommand {if s.practice != nil {s.finish();quiet=false} else if s.scanProgress != nil {s.calibrate()} else if quiet {quiet=false} else if s.held {s.freeze()}}
+        .onExitCommand {
+            if s.practice != nil {s.finish();quiet=false}
+            else if s.sweepStage != nil {s.dismissSweep()}
+            else if s.scanProgress != nil {s.calibrate()}
+            else if quiet {quiet=false}
+            else if s.held {s.freeze()}
+        }
         .onKeyPress(keys:["[","]"]) { key in
             s.plate = .radiant;s.visible=true
             s.power=min(2.3,max(0,s.power+(key.characters=="[" ? -0.08:0.08)))

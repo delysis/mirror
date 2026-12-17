@@ -207,7 +207,7 @@ extension Rig {
     // All 24 links use a single shared chain of 25 joints. Set the endpoint
     // constraints exactly. Fit intermediate joints against rest curvature
     // and a measured waist offset, distributing length error over the arc.
-    private mutating func chain(_ a:Int,_ b:Int,_ start:CameraPoint,_ end:CameraPoint,
+    mutating func chain(_ a:Int,_ b:Int,_ start:CameraPoint,_ end:CameraPoint,
                                 _ first:simd_quatf,_ last:simd_quatf,_ width0:Float,_ width1:Float,_ waist:CameraPoint,
                                 profile:(PoseMap,Silhouette,Float)? = nil) {
         let rest=Self.discs
