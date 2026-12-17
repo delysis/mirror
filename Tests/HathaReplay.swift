@@ -143,7 +143,7 @@ extension HathaChecks {
                 if n==15 {mac.calibrate()}
             }
         }
-        var metrics=Metrics(),noiseState=trial.seed
+        var metrics=Metrics(),noiseState=trial.seed,evidence=Evidence()
         metrics.fit=mac.calibrated
         metrics.linked=mac.guideReading?.linked==true
         metrics.reference=mac.stanceReading.relative
@@ -174,12 +174,18 @@ extension HathaChecks {
                 let u=Float(sideTick)/trial.phoneFPS-0.008
                 let g=u*20,prior=at(g)
                 let lens=trial.lenses(g).1
-                phone.accept(trial.observation(lens,trial.model(prior,g),start+Double(u),
-                                               prior.hinge,gap(g),noiseState:&noiseState))
+                let side=trial.observation(lens,trial.model(prior,g),start+Double(u),
+                                           prior.hinge,gap(g),noiseState:&noiseState)
+                evidence.observe(side,lens:1)
+                phone.accept(side)
                 sideTick+=1
             }
-            mac.accept(trial.observation(left,body,start+Double(elapsed),pose.hinge,gap(frame),noiseState:&noiseState))
-            metrics.measure(body,pose,Double(elapsed),left,mac.exposure.rig,right,phone.exposure(using:mac).rig,record:record)
+            let now=start+Double(elapsed)
+            let front=trial.observation(left,body,now,pose.hinge,gap(frame),noiseState:&noiseState)
+            evidence.observe(front,lens:0)
+            mac.accept(front)
+            metrics.measure(body,pose,Double(elapsed),left,mac.exposure,right,phone.exposure(using:mac),
+                            evidence:evidence,now:now,record:record)
         }
         return metrics
     }
@@ -191,6 +197,7 @@ extension HathaChecks {
     static func run(_ folder:URL) throws {
         checkBuilds()
         HathaGeometry.check()
+        ViewAudit.check()
         HathaVisibility.check()
         HathaDevices.check()
         let trials=controls

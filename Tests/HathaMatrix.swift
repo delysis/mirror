@@ -96,6 +96,30 @@ extension HathaChecks {
                 precondition(result.worst.mm<1000,"Lost forward bend in \(test.label)")
                 if movingCrop {result.validateKnees(test.label)}
             }
+            if seed==20261217 && test.label=="mac-720-phone-crop-l-field" {
+                // Low cobra to tabletop. Both knees must recover as the
+                // profile returns. The later lunge used to invert the shin.
+                result.validateWindow(582...620,["right_knee","left_knee"],under:450)
+                result.validateWindow(1315...1315,["right_ankle"],under:350)
+                precondition(result.worst.mm<900,"Lost depth during profile crop")
+            }
+            if seed==21 && test.label=="mac-1080-phone-crop-r-field" {
+                // An earlier elbow reversal erased the wrist for 32 frames
+                // once the Mac and phone each saw just half the arm.
+                result.validateWindow(749...780,["left_wrist"],under:100)
+            }
+            if seed==21 && test.label=="mac-1080-phone-ultra13-r-stress" {
+                // A triangulated wrist past full extension used to reverse
+                // the elbow for the following lunge and plank.
+                result.validateWindow(433...521,["left_elbow"],under:100)
+            }
+            if seed==23 && (test.label=="mac-720-phone-sensor26-r-stress" ||
+                            test.label=="mac-720-phone-main24-r-field") {
+                // A stale wrist or a short observed forearm must not
+                // reverse the elbow on either pass through forward fold.
+                result.validateWindow(868...897,["left_elbow"],under:120)
+                result.validateWindow(1650...1678,["left_elbow"],under:120)
+            }
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")

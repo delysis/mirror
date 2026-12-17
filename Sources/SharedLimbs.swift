@@ -179,7 +179,7 @@ private struct LimbViews {
     // transported from the last frame to disambiguate its two roots.
     // At tangency a few pixels of noise disproportionately affect depth.
     private func link(pixel:V2,phone:Bool,root:CameraPoint,length:Float,
-                      expected:CameraPoint)->CameraPoint? {
+                      expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?)->CameraPoint? {
         guard let (origin,ray)=ray(pixel,phone:phone) else {return nil}
         if projection==nil {
             // A single torso fit has no independent baseline to choose
@@ -197,17 +197,41 @@ private struct LimbViews {
         let axis=predicted+weight*(copysign(h,predicted)-predicted)
         let target=plane+ray*axis
         guard simd_length(target)>1 else {return nil}
-        return root+simd_normalize(target)*length
+        let result=root+simd_normalize(target)*length
+        // A single elbow ray has two depth solutions. A wrist triangulated
+        // independently from both cameras can disprove the transported one
+        // before the forearm goes out of reach and disappears.
+        // The wrist must be reachable from the shoulder. A conflicting
+        // triangulation cannot pick a branch for either link.
+        if let wrist,h>0,simd_distance(root,wrist.point)<=length+wrist.length {
+            // Only the current elbow should put the wrist out of reach.
+            // A short span during a fold may reflect perspective error.
+            let excess=simd_distance(result,wrist.point)-wrist.length
+            let other=root+plane-ray*copysign(h,predicted)
+            let alternate=abs(simd_distance(other,wrist.point)-wrist.length)
+            if excess>0.30*wrist.length && alternate<0.5*excess {return other}
+        }
+        return result
+    }
+
+    func stereoWrist(_ name:String)->CameraPoint? {
+        // A depth reversal needs closer timing than ordinary fusion.
+        // A fast hand can move a significant fraction of a link in 40 ms.
+        guard let projection,abs(front.time-side.time)<=0.020,
+              !reverseFrontArms,!reverseSideArms,confidence(name+"wrist").min()>0.5,
+              let a=front.joints[name+"wrist"],let b=side.joints[name+"wrist"] else {return nil}
+        return projection.locate(V2(Float(a.x)*Float(front.width),Float(a.y)*Float(front.height)),
+                                 V2(Float(b.x)*Float(side.width),Float(b.y)*Float(side.height)))
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
-                   expected:CameraPoint)->CameraPoint? {
+                   expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil)->CameraPoint? {
         guard quality.min()==0,quality.max()>0.5 else {return nil}
         let phone=quality.y>quality.x
         let frame=phone ? side:front
         guard !(phone ? reverseSideArms:reverseFrontArms),let p=frame.joints[name] else {return nil}
         let xy=V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
-        return link(pixel:xy,phone:phone,root:start,length:length,expected:expected)
+        return link(pixel:xy,phone:phone,root:start,length:length,expected:expected,wrist:wrist)
     }
 
     // The hand detector can see the wrist even when neither local body
@@ -274,12 +298,12 @@ private extension LimbViews {
     func legTargets(_ name:String,hip:CameraPoint,thigh:Float,shin:Float,lateral:CameraPoint,
                     localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?)
                     ->(knee:CameraPoint,ankle:CameraPoint?)? {
-        guard let projection else {return nil}
         let lone=confidence(name+"ankle") == .zero
+        guard projection != nil || (lone && lastKnee==nil && single?.phone==false) else {return nil}
         if lone {
             let knee=confidence(name+"knee")
             guard knee.x>=0.5,knee.y==0,
-                  abs(hip.z)>0.55*simd_length(hip) else {return nil}
+                  projection==nil || abs(hip.z)>0.55*simd_length(hip) else {return nil}
         }
         func pixel(_ frame:PoseFrame,_ key:String)->V2? {
             guard let j=frame.joints[name+key],j.confidence>=0.5,
@@ -289,16 +313,20 @@ private extension LimbViews {
         func points(_ key:String,_ root:CameraPoint,_ length:Float)->[(CameraPoint,Float)] {
             let p=pixel(front,key),q=pixel(side,key)
             if let p,let q {
-                guard let point=projection.locate(p,q) else {return []}
+                guard let point=projection?.locate(p,q) else {return []}
                 return [(point,0)]
             }
             guard let image=p ?? q else {return []}
             let phone=p==nil
-            let (origin,ray)=projection.ray(pixel:image,side:phone)
+            guard let (origin,ray)=self.ray(image,phone:phone) else {return []}
             let closest=origin+ray*simd_dot(root-origin,ray)
             let radius2=length*length-simd_distance_squared(closest,root)
             guard radius2 > -0.65*length*length else {return []}
             let d=ray*sqrt(max(0,radius2))
+            // A knee may reappear first in the Mac after the visual
+            // hold expires. Test both roots of the current ray. No crop
+            // evidence is available until the other camera returns.
+            guard let projection else {return [(closest-d,0),(closest+d,0)]}
             // Prefer an explanation for the dropout when one solution
             // leaves the other frame and the alternative stays well inside.
             let other=phone ? projection.mac:projection.phone
@@ -316,7 +344,12 @@ private extension LimbViews {
             // For an off-axis joint, the optical axis is a poor proxy
             // for the actual line of sight through the knee.
             let alignment=simd_dot(ray,lateral)
-            if lone && (!crop || abs(alignment)>=0.55) {return []}
+            if lone {
+                // Require a clear difference in visibility before trusting
+                // a near-profile pelvis, where lateral depth is ambiguous.
+                let clear=min(near,far)<0 && max(near,far)>0.12*length
+                guard crop,abs(alignment)<(clear ? 0.76:0.55) else {return []}
+            }
             var candidates=[(closest-d,crop ? clipped(near,0,180):0),(closest+d,crop ? clipped(far,0,180):0)]
             // At profile the lateral component is poorly conditioned. A
             // small change in camera scale can split a tangent into two
@@ -624,7 +657,9 @@ extension Rig {
                     expected+=(start+plane*a-expected)*(support*0.64)
                 }
                 let ray = joint.x == 0 ? CameraPoint(views.s,0,views.c) : CameraPoint(0,0,1)
-                let corrected = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected)
+                let wrist=views.stereoWrist(name)
+                let corrected = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected,
+                                                  wrist:wrist.map{($0,b)})
                     ?? (measured + simd_dot(expected-measured,ray)*ray)
                 if simd_distance(corrected,start) > 1 { measured = corrected }
             }

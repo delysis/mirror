@@ -10,7 +10,8 @@ SETUP = ("path", "build", "outfit", "yaw", "offset", "mac_pitch", "phone_pitch",
          "seed", "scan", "reframing", "lens_bias")
 SCORES = ("world_pck100", "frame_pck100", "frame_coverage", "triangulated_pck100")
 PEAKS = ("worst_mm", "longest_failure_s", "planted_step_max_mm", "thorax_failure_s",
-         "knee_max_mm", "knee_failure_s")
+         "knee_max_mm", "knee_failure_s", "view_failure_s", "hip_failure_s",
+         "mac_rib_crossings", "phone_rib_crossings")
 
 
 def read_trials(path):

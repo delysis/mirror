@@ -4,6 +4,10 @@ import simd
 // Hold a deep forward hinge while the front view can see just the face.
 // The profile shoulder-to-hip vector measures forward bend, not lateral roll.
 func checkHinge() {
+    for halfWidth:Float in [78.3,87,95.7] {
+        checkHingeBranch(halfWidth)
+    }
+    print("PASS hinge recovery at three hip widths, holds, biased hips and both camera sides")
     for sign:Float in [-1,1] {
         let mac=Session()
         mac.togglePhone()
@@ -57,5 +61,64 @@ func checkHinge() {
         print("Profile hinge",sign,"holding frames",held,"max lateral",sideways,"pitch",deep)
         precondition(held>=30 && sideways<0.05 && abs(deep-target)<0.06,
                      "Profile bend became front roll when the front body went missing")
+    }
+}
+
+// An off-centre hip ray intersects the torso sphere twice. With these
+// optics a deep bend and upright stance give identical hip midpoints.
+// Only the apparent hip span changes as the pelvis moves in depth.
+func checkHingeBranch(_ halfWidth:Float) {
+    let focal:Float=500,range:Float=2600,length:Float=504
+    let slope:Float=0.45,angle=2*atan(slope),scale=focal/range
+    let center=V2(640,360),size=V2(1280,720)
+    let top=center-V2(0,focal*slope+length*scale)
+    let optics=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
+    for sign:Float in [-1,1] {
+        let offset=sign*Float.pi/2
+        func camera(_ phone:Bool)->Rig {
+            let p=Projection(origin:phone ? center:top,right:V2(scale,0),down:V2(0,scale))
+            return Rig(p,map:nil,trim:Trim(),plate:.bones,yaw:phone ? offset:0,monocular:false)
+        }
+        let main=camera(false),side=camera(true)
+        // Also narrow the detected span by 10% after straightening.
+        for (held,bias) in [(true,Float(1)),(false,1),(false,0.9)] {
+            var previous:SharedBody?
+            var worst:Float=0
+            for tick in 0...89 {
+                // Lose both feeds briefly during the return, then retain
+                // frontal hips while the profile is cropped for two seconds.
+                if (21...28).contains(tick) {continue}
+                let paired=tick<=20
+                let pitch:Float=paired || held ? angle:0
+                let time=Double(tick)/30
+                func frame(_ phone:Bool)->PoseFrame {
+                    var joints=[String:Landmark]()
+                    for s:Float in [-1,1] {
+                        let key=s<0 ? "right_":"left_"
+                        func mark(_ name:String,_ x:Float,_ y:Float,_ z:Float) {
+                            let p=phone ? V2(-sign*z,y):V2(x,y)
+                            let d=phone ? sign*x:z
+                            let origin=phone ? center:top
+                            let pixel=center+(origin-center+p*scale)/(1+d/range)
+                            let uv=pixel/size
+                            joints[key+name]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:0.96)
+                        }
+                        mark("shoulder",s*160,0,0)
+                        if paired || !phone {mark("hip",s*halfWidth*(paired ? 1:bias),length*cos(pitch),length*sin(pitch))}
+                    }
+                    return PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,joints:joints,optics:optics)
+                }
+                guard let body=SharedBody(main,side,front:frame(false),other:frame(true),
+                    frontBody:true,sideBody:paired,offset:offset,head:nil,plate:.bones,
+                    shape:nil,headFactor:1,trim:Trim(),previous:previous) else {fatalError("Lost hinge")}
+                previous=body
+                let rig=body.view(phone:false)
+                let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(0,0,1))
+                let error=abs(atan2(-axis.z,-axis.y)-pitch)
+                if tick==20 {precondition(error<0.04,"Profile did not seed the forward bend")}
+                if tick>=59 {worst=max(worst,error)}
+            }
+            precondition(worst<10*Float.pi/180,"Lost held bend or remained bent after straightening")
+        }
     }
 }

@@ -197,6 +197,7 @@ struct SharedBody {
     private let plate:Plate
     private let mac,phone:Lens
     private var bendTime:Double?
+    private var bendWidth:Float?
     private var chestSpeed=CameraPoint.zero
     private var hipSpeed=CameraPoint.zero
     private var headSpeed=CameraPoint.zero
@@ -393,14 +394,44 @@ struct SharedBody {
         var hinge=sideBody && onlyPhone != false ? Self.hinge(
             front:frontBody ? axes:nil,side:profile,offset:offset,
             spans:V2(main.scale,side.scale)*320,ratio:ratio):nil
-        // Only a new profile measurement can renew the recovery window.
-        if hinge != nil {
+        // The same frontal hip midpoint can describe a deep bend or
+        // an upright torso. While the profile measures signed depth,
+        // learn this person's hip/shoulder ratio at equal range. Never
+        // train this reference from a frontal prediction or atlas size.
+        func hipSpan(_ axis:CameraPoint)->(observed:Float,corrected:Float,shoulders:Float)? {
+            guard frontBody,let k=left.calibrated,let time=left.opticalTime,
+                  stamp-time<=0.1,stamp-front.time<=0.09,
+                  let shoulders=axes.chest.line,shoulders.x>0.75*k.scale*320,
+                  abs(shoulders.y)<0.25*shoulders.x,let hips=axes.hip.line,
+                  hips.x>0,abs(hips.y)<0.25*hips.x,
+                  min(axes.chest.quality,axes.hip.quality)>0.5 else {return nil}
+            let depth=1-axis.z*ratio*320*k.scale/k.focal.x
+            let span=hips.x/shoulders.x
+            guard depth>0.2 else {return nil}
+            return (span,span*depth,shoulders.x)
+        }
+        if let hinge {
             bendTime=other.time
+            if let sample=hipSpan(hinge) {
+                let prior=old==nil ? nil:previous?.bendWidth
+                let weight:Float=1-exp(-dt*12)
+                bendWidth=prior.map{$0+(sample.corrected-$0)*weight} ?? sample.corrected
+            }
         } else if frontBody,let priorChest,let when=previous?.bendTime,
                   (0...0.45).contains(stamp-when),profile.profileChord(offset)==nil,
-                  let k=left.calibrated {
-            hinge=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320)
-            if hinge != nil {bendTime=when}
+                  let k=left.calibrated,
+                  let axis=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320) {
+            hinge=axis
+            bendTime=when
+            bendWidth=previous?.bendWidth
+            // Extend the short recovery window only with independent
+            // width evidence. Demand a 3:1 residual advantage and a
+            // one-pixel margin before favoring the bent interpretation.
+            if let reference=bendWidth,let sample=hipSpan(axis) {
+                let upright=abs(sample.observed-reference)
+                let bent=abs(sample.corrected-reference)
+                if bent*3+1/sample.shoulders<upright {bendTime=front.time}
+            }
         }
         let cropped=axes.chest.line==nil
         let roll = cropped && sideBody && hinge==nil ?

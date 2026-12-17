@@ -11,7 +11,7 @@ extension HathaChecks {
         var previous=[P?](repeating:nil,count:24)
         var speed=[P?](repeating:nil,count:24)
         var worst:(mm:Float,frame:Int,key:String)=(0,0,"none")
-        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s,thorax_deg\n"
+        var csv="frame,time_s,pose,lens,range_mm,focal_px,joint,truth_x,truth_y,truth_z,world_x,world_y,world_z,error_mm,relative_mm,error_px,step_error_mm,ray_gap_mm,triangulated_mm,planted_step_mm,velocity_error_mm_s,failure_s,thorax_deg,support,image_age_s,rib_contact,view_hit,hip_axis_deg\n"
 
         private struct Peak {
             var value:Double=0
@@ -45,6 +45,30 @@ extension HathaChecks {
         private var kneeGap=[Double](repeating:0,count:4)
         private var longestKneeGap=Peak(),worstKnee=Peak()
 
+        private var viewCounts=[Int](repeating:0,count:6),viewHits=[Int](repeating:0,count:6)
+        private var stale=[0,0],crossings=[0,0],insideSockets=[0,0],entries=[0,0]
+        private var viewGap=[Double](repeating:0,count:24)
+        private var longestViewGap=Peak()
+        private var errors=[Float?]()
+        private var hipAngles=[Float]()
+        private var hipMisses=[0,0],hipGap=[0.0,0.0]
+        private var longestHipGap=Peak()
+
+        // Require every named joint in both views throughout a known
+        // failure window. Losing an anchor or erasing the link also fails.
+        func validateWindow(_ window:ClosedRange<Int>,_ joints:[String],under limit:Float) {
+            precondition(frames>=window.upperBound && errors.count==24*frames)
+            for joint in joints {
+                let j=names.firstIndex(of:joint)!
+                for frame in window {
+                    for lens in 0...1 {
+                        let error=errors[24*(frame-1)+12*lens+j] ?? .infinity
+                        precondition(error<limit,"Lost \(joint) at frame \(frame), lens \(lens): \(error) mm")
+                    }
+                }
+            }
+        }
+
         func validateKnees(_ label:String) {
             precondition(frames>0 && kneeHits.allSatisfy{$0*10>=frames*9},
                          "Lost knee during crop in \(label): \(kneeHits) of \(frames)")
@@ -59,9 +83,12 @@ extension HathaChecks {
                          "Sustained thorax error in \(label): \(longestAxisGap.fields())")
         }
 
-        mutating func measure(_ model:[P],_ pose:Pose,_ t:Double,_ a:Lens,_ main:Rig?,_ b:Lens,_ side:Rig?,record:Bool) {
+        mutating func measure(_ model:[P],_ pose:Pose,_ t:Double,_ a:Lens,_ mac:Exposure,_ b:Lens,_ phone:Exposure,
+                              evidence:Evidence,now:Double,record:Bool) {
+            let main=mac.rig,side=phone.rig
             let pair=HathaGeometry.audit(a,main,b,side,truth:model)
             let chest=(model[0]+model[1])*0.5
+            let hipAxis=simd_normalize(model[7]-model[6])
             let up=simd_normalize(chest-(model[6]+model[7])*0.5)
             // Replay timestamps are elapsed seconds from the end of the scan.
             // A miss counts for its sample interval, including the first frame.
@@ -81,6 +108,26 @@ extension HathaChecks {
                 let rig=i==0 ? main:side
                 let lens=i==0 ? a:b
                 let label=i==0 ? "mac":"phone"
+                let audit=ViewAudit(i==0 ? mac:phone,now:now)
+                if let age=audit.age,!Evidence.current(age) {stale[i]+=1}
+                crossings[i]+=audit.crossings
+                insideSockets[i]+=audit.insideSockets
+                entries[i]+=audit.entries
+                // Direct the axis from the right socket to the left. A
+                // label swap must score 180 degrees, not a perfect match.
+                var hipError:Float?
+                if let r=view.relative[6],let l=view.relative[7],simd_distance(r,l)>1 {
+                    let value=acos(clipped(simd_dot(simd_normalize(l-r),hipAxis),-1,1))/rad
+                    hipAngles.append(value)
+                    hipError=value
+                }
+                if let hipError,hipError<=20,audit.visible {
+                    hipGap[i]=0
+                } else {
+                    hipMisses[i]+=1
+                    hipGap[i]+=dt
+                    longestHipGap.observe(hipGap[i],frame:frames,joint:"pelvis",lens:label)
+                }
                 let angle=view.axis.map{acos(clipped(simd_dot($0,up),-1,1))/rad}
                 if let angle,angle<=32 {
                     axisGap[i]=0
@@ -109,8 +156,20 @@ extension HathaChecks {
                 for j in 0..<12 {
                     let index=12*i+j
                     let local=view.relative[j].map{$0-(model[j]-chest)}
+                    let support=evidence.source(j,lens:i,now:now)
+                    let category=i*3+support.rawValue
+                    let viewHit=audit.hit(j,local)
+                    viewCounts[category]+=1
+                    if viewHit {
+                        viewHits[category]+=1
+                        viewGap[index]=0
+                    } else {
+                        viewGap[index]+=dt
+                        longestViewGap.observe(viewGap[index],frame:frames,joint:names[j],lens:label)
+                    }
                     let world=view.world[j]
                     let error=world.map{simd_distance($0,model[j])}
+                    errors.append(error)
                     let change=local.flatMap{p in previous[index].map{p-$0}}
                     if let local {
                         precondition(simd_length(local).isFinite)
@@ -175,7 +234,9 @@ extension HathaChecks {
                                     scalar(change.map{simd_length($0)}),scalar(pair.gap),
                                     scalar(pair.triangulated[j].map{simd_distance($0,model[j])}),
                                     scalar(footStep),velocityError.map{String($0)} ?? "",String(failures[index]),scalar(angle)]
-                        csv+=fields.joined(separator:",")+"\n"
+                        let diagnostics=[String(describing:support),audit.age.map{String($0)} ?? "",
+                                         String(audit.contacts.contains(j)),String(viewHit),scalar(hipError)]
+                        csv+=(fields+diagnostics).joined(separator:",")+"\n"
                     }
                 }
             }
@@ -250,6 +311,12 @@ extension HathaChecks {
             + ",mac_thorax_misses,phone_thorax_misses,thorax_failure_s,thorax_end_frame,thorax_lens"
             + ",knee_min_pck400,knee_max_mm,knee_max_frame,knee_max_joint,knee_max_lens"
             + ",knee_failure_s,knee_failure_end_frame,knee_failure_joint,knee_failure_lens"
+            + ",mac_local_n,mac_local_hit,mac_partner_n,mac_partner_hit,mac_hidden_n,mac_hidden_hit"
+            + ",phone_local_n,phone_local_hit,phone_partner_n,phone_partner_hit,phone_hidden_n,phone_hidden_hit"
+            + ",mac_stale_frames,phone_stale_frames,mac_rib_crossings,phone_rib_crossings"
+            + ",mac_inside_sockets,phone_inside_sockets,mac_rib_entries,phone_rib_entries"
+            + ",view_failure_s,view_failure_end_frame,view_failure_joint,view_failure_lens"
+            + ",hip_axis_p95_deg,mac_hip_misses,phone_hip_misses,hip_failure_s,hip_failure_end_frame,hip_failure_lens"
         func row(_ label:String)->String {
             func quantile(_ v:[Float],_ q:Float=0.95)->Float {
                 guard !v.isEmpty else {return .infinity}
@@ -277,6 +344,15 @@ extension HathaChecks {
             fields.append(fraction(kneeHits.min() ?? 0))
             fields+=worstKnee.fields()
             fields+=longestKneeGap.fields(zeroIfAbsent:frames>0)
+            precondition(viewCounts.reduce(0,+)==24*frames)
+            for (n,hits) in zip(viewCounts,viewHits) {
+                fields+=[String(n),n==0 ? "":String(format:"%.4f",Double(hits)/Double(n))]
+            }
+            fields+=(stale+crossings+insideSockets+entries).map{String($0)}
+            fields+=longestViewGap.fields(zeroIfAbsent:frames>0)
+            let hip=longestHipGap.fields(zeroIfAbsent:frames>0)
+            fields+=[String(format:"%.4f",quantile(hipAngles)),String(hipMisses[0]),String(hipMisses[1]),
+                     hip[0],hip[1],hip[3]]
             return fields.joined(separator:",")
         }
     }

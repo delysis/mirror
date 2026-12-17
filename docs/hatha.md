@@ -57,6 +57,10 @@ The [camera profiles](camera-profiles.md) approximate delivered images. They cov
 - **Bend continuity** counts missing chest axes and errors above 32° separately for each view. A run of 450 ms loses an entire pose hold. The six reference courses and four specific oblique and moving-camera trials fail if either view misses over 5% of the samples or loses a whole hold.
 - **Knee reversals** use a separate 400 mm threshold to identify gross depth errors. The report gives the lowest hit rate across the four knee and camera combinations and the longest continuous failure including missing observations. Both moving-crop regressions require 90% per knee and view, a gap under two seconds and peak error below 800 mm. The main accuracy score still uses 100 mm.
 - **Attachment** checks active parent and child links through wrists and ankles, including hands and feet when rendered. A missing limb can lower coverage without creating a detached bone. Separate tests check finger motion, leg recovery, arm contact with a simplified rib volume and the Metal projection.
+- **Evidence in each view** uses the raw inputs before the session can relabel or infer joints. A joint is local if detected in that feed within 100 ms, partner if recently detected only by the other camera, or hidden otherwise. Each group has its own count and hit fraction. An empty fraction means no samples. These labels describe which measurements were available. They cannot tell which ones the solver used.
+- **Per-view continuity** scores chest-relative joint error below 100 mm, requires a live rig with positive opacity and a displayed frame at most 100 ms old, and excludes either endpoint of an arm link that enters the rib proxy. The longest miss continues across changes of evidence. A whole-body shift can pass this check. A tracked joint can also lie outside the crop. Read it alongside the world and pixel errors.
+- **Rib crossings** count arm segments per camera per frame. The [audit](../Tests/HathaSupport.swift) finds the closest point of each rendered segment in a moving ellipsoid scaled by the fitted chest width, depth and length. A normalized distance below 0.999 counts, including a shoulder already inside. The separate `inside_sockets` count records these starts. The `rib_entries` count includes every forearm intrusion and an upper arm only when it travels more than 0.001 farther inward than its starting radius or the surface, whichever is smaller. A buried socket that moves deeper counts in both columns. The proxy does not measure individual mesh surfaces.
+- **Hip direction** measures the directed 3D axis from the right hip socket to the left. An exact swap measures 180°. The report counts errors above 20°, absent axes and unusable exposures as misses. The angle percentile uses only available axes. Rotation about that axis, including front-to-back pelvic rock, is unobservable from the two sockets alone.
 
 The [regression limits](../Tests/HathaMetrics.swift) apply per reference course. The runner also checks completeness, attachment, linking and mean accuracy of the standard camera configurations. The harder combinations are diagnostic. Their failures stay in the report even when those gates pass.
 
@@ -130,3 +134,51 @@ The [size experiment](hatha-size-study.csv) isolates the scale assumed when eval
 For the known-width comparison, multiply every rendered offset from the chest by the reference shoulder span divided by 320 mm. For the neutral estimate, take the median ratio of triangulated shoulder separation to shoulder separation in the Mac rig during the first hold. Freeze this multiplier for all later frames. In both calculations add back the unchanged triangulated chest position, count absent samples as misses and compare with the known world joints. The last column uses the two rendered rays per joint directly.
 
 The known-width calculation uses privileged body dimensions. The neutral estimate requires known camera positions in millimeters. Neither is available from lens intrinsics alone. With the broad build, the neutral multiplier changed from 1.19 to 1.27 between the base and loose outfits. This points to checking independent metric information from the companion’s depth stream before making a live scale adjustment.
+
+## Mirror 21.2 results
+
+### Depth recovery
+
+In seed 20261217, `mac-720-phone-crop-l-field`, the profile hip went out of view during low cobra. The last signed measurement expired after 450 ms. Mirror lost the forward bend even as the Mac continued to measure both shoulders and hips. Once the knee hold expired, a single returning knee could take the opposite depth solution. The Mac image alone could make that choice look correct.
+
+The profile now establishes the sign of the bend and a personal reference for the relative widths of the hips and shoulders. Front-only measurements can extend the hold when the change in apparent hip width independently supports the bent solution. Only paired measurements can update the reference. Tests put the hips on the same image ray at upright and 48.46° bent, with a brief gap, both phone positions, three hip widths and a 10% detection bias after returning upright. Using a fixed atlas width in the first attempt could leave the entire 48.46° error after standing up.
+
+A knee observed first by the Mac can now use both intersections of its viewing ray with the fixed thigh-length sphere. With both views available, a clear crop in the other camera can distinguish the two solutions at an oblique angle. The table reports the phone view on identical inputs.
+
+| Frame and quantity | 21.1 | 21.2 |
+| --- | ---: | ---: |
+| 582, chest direction error | 50.96° | 0.96° |
+| 582, left knee error | 1,351 mm | 190 mm |
+| 590, left knee projection error | 435 px | 65 px |
+| 1,315, right ankle error | 1,060 mm | 235 mm |
+| 1,332, right knee error | 992 mm | 138 mm |
+
+All 156 knee observations in frames 582–620 were locatable in both versions. Their mean error fell from 492 to 229 mm and the peak fell from 1,351 to 401 mm. The full trial still contains an 834 mm left ankle error at frame 510. At frame 1,269, during plank, the phone's hip axis is still 51.5° off while the chest is within 1.5°. A correct chest does not guarantee correct pelvic orientation.
+
+### Arm regression controls
+
+Changing the bend exposed an elbow depth error in seed 21, `mac-1080-phone-crop-r-field`. The wrist vanished from both rigs for 32 frames in an intermediate build. When a single elbow reading would put the wrist beyond reach, the tracker now tests the other elbow depth against a wrist triangulated from both feeds. The wrist stayed within 60 mm in both views throughout frames 749–780 in 21.1 and the final patch.
+
+A more permissive correction reversed the elbow in both forward folds in two seed 23 trials. One used measurements 25 ms apart. The other treated an apparently shortened forearm as evidence of a reversed elbow. The final correction requires observations within 20 ms and excessive reach. Both trials now check the left elbow throughout both affected windows. A third test covers a wrist triangulated past full arm extension in seed 21, `mac-1080-phone-ultra13-r-stress`. Excluding that measurement from elbow depth selection kept peak elbow error under 92 mm during the following lunge and plank. These limits are empirical. The replays exercise the paired solver and rendered rig and provide no live-camera validation.
+
+### Next reproducible failure
+
+Seed 20261218, `mac-1080-phone-sensor26-r-stress`, exposes a different loss of depth during the move from low cobra to tabletop. The knee has no fresh detection in either camera. The ankle returns to the Mac first. Both 21.1 and 21.2 miss the left ankle by 1,755 mm in the Mac rig and 1,767 mm in the phone rig at frame 577. The Mac projection misses by just 21 pixels, compared with 597 pixels in the phone view. The first inferred knee can become the next frame's depth reference. Check the first ankle-only reconstruction near frame 562 and its subsequent use as a prior. A real deep knee bend must remain possible.
+
+```sh
+./scripts/test-hatha.sh build/tests 20261218 mac-1080-phone-sensor26-r-stress
+```
+
+### Matched trials
+
+The six seeds were 21, 22, 23, 20261217, [20261218](hatha-v21.2-seed-20261218.csv) and 3121709. I ran the same synthetic inputs against 21.1 production sources and 21.2. The earlier sources with the expanded scoring reproduced the archived comparison metrics on all four previous seeds. The matrix included 828 trials per version with repeated controls, 53 rejected scans, 1,338,480 scored frames and zero detached active links. Scan outcomes and the 36 standard camera configurations stayed unchanged.
+
+| Setup | 21.1 joints within 100 mm | 21.2 joints within 100 mm | 21.2 whole frames within 100 mm |
+| --- | ---: | ---: | ---: |
+| Standard camera configurations | 98.74% | 98.74% | 86.36% |
+| 216 difficult trials after clean enrollment | 58.92% | 58.98% | 3.25% |
+| 216 difficult trials with field enrollment | 43.35% | 43.38% | 0.75% |
+
+Among the 775 completed trials, the peak knee error improved in 22 and increased in one by 17.5 mm. World hit rates improved in 105 and dropped in 24. The largest drop was 0.68 percentage points in seed 23, `mac-720-phone-sensor26-r-field`. Whole-frame accuracy there fell from 11.16% to 7.64%. The longest miss in seed 22, `mac-1080-phone-crop-l-stress`, grew from 10.5 to 12.6 seconds. Planted-ankle peaks, scale and hip-axis percentiles were unchanged. The largest planted step was still 641 mm. The largest velocity error was 28.3 m/s.
+
+Each view had 386 proxy contacts. Every contact began with a socket inside the proxy. There were no additional inward entries. There were 967,856 joint samples per camera without recent detections on either feed. About 30.4% of those in the Mac rig and 29.2% in the phone rig passed the per-view check, compared with 85.0% and 82.0% when detected locally. These percentages pool samples and use the rounded per-trial rates. No displayed frame exceeded 100 ms in these trials. Stale-image rejection has a separate synthetic check.
