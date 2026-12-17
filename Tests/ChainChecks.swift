@@ -11,6 +11,54 @@ import simd
         count+=1
     }
     #if !PRIOR
+    // Move the lumbar contour posteriorly without changing either anchor.
+    // Test both camera sides, symmetric clothing and a merged forearm.
+    static func profileBack() {
+        let size=V2(640,800), origin=V2(320,140)
+        let q=Projection(origin:origin,right:V2(1,0),down:V2(0,1))
+        for sign:Float in [-1,1] {
+            func solve(_ shift:Float?,padding:Float=0,arm:Bool=false,angle:Float=1.55)->Rig {
+                let yaw=sign*angle
+                var map=PoseMap(frameSize:size,joints:[:])
+                map.trunk=Trunk(center:origin+V2(0,504),chestRoll:0,chestYaw:yaw,pitch:0,
+                                hipRoll:0,hipYaw:yaw,hipScale:1,waist:0,spineLength:504,
+                                depth:[],support:1)
+                if arm {
+                    map.joints["left_elbow"]=Landmark(x:Double((320-148*sign)/640),y:0.30,confidence:0.9)
+                    map.joints["left_wrist"]=Landmark(x:Double((320-104*sign)/640),y:0.64,confidence:0.9)
+                }
+                guard let shift else {return Rig(q,map:map,trim:Trim(),plate:.back,yaw:yaw)}
+                var bytes=[UInt8](repeating:0,count:640*800)
+                for y in 100..<700 {
+                    let dy=Float(y-390)
+                    let rear=92-0.18*dy+shift+padding
+                    let front=138-0.10*dy-shift+padding
+                    let a=Int(320-sign*rear),b=Int(320+sign*front)
+                    for x in min(a,b)...max(a,b) {bytes[y*640+x]=255}
+                }
+                return bytes.withUnsafeBufferPointer { pixels in
+                    let mask=Silhouette(data:pixels.baseAddress!,width:640,height:800,row:640,scale:V2(1,1))
+                    return Rig(q,map:map,trim:Trim(),plate:.back,yaw:yaw,mask:mask)
+                }
+            }
+            func at(_ rig:Rig,_ i:Int)->P {rig.transforms[105+i].camera(Rig.discs[i],1)}
+            let base=solve(nil),fit=solve(40)
+            let posterior=(at(base,20).x-at(fit,20).x)*sign
+            print("Profile",sign,"lumbar correction at 320 px span",posterior)
+            check((10...30).contains(posterior),"profile lumbar correction direction or magnitude")
+            for i in [7,24] {check(simd_distance(at(base,i),at(fit,i))<0.006,"back contour displaced anchor")}
+            for i in 7...24 {
+                let next=fit.transforms[i==24 ? 130:106+i].camera(Rig.discs[i],1)
+                check(simd_distance(at(fit,i),next)<0.006,"back constraint split a disc")
+            }
+            for other in [solve(0),solve(0,padding:22),solve(40,arm:true)] {
+                check(simd_distance(at(other,20),at(base,20))<1,"clothing or arm pulled lumbar spine")
+            }
+            check(simd_distance(at(solve(nil,angle:0),20),at(solve(40,angle:0),20))<0.01,
+                  "profile correction leaked into frontal view")
+        }
+    }
+
     // Counter-rotated pelvis held still. Simulate a 10 Hz estimate arriving
     // three video frames late, then two periods with only 2D information.
     static func intermittentDepth() {
@@ -55,6 +103,7 @@ import simd
         try replay(.ideal)
         try replay(.delayed)
         intermittentDepth()
+        profileBack()
         print("PASS",count,"connected spine and pelvis checks")
         #endif
     }

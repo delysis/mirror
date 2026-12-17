@@ -103,7 +103,8 @@ extension Rig {
                       target:CameraPoint(o.x,o.y,0),scale:k)
     }
 
-    mutating func articulate(_ m:PoseMap,_ q:Projection,_ chest:Bone,_ state:Trunk,_ trim:Trim) {
+    mutating func articulate(_ m:PoseMap,_ q:Projection,_ chest:Bone,_ state:Trunk,_ trim:Trim,
+                             mask:Silhouette? = nil) {
         let k=scale, root=CameraPoint(0,-80,811)
         let correction=(unit(q.right)*Float(trim.x)+unit(q.down)*Float(trim.y))*(320*k)
         let fitted=state.center+correction
@@ -111,13 +112,13 @@ extension Rig {
         let weight=clipped(state.support,0,1)
         let manual=abs(Float(trim.height-1))+abs(Float(trim.width-1))
         let center=fitted+(projected-fitted)*clipped(0.22*(1-weight)+manual*0.50,0,0.45)
-        let depth=sin(state.pitch)*state.spineLength
+        let depth=state.pelvicDepth ?? (sin(state.pitch)*state.spineLength)
         let hipSize=k*state.hipScale
         let pitch=state.pelvicRock == nil ? state.pitch*0.45:0
         let compensate=atan2(sin(pitch)*sin(state.hipYaw),max(0.24,cos(state.hipYaw)))
         // Apply a measured rock about the pelvis's own left-right axis so
         // the same motion projects correctly from either side.
-        let pelvisQ=Bone.rotation(state.hipRoll+compensate,state.hipYaw,pitch) *
+        let pelvisQ=(state.pairedPelvis ?? Bone.rotation(state.hipRoll+compensate,state.hipYaw,pitch)) *
             simd_quatf(angle:state.pelvicRock ?? 0,axis:CameraPoint(1,0,0))
         let pelvis=Bone.basis(pelvisQ,CameraPoint(hipSize,k,k),pivot:root,
                               target:CameraPoint(center.x,center.y,depth),scale:k)
@@ -139,15 +140,76 @@ extension Rig {
         chain(0,7,top,thorax,head.orientation(k),bodyOrientation,headK,k,.zero)
         let axis = -perpendicular(unit(center-q.origin))
         let waist=axis*(state.waist*k*320)
-        chain(7,24,thorax,sacrum,bodyOrientation,pelvisQ,k,k,CameraPoint(waist.x,waist.y,0))
+        chain(7,24,thorax,sacrum,bodyOrientation,pelvisQ,k,k,CameraPoint(waist.x,waist.y,0),
+              profile:mask.map{(m,$0,state.chestYaw)})
         transforms[24]=transforms[109]
+    }
+
+    // Horizontal cuts of BodyParts3D FJ2810 (|x| < 110 mm) at discs 15...22.
+    // Each pair gives disc-to-back distance and full sagittal width in mm.
+    private static let posteriorCuts:[V2]=[
+        V2(91.2,259.5),V2(91.8,249.2),V2(93.1,245.7),V2(95.1,237.7),
+        V2(96.7,230.6),V2(99.0,220.1),V2(97.8,212.4),V2(90.3,203.1)
+    ]
+
+    private func fitBack(_ target:inout [CameraPoint],_ m:PoseMap,_ mask:Silhouette,_ yaw:Float) {
+        let span=320*scale, view=clipped((abs(yaw)-1.12)/0.32,0,1)
+        guard view>0,span*min(mask.scale.x,mask.scale.y)>20 else {return}
+        func xy(_ i:Int)->V2 {V2(target[i-7].x,target[i-7].y)}
+        let axis=xy(24)-xy(7)
+        guard (0.88...2.0).contains(simd_length(axis)/span) else {return}
+        let back=perpendicular(unit(axis))*(yaw>0 ? span:-span)
+        // A forearm crossing behind the waist can merge with the silhouette.
+        func onArm(_ p:V2)->Bool {
+            for side in ["left_","right_"] {
+                guard let elbow=m.joint(side+"elbow",0.38) else {continue}
+                for key in ["shoulder","wrist"] {
+                    guard let end=m.joint(side+key,0.38) else {continue}
+                    let link=end-elbow
+                    let t=clipped(simd_dot(p-elbow,link)/max(1,simd_length_squared(link)),0,1)
+                    if simd_distance(p,elbow+link*t)<span*0.14 {return true}
+                }
+            }
+            return false
+        }
+        var residuals=[Float]()
+        for (j,cut) in Self.posteriorCuts.enumerated() {
+            let i=j+15, seed=xy(i)
+            guard let rear=mask.edge(from:seed,along:back,limit:0.56),
+                  let front=mask.edge(from:seed,along:-back,limit:0.75),
+                  (0.14...0.53).contains(rear),(0.15...0.69).contains(front) else {continue}
+            let edge=seed+back*rear
+            guard edge.x>1,edge.y>1,edge.x<m.frameSize.x-1,edge.y<m.frameSize.y-1,!onArm(edge) else {continue}
+            let band=Int(((1420-Self.discs[i].z)/25).rounded())
+            let nominal=cut*(bands[band].y/320)
+            let extra=rear+front-nominal.y
+            guard (-0.16...0.17).contains(extra) else {continue}
+            // Discount fullness on both sides of a shirt. Keep a dead zone
+            // around the atlas and fit one smooth bend, never individual rows.
+            residuals.append(rear-nominal.x-0.5*max(0,extra))
+        }
+        guard residuals.count>=5 else {return}
+        residuals.sort()
+        let gap=(residuals[residuals.count/2]+residuals[(residuals.count-1)/2])*0.5
+        let support=residuals.filter{abs($0-gap)<0.058}.count
+        guard support>=5 else {return}
+        let correction=clipped((gap-0.025)*0.72,0,0.09)*view*min(1,Float(support)/7)
+        guard correction>0 else {return}
+        // Peak at two thirds of the arc. Position and tangent corrections
+        // vanish at both the upper thoracic joint and the sacrum.
+        for i in 8..<24 {
+            let t=(Self.discs[7].z-Self.discs[i].z)/(Self.discs[7].z-Self.discs[24].z)
+            let weight=Float(729.0/16.0)*t*t*t*t*(1-t)*(1-t)
+            target[i-7]+=CameraPoint(back.x,back.y,0)*(weight*correction)
+        }
     }
 
     // All 24 links use a single shared chain of 25 joints. Set the endpoint
     // constraints exactly. Fit intermediate joints against rest curvature
     // and a measured waist offset, distributing length error over the arc.
     private mutating func chain(_ a:Int,_ b:Int,_ start:CameraPoint,_ end:CameraPoint,
-                                _ first:simd_quatf,_ last:simd_quatf,_ width0:Float,_ width1:Float,_ waist:CameraPoint) {
+                                _ first:simd_quatf,_ last:simd_quatf,_ width0:Float,_ width1:Float,_ waist:CameraPoint,
+                                profile:(PoseMap,Silhouette,Float)? = nil) {
         let rest=Self.discs
         let n=b-a
         var target=[CameraPoint](),lengths=[Float](),rotations=[simd_quatf]()
@@ -177,9 +239,10 @@ extension Rig {
             if j>0 {
                 let dist=simd_distance(rest[a+j],rest[a+j-1])
                 lengths.append(dist)
-                arc += simd_distance(target[j],target[j-1])
             }
         }
+        if let (map,mask,yaw)=profile {fitBack(&target,map,mask,yaw)}
+        for j in 1...n {arc += simd_distance(target[j],target[j-1])}
         let ratio=arc/max(0.001,lengths.reduce(0,+))
         let ideal=lengths.map{max(0.001,$0*ratio)}
         var joints=target

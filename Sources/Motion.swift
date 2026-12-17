@@ -16,6 +16,8 @@ struct Trunk {
     var depth: [Float?]
     var support: Float
     var pelvicRock:Float? = nil
+    var pelvicDepth:Float? = nil
+    var pairedPelvis:simd_quatf? = nil
     var shoulders=[V2.zero,V2.zero]
     var arm=[ArmEstimate(),ArmEstimate()]
 }

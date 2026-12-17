@@ -79,6 +79,71 @@ import CoreImage
         check(mean(jawError)<6 && mean(jawError)*2<mean(oldError),"Open jaw registration")
         check(mean(upperError)<6,"Lower incisor registration")
     }
+    static func croppedHead() {
+        // The eyes are just inside the frame. The face detector reports a
+        // coherent but half-sized face; no crown sample exists in the mask.
+        let size=V2(1000,720),eye=V2(486,22),span:Float=540
+        let s=span/320
+        let q=Projection(origin:eye+V2(0,350),right:V2(s,0),down:V2(0,s))
+        var matte:CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil,500,360,kCVPixelFormatType_OneComponent8,nil,&matte)==0)
+        let b=matte!
+        CVPixelBufferLockBaseAddress(b,[])
+        let ptr=CVPixelBufferGetBaseAddress(b)!.assumingMemoryBound(to:UInt8.self)
+        for y in 0..<360 {
+            let half=y<72 ? 75:y<137 ? 45:162
+            for x in 0..<500 {ptr[y*CVPixelBufferGetBytesPerRow(b)+x]=abs(x-243)<half ? 255:0}
+        }
+        CVPixelBufferUnlockBaseAddress(b,[])
+        func make(_ yaw:Float,_ k:Float,_ mask:Silhouette?,torso:Float=1)->Rig {
+            let line=V2(30.42*cos(yaw)*k,0)
+            func point(_ x:Float,_ y:Float,_ z:Float)->V2 {
+                eye+V2(x*cos(yaw)-y*sin(yaw),-z)*k
+            }
+            let anchors=FaceAnchors(root:point(0,-15,4),nose:point(0,-39,-30),
+                upperLip:point(0,-27,-61),lowerLip:point(0,-25,-62),
+                leftTemple:point(69,48,-1),rightTemple:point(-69,48,-1))
+            let face=FaceFit(leftEye:eye+line,rightEye:eye-line,chin:point(0,-16,-102),
+                             yaw:yaw,pitch:0,gape:0,anchors:anchors)
+            let box=HeadBox(center:eye+V2(0,37*k),size:V2(repeating:152*k),yaw:yaw,pitch:0)
+            let m=PoseMap(frameSize:size,joints:[:],face:face,head:box)
+            let p=Projection(origin:eye+(q.origin-eye)*torso,right:q.right*torso,down:q.down*torso)
+            return Rig(p,map:m,trim:Trim(),plate:.bones,mask:mask)
+        }
+        for mask in [matte,nil] {
+            let rig=Silhouette.read(mask,size:size) {make(0.21,0.94,$0)}
+            let skull=rig.transforms[1],jaw=rig.transforms[25]
+            let breadth=simd_length(skull.dx)*151
+            let chin=jaw.point(-0.66,1423,y:-170)
+            check((232...285).contains(breadth),"brow crop shrank the cranium")
+            check(abs(chin.y-eye.y-166)<17,"cropped jaw floated above chin")
+            check(simd_distance(skull.point(-0.66,1517.74,y:-161.16),eye)<1,"cropped eye anchor")
+            let d=Rig.discs[0]
+            let neck=rig.transforms[106].point(d.x,d.z,y:d.y)
+            check(simd_distance(skull.point(d.x,d.z,y:d.y),neck)<0.01,"cropped cervical attachment")
+        }
+        for yaw:Float in [-1.23,0,1.23] {
+            let rig=make(yaw,s,nil)
+            let skull=rig.transforms[1]
+            check(abs(simd_length(skull.dx)/s-cos(yaw))<0.04,"ordinary edge profile enlarged")
+            check(abs(simd_length(skull.dz)/s-1)<0.04,"ordinary edge height changed")
+            for error:Float in [0.49,2.4] {
+                let out=Silhouette.read(matte,size:size) {make(yaw,s*error,$0)}
+                let head=out.transforms[1]
+                let height=simd_length(head.dz)/s
+                check((0.74...1.24).contains(height),"gross scale outlier at yaw \(yaw), input \(error), height \(height)")
+                let turn=atan2(-head.depth.x,hypot(head.depth.y,head.depth.z))
+                check(abs(turn-yaw)<0.10,"size correction changed head turn")
+                let d=Rig.discs[0]
+                check(simd_distance(head.point(d.x,d.z,y:d.y),out.transforms[106].point(d.x,d.z,y:d.y))<0.01,
+                      "rescaled skull detached from C1")
+            }
+        }
+        let bend=Silhouette.read(matte,size:size) {make(0,s,$0,torso:0.64)}
+        check(abs(simd_length(bend.transforms[1].dz)/s-1)<0.05,"close head lost supported perspective")
+        let giant=make(0,2.4*s,nil)
+        check(simd_length(giant.transforms[1].dz)<1.45*s,"unbounded head without outline")
+    }
     static func photos(_ path:String) throws {
         let ctx=CIContext()
         for name in ["portrait","male_full_height_hands","pose"] {
@@ -119,7 +184,7 @@ import CoreImage
         }
     }
     static func main() throws {
-        run()
+        run();croppedHead()
         if CommandLine.arguments.count>1 {try photos(CommandLine.arguments[1])}
         print("PASS",n,"head and jaw checks")
     }

@@ -23,7 +23,7 @@ import simd
     static let matte=buffer(320,200,kCVPixelFormatType_OneComponent8)
     static func frame(_ index:Int,center:V2,span:Float,turn:Float,gape:Float,
                       slip:Float=0,single:Bool=false,body:Float=0,hips:Bool=false,
-                      faceVisible:Bool=true,mask:Bool=true)->PoseFrame {
+                      faceVisible:Bool=true,mask:Bool=true,headGain:Float=1)->PoseFrame {
         var joints=[String:Landmark]()
         func place(_ name:String,_ v:V2,_ conf:Double=0.95) {
             let p=v/size
@@ -32,7 +32,8 @@ import simd
         place("neck",center)
         let faceCenter=center+span*V2(0.16*sin(turn),-0.62)
         let eyes=faceCenter-span*V2(0,0.045)
-        let dx=span*V2(0.095*cos(turn),0)
+        let headSpan=span*headGain
+        let dx=headSpan*V2(0.095*cos(turn),0)
         for side:Float in [-1,1] {
             let name=side>0 ? "left_":"right_"
             let q=side*slip>0 ? abs(slip):0
@@ -45,10 +46,10 @@ import simd
         }
         place("nose",eyes+span*V2(sin(turn)*0.112,0.094))
         let box=HeadBox(center:faceCenter+span*V2(0,gape/700),
-                        size:V2(repeating:span*(0.50+gape/420-0.064*abs(sin(turn)))),yaw:turn,pitch:0)
+                        size:V2(repeating:headSpan*(0.50+gape/420-0.064*abs(sin(turn)))),yaw:turn,pitch:0)
         var face=FaceFit(leftEye:eyes+dx,rightEye:eyes-dx,
-                         chin:eyes+span*V2(0.035*sin(turn),0.315+gape/370),yaw:turn,pitch:0,gape:gape)
-        let upper=eyes+span*V2(0.08*sin(turn),0.19)
+                         chin:eyes+headSpan*V2(0.035*sin(turn),0.315+gape/370),yaw:turn,pitch:0,gape:gape)
+        let upper=eyes+headSpan*V2(0.08*sin(turn),0.19)
         face.anchors=FaceAnchors(root:eyes,nose:eyes+span*V2(0.11*sin(turn),0.093),upperLip:upper,
              lowerLip:upper+span*V2(0,gape/320),leftTemple:eyes+span*V2(0.20,0),rightTemple:eyes-span*V2(0.20,0))
         if mask {
@@ -126,6 +127,25 @@ import simd
         calibration.personal.beginCalibration()
         for i in 0...42 {_=calibration.run(frame(i,center:center,span:near,turn:0,gape:0))}
         guard let saved=calibration.personal.saved else {fatalError("No neutral reference")}
+        // Lean into a laptop. The top of the head leaves the image and
+        // the face is much closer than the two still-visible shoulders.
+        for mask in [true,false] {
+            var p=Pipeline()
+            p.personal=PersonalFit(saved:saved)
+            var worst:Float=0,after:Float=0
+            for i in 0..<220 {
+                let bend=clipped(Float(i-20)/18,0,1)-clipped(Float(i-158)/18,0,1)
+                let shoulders=near*(1+0.06*bend)
+                let f=frame(i,center:V2(636,350),span:shoulders,turn:0,gape:0,
+                            faceVisible:!(92...100).contains(i),mask:mask,headGain:1+0.67*bend)
+                let pose=p.run(f)
+                let error=abs(simd_length(pose.projection.right)*320/shoulders-1)
+                worst=max(worst,error)
+                if i>=195 {after=max(after,error)}
+            }
+            print("Forward bend, mask",mask,"worst %",100*worst,"returned %",100*after)
+            check(worst<0.08 && after<0.025,"A closer face resized the shoulder girdle")
+        }
         for direction:Float in [-1,1] {
             var p=Pipeline()
             p.personal=PersonalFit(saved:saved)

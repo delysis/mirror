@@ -109,6 +109,55 @@ struct HeadEnvelope {
     let crown:V2
     let axis:V2
     let incomplete:Bool
+
+    /// At the top of the image Vision can fit an entire small face into
+    /// the visible patch. Its eyes and chin then agree with one another but
+    /// disagree with both the torso and the width of the head in the matte.
+    static func cropped(_ m:PoseMap,_ p:Projection,_ mask:Silhouette?,_ shape:ScanShape?,
+                        yaw:Float)->HeadEnvelope? {
+        let span=simd_length(p.right)*320
+        let angle=m.face?.yaw ?? m.head?.yaw ?? yaw
+        guard span>45,abs(angle)<0.65 else {return nil}
+        let u=unit(p.right),v=perpendicular(u)
+        let eye:V2
+        if let f=m.face {eye=(f.leftEye+f.rightEye)*0.5}
+        else if let l=m.joint("left_eye"),let r=m.joint("right_eye") {eye=(l+r)*0.5}
+        else if let box=m.head {eye=box.center-v*(0.155*box.size.y)}
+        else {return nil}
+        let height=simd_dot(p.origin-eye,v)/span
+        guard (0.38...1.02).contains(height),
+              eye.y<span*0.34 || min(eye.x,m.frameSize.x-eye.x)<span*0.25 else {return nil}
+        let smallBox=m.head.map{$0.size.y<0.37*span} ?? false
+        let compressed=m.face.map { f in
+            simd_distance(f.leftEye,f.rightEye)<0.147*span*cos(angle) &&
+                simd_distance(eye,f.chin)<0.238*span
+        } ?? smallBox
+        guard compressed else {return nil}
+
+        // Cross-sections below the brow can still have two visible edges
+        // even when no ray through the crown ever leaves the foreground.
+        var cuts=[Float]()
+        if let mask {
+            for level:Float in [-0.06,-0.03,0,0.035,0.07,0.105] {
+                let seed=eye+v*(level*span)
+                guard let a=mask.edge(from:seed,along:-u*span,limit:0.52),
+                      let b=mask.edge(from:seed,along:u*span,limit:0.52),
+                      abs(a-b)<0.31,(0.39...0.76).contains(a+b) else {continue}
+                cuts.append(a+b)
+            }
+        }
+        let prior=clipped(shape?.headWidth ?? 0.535,0.43,0.64)
+        var width=prior
+        if cuts.count>=3 {
+            let measured=cuts.sorted()[cuts.count/2]
+            width=prior+clipped(measured-prior,-0.105,0.105)*0.84
+        } else if !smallBox && shape?.headWidth==nil {return nil}
+        let breadth=width*span
+        let chin=eye+v*(0.565*breadth)
+        return HeadEnvelope(center:eye,chin:chin,breadth:breadth,
+                            crown:eye-v*(0.745*breadth),axis:u,incomplete:true)
+    }
+
     static func measure(_ f:PoseFrame,fit:TrackingFit)->HeadEnvelope? {
         let size=V2(Float(f.width),Float(f.height))
         let p=PoseMap(frameSize:size,joints:fit.joints)
@@ -198,10 +247,15 @@ struct Rig {
         for i in 106...130 {transforms[i]=torso}
         if idle {
             for i in 0...130 {transforms[i]=torso}
-        } else if let m=map,let state {
+        } else if var m=map,let state {
+            // Both the initial attachment and the dense refinement must see
+            // the same evidence, before the cervical chain is fitted.
+            if m.envelope?.incomplete != true,
+               let crop=HeadEnvelope.cropped(m,p,mask,shape,yaw:heading) {m.envelope=crop}
             attachHead(m,q,u,v,heading,headSize,shape,mask)
             refineHead(m,q,headSize,mask,shape)
-            articulate(m,q,torso,state,trim)
+            boundHeadScale(m,p,headSize,mask,shape)
+            articulate(m,q,torso,state,trim,mask:mask)
             for i in 0...1 {attachSide(m,torso,shoulderFrame,state,i,scapula)}
             if plate.showsLimbs {attachExtremities(m,yaw:heading)}
         }

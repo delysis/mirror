@@ -233,6 +233,57 @@ private extension SIMD8 where Scalar==Float {
 }
 
 extension Rig {
+    /// Check the final fit, including the dense solve, before C1 is attached.
+    /// The two projected rows of a rigid rotation each have unit length.
+    /// Measuring both avoids treating the vanishing eye gap as scale in profile.
+    mutating func boundHeadScale(_ m:PoseMap,_ p:Projection,_ factor:Float,
+                                 _ mask:Silhouette?,_ shape:ScanShape?) {
+        let skull=transforms[1], k=simd_length(p.right)
+        guard skull.active,k>0.01,factor>0 else {return}
+        let power=simd_length_squared(skull.dx)+simd_length_squared(skull.dy)+simd_length_squared(skull.dz)
+        let relative=sqrt(power*0.5)/(k*factor)
+        guard relative.isFinite,relative>0.01,relative<0.83 || relative>1.19 else {return}
+        let eye=skull.point(-0.66,1517.74,y:-161.16)
+        let angle=m.face?.yaw ?? m.head?.yaw ?? atan2(-skull.depth.x,hypot(skull.depth.y,skull.depth.z))
+        let width=clipped(shape?.headWidth ?? 0.54,0.46,0.63)
+        let depth=clipped(shape?.headDepth ?? 0.68,0.57,0.78)
+        let expected=hypot(width*cos(angle),depth*sin(angle))*320*k
+        // A forward bend can genuinely bring the head much nearer the lens.
+        // Let a coherent, two-sided outline override the wider torso prior.
+        var target=clipped(relative,0.79,1.39)
+        if let mask {
+            let u=unit(p.right),v=perpendicular(u)
+            let center=eye+skull.dy*(42/(relative*factor))
+            var widths=[Float]()
+            for t:Float in [-0.14,-0.07,0,0.07,0.14] {
+                let row=center+v*(t*expected)
+                guard let a=mask.edge(from:row,along:-u*expected,limit:1.64),
+                      let b=mask.edge(from:row,along:u*expected,limit:1.64),
+                      (0.65...1.95).contains(a+b) else {continue}
+                widths.append(a+b)
+            }
+            if widths.count>=3 {
+                let mid=widths.sorted()[widths.count/2]
+                if widths.filter({abs($0-mid)<0.10*mid}).count>=3 {
+                    target=clipped(relative,max(0.76,mid*0.84),min(1.83,mid*1.13))
+                }
+            }
+        }
+        guard abs(target-relative)>0.001 else {return}
+        // Scale the articulated jaw with the cranium, keeping the same eye
+        // pivot, turn, crown correction, manual size and dental opening.
+        let height=simd_length(skull.dz)/(k*factor)
+        let floor=0.76*cos(clipped(m.face?.pitch ?? m.head?.pitch ?? 0,-0.62,0.62))
+        let gain=max(target/relative,min(0.96/relative,floor/max(0.01,height)))
+        for i in [1,25] {
+            let original=transforms[i]
+            var bone=original.pivoted(eye,0,.zero,gain)
+            bone.side.z=original.side.z
+            bone.depth *= gain
+            transforms[i]=bone
+        }
+    }
+
     mutating func refineHead(_ m:PoseMap,_ p:Projection,_ headSize:Float,_ mask:Silhouette?,_ shape:ScanShape?=nil) {
         guard let fit=CranialFit(m,transforms[1],scale,shape) else {return}
         let state=fit.solve()

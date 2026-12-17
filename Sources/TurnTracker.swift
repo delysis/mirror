@@ -505,9 +505,22 @@ struct TurnTracker {
         let reliableCaps=chest?.level != nil && abs(chest?.slope ?? 1)<0.27
         let shirtSupported=reliableCaps && close(garment,support,0.083)
         let nearSide=data.nearSide()
+        // In a forward bend the face can be much closer to the camera
+        // than the shoulder girdle. Its apparent size cannot establish
+        // foreshortening while both shoulders are broad and still square.
+        // Require agreement with the current contour or the last frontal
+        // span, never a shrinking pair in a supported turn.
+        let square:Bool
+        if let rawSpan,let pair,partial,nearSide==0,abs(faceSign)<0.32,abs(last.yaw)<0.23,
+           data.point("left_shoulder",0.55) != nil,data.point("right_shoulder",0.55) != nil,
+           simd_dot(unit(pair),u)>0.95,rawSpan>0.20*min(data.size.x,data.size.y) {
+            square=rawSpan>=h.frontalSpan*0.94 || outlineWidth
+        } else {square=false}
+        let cropped=f.head.map{$0.center.y-$0.size.y*0.5<1} ?? false
+        let independentHead=square && (cropped || max(headScale ?? 0,skull ?? 0)>(rawSpan ?? 0)*1.085)
         var distance:Float?, capWeight:Float=0
         if let rawSpan,let observed,rawSpan>0, nearSide==0,
-           supportedWidth || (outlineWidth && support==nil && hipScale==nil && movingFace && f.head != nil && abs(faceSign)>0.72) {
+           independentHead || supportedWidth || (outlineWidth && support==nil && hipScale==nil && movingFace && f.head != nil && abs(faceSign)>0.72) {
             // Follow unfiltered image scale during translation in depth.
             // At rest let the registered span suppress subpixel jitter.
             let weight=clipped((abs(rawSpan-s)/s-0.006)*24,0.12,0.90)
@@ -768,7 +781,7 @@ struct TurnTracker {
         if let distance {
             // A slowly narrowing shoulder pair with steady facial dimensions
             // is the beginning of a turn. Retain the independent upper bound.
-            let correcting=close(distance,support,0.10) ? support:hipScale
+            let correcting=independentHead ? nil:(close(distance,support,0.10) ? support:hipScale)
             let reference=(correcting.map{max(distance,$0)} ?? distance)
             state.frontalSpan=Self.lerp(h.frontalSpan,reference,Self.gain(dt,0.049))
         }
@@ -779,17 +792,17 @@ struct TurnTracker {
                 state.frontalSpan = Self.lerp(h.frontalSpan,span,Self.gain(dt,tau))
             }
             if !partial {state.aspect = Self.learn(h.aspect,span/(simd_length(down)*503),rate)}
-            if let box = f.head, abs(box.yaw)<0.34, (f.face?.gape ?? 0)<9 {
+            if !independentHead,let box = f.head, abs(box.yaw)<0.34, (f.face?.gape ?? 0)<9 {
                 state.headRatio = Self.learn(h.headRatio,box.size.y/span,rate)
                 let delta = (origin-box.center)/span, offset = V2(simd_dot(delta,axis),simd_dot(delta,normal))
                 state.neckOffset = h.neckOffset.map{$0+(offset-$0)*rate} ?? offset
             }
-            if !movingFace,let rawSpan,close(rawSpan,span,0.045),close(span,s,0.01) {
+            if !independentHead,!movingFace,let rawSpan,close(rawSpan,span,0.045),close(span,s,0.01) {
                 if let d=data.orbits {state.orbitalRatio=Self.learn(h.orbitalRatio,d/span,rate)}
                 if let d=data.maxilla {state.maxillaRatio=Self.learn(h.maxillaRatio,d/span,rate)}
                 state.pairedRatio=clipped(Self.learn(h.pairedRatio,h.pairedRatio*span/rawSpan,rate),0.91,1.09)
             }
-            if let chin = data.chinHeight {state.chinRatio = Self.learn(h.chinRatio,chin/span,rate)}
+            if !independentHead,let chin = data.chinHeight {state.chinRatio = Self.learn(h.chinRatio,chin/span,rate)}
             if let chest {
                 state.shirtRatio = Self.learn(h.shirtRatio,chest.width/span,rate)
                 if let level=chest.level,(0.07...0.27).contains(level/span) {
@@ -863,7 +876,7 @@ struct ProfileTracker {
             span=p.span
             // A head turn changes the face box. Only resize a cropped trunk
             // if the visible vertical joint baseline independently agrees.
-            if let head,let height=f.head?.size.y,let fraction=p.headHeight,
+            if shaft.y>0.72*simd_length(shaft),let head,let height=f.head?.size.y,let fraction=p.headHeight,
                let anchor=shoulder ?? hip {
                 let scale=height/fraction
                 let check=(anchor.y-head.y)/(shoulder != nil ? 0.59:ratio+0.59)
@@ -885,15 +898,27 @@ struct ProfileTracker {
             origin=hip-shaft
         } else {return nil}
         guard span.isFinite,span>35,span<min(size.x,size.y)*1.42,
-              shaft.y>0.72*simd_length(shaft) else {return nil}
+              shaft.y>0.025*simd_length(shaft) else {return nil}
+        let deep=shaft.y<0.72*simd_length(shaft)
+        // One current endpoint plus the chest outline may briefly support
+        // the last measured axis. A lost anchor cannot renew this interval.
+        if deep && !measured {
+            guard let prior,abs(prior.yaw)>0.95,f.time-prior.observed<=0.32,
+                  shoulder != nil || hip != nil else {return nil}
+        }
         let u = -perpendicular(unit(shaft))
         let spread:Float? = l.flatMap { left in r.map{abs(simd_dot(left-$0,u))/span} }
         if let spread,spread>0.68 {
             reset()
             return f.personCount==1 && tracked?.bridging==false ? tracked:nil
         }
-        if let p=prior,simd_distance(p.origin,origin)>0.85*span ||
-           !(0.58...1.72).contains(span/p.span) {reset()}
+        if let p=prior {
+            // A hinge can move the shoulder by more than a shoulder span
+            // around a stationary hip. Preserve polarity at the fixed end.
+            let anchored=measured && simd_distance(p.origin+p.shaft,origin+shaft)<0.32*span
+            if (!anchored && simd_distance(p.origin,origin)>0.85*span) ||
+                !(0.58...1.72).contains(span/p.span) {reset()}
+        }
         let old=prior
         let face=data.facing(u,span:span)
         let near=data.nearSide()
@@ -915,6 +940,12 @@ struct ProfileTracker {
         else if let tracked,!tracked.bridging,abs(tracked.yaw)>0.85 {sign=tracked.yaw}
         else {return nil}
 
+        // A measured bend can reacquire without an upright frame after a
+        // gap. Require independent profile evidence on that first frame.
+        if deep && old==nil {
+            guard measured,depth != nil || abs(near)>0.9 || abs(face)>0.72 ||
+                  (spread ?? 1)<0.38 && abs(sign)>0.9 else {return nil}
+        }
         var bridge=false
         if !measured {
             guard f.personCount==1 || (old != nil && head != nil) else {return nil}
@@ -931,7 +962,7 @@ struct ProfileTracker {
                 if let hip {shaft=hip-origin}
             }
             // Outline-only continuity is short and cannot refresh itself.
-            bridge=(shoulder==nil && hip==nil) || head==nil
+            bridge=deep || (shoulder==nil && hip==nil) || head==nil
             if bridge, old.map({f.time-$0.observed>0.32}) ?? true {return nil}
         }
         // Near 90 degrees the projected separation is dominated by landmark
@@ -945,7 +976,8 @@ struct ProfileTracker {
             origin=old.origin+(origin-old.origin)*gain(fast ? 0.02:0.055)
             let alpha=gain(abs(span-old.span)>0.07*span ? 0.038:0.12)
             span=old.span+(span-old.span)*alpha
-            shaft=old.shaft+(shaft-old.shaft)*alpha
+            let swing=gain(simd_distance(shaft,old.shaft)>0.06*span ? 0.027:0.062)
+            shaft=unit(old.shaft+(shaft-old.shaft)*swing)*(span*ratio)
             yaw=old.yaw+(yaw-old.yaw)*gain(0.11)
         }
         var headHeight=old?.headHeight

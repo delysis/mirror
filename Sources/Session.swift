@@ -51,7 +51,16 @@ final class Session:ObservableObject {
     private let camera:MirrorCamera
     private let source:CameraSource
     private var profileTracker=ProfileTracker()
+    private var stability=Stability()
     private var standing=Standing()
+    private var belt=PelvicRock()
+    private var contour=HipContour()
+    private var measuringRock=false
+    private func clearRock() {
+        belt=PelvicRock()
+        contour=HipContour()
+        measuringRock=false
+    }
     private var torsoRatio:Float?
     private weak var front:Session?
     @Published var stance=false
@@ -64,7 +73,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v8"
+    private static let profileKey="mirror.profile.v9"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -142,10 +151,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v8") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror7") {
+            if !prefs.bool(forKey:"mirror.migrated.v9") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror8") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v7"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v8"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -154,7 +163,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v8")
+                prefs.set(true,forKey:"mirror.migrated.v9")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -267,9 +276,11 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        clearRock()
         front?.standing=Standing()
         standing=Standing()
         profileTracker.reset()
+        stability=Stability()
         torsoRatio=nil
         guideScale=GuideScale()
         match=nil
@@ -283,7 +294,7 @@ final class Session:ObservableObject {
         personal.resetTracking()
     }
     func calibrate(frontOnly:Bool=false) {
-        if progress != nil {personal.cancelCalibration();standing=Standing()}
+        if progress != nil {personal.cancelCalibration();standing=Standing();phone?.clearRock()}
         else if hasFrame && !held && fixed == nil {
             let priorScale=guideScale
             let phoneScale=phone?.guideScale
@@ -291,6 +302,7 @@ final class Session:ObservableObject {
             guideScale=priorScale
             if let phoneScale {phone?.guideScale=phoneScale}
             personal.beginScan(frontOnly:frontOnly,paired:dual)
+            phone?.measuringRock=pairedScan
         }
         objectWillChange.send()
     }
@@ -316,15 +328,17 @@ final class Session:ObservableObject {
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
         if isPhone {
-            let ratio=front?.torsoRatio ?? personal.shape?.torsoLength
+            let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
             if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio) {tracked=profile}
         }
+        tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
         let sample=StandingSample(f,tracked,side:isPhone)
-        if !isPhone,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
+        let side=phone?.match
+        let upright=side?.standing.map {abs(f.time-$0.time)<=0.15 && abs($0.lean ?? 2)<0.34} ?? !dual
+        if !isPhone,upright,personal.shape?.torsoLength==nil,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
             let last=torsoRatio ?? personal.shape?.torsoLength ?? ratio
             torsoRatio=last+clipped(ratio-last,-0.10,0.10)*0.12
         }
-        let side=phone?.match
         let paired=pairedScan
         let before=scanStatus?.count ?? 0
         if sampling {
@@ -384,17 +398,42 @@ final class Session:ObservableObject {
             if f.personCount>1 {guideScale=GuideScale()}
             else {guideScale.observe(f,tracked)}
         }
-        if !isPhone {
+        if isPhone {
+            // Evaluate every new phone observation, even if the front view
+            // lost a hip. The renderer's carried matte is never a measurement.
+            if f.personCount>1 {clearRock()}
+            let reference=front?.pairedScan == true
+            if reference {measuringRock=true}
+            if measuringRock {
+                let seam=belt.update(f,tracked,reference:reference)
+                let outline=contour.update(f,tracked,reference:reference)
+                if !reference {
+                    if let seam,let outline,abs(seam-outline)<0.13 {
+                        trunk?.pelvicRock=seam*0.62+outline*0.38
+                    } else {trunk?.pelvicRock=outline ?? seam}
+                }
+            }
+            if var body=trunk,let sample {
+                let delta=sample.hipCenter-body.center
+                if simd_length(delta)<0.39*sample.scale {
+                    body.center += delta*0.68
+                    body.support=max(body.support,0.74)
+                }
+                trunk=body
+            }
+        } else {
             let accepted = !paired || (scanStatus?.count ?? 0)>before || (progress==nil && !personal.failed)
             if f.personCount>1 || (side?.frame.personCount ?? 0)>1 || (paired && before>0 && scanStatus?.count==0) {
                 standing=Standing()
+                phone?.clearRock()
             }
             if accepted {
-                standing.update(front:sample,side:side?.standing,sideFrame:side?.frame,
-                                sideFit:side?.fit,sampling:paired,torso:&trunk)
+                standing.update(time:f.time,front:sample,side:side?.standing,
+                                rock:side?.trunk?.pelvicRock,sampling:paired,torso:&trunk,
+                                projection:tracked?.projection,ratio:personal.shape?.torsoLength ?? torsoRatio)
             }
             if paired && progress==nil {
-                if personal.failed {standing=Standing()} else {standing.finishScan()}
+                if personal.failed {standing=Standing();phone?.clearRock()} else {standing.finishScan()}
             }
         }
         match=Match(frame:frame,fit:tracked,envelope:envelope,trunk:trunk,
@@ -473,7 +512,7 @@ final class Session:ObservableObject {
     }
     private func setFrozen(_ value:Bool) {
         held=value
-        if !held {tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()}
+        if !held {stability=Stability();profileTracker.reset();tracker.reset();turns.reset();motion=Motion();expansion=Excursion();personal.resetTracking()}
         else if progress != nil {personal.cancelCalibration()}
     }
     func cameraSettings() {
@@ -506,7 +545,9 @@ final class Session:ObservableObject {
     }
     func reset() {
         phone?.reset()
+        clearRock()
         profileTracker.reset()
+        stability=Stability()
         standing=Standing()
         guideScale=GuideScale()
         fixed=nil
@@ -526,8 +567,12 @@ final class Session:ObservableObject {
             let t=match?.fit
             var trunk=match?.trunk
             if isPhone,let front,let main=front.match,abs(main.frame.time-f.time)<=0.15,
-               front.stanceReading.paired {
-                trunk?.pelvicRock=front.stanceReading.rock
+               let a=main.trunk,let side=match?.standing,front.stanceReading.relative,
+               a.support>0.85,let measured=front.stanceReading.level,abs(a.chestYaw)<0.65 {
+                // View the same pelvis from the side, rotating the reference
+                // basis before local rock. Do not transfer pixel positions.
+                let camera=simd_quatf(angle: -side.direction * .pi/2,axis:CameraPoint(0,1,0))
+                trunk?.pairedPelvis=camera*Bone.rotation(measured,a.hipYaw,0)
             }
             let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:t?.joints ?? f.joints,
                             face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:match?.envelope,extremities:f.extremities,trunk:trunk)

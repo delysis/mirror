@@ -205,6 +205,54 @@ import CoreVideo
             check(update(PoseFrame(pixelBuffer:base,time:1.7,personCount:2,joints:[:]))==nil,"profile multi")
             check(update(frame(52,side,pair:true))==nil,"profile polarity crossed identity boundary")
             check(update(frame(53,side,pair:true,eye:side)) != nil,"signed head cue at overlap")
+            var bend=ProfileTracker()
+            _=bend.update(frame(0,side),tracked:nil,torsoRatio:ratio)
+            for i in 1...16 {
+                let angle=Float(i)*0.082
+                let v=V2(-side*sin(angle),cos(angle))
+                var j=frame(i,side).joints
+                let end=top+v*180*ratio
+                j[side>0 ? "right_hip":"left_hip"]=Landmark(x:Double(end.x/1000),y:Double(end.y/600),confidence:0.94)
+                let bent=PoseFrame(pixelBuffer:base,time:Double(i)/30,personCount:1,joints:j)
+                let solved=bend.update(bent,tracked:nil,torsoRatio:ratio)
+                check(solved != nil && abs(simd_length(solved!.projection.right)*320-180)<1,"lean collapsed side pose")
+            }
+            // A real hip hinge moves the shoulders, often hiding one
+            // endpoint briefly while the phone still sees the chest.
+            let down=V2(-side*sin(1.22),cos(1.22)),across = -perpendicular(down)
+            let pivot=top+V2(0,180*ratio),shoulder=pivot-down*180*ratio
+            let silhouette=make(250,150,kCVPixelFormatType_OneComponent8)
+            CVPixelBufferLockBaseAddress(silhouette,[])
+            let bytes=CVPixelBufferGetBaseAddress(silhouette)!.assumingMemoryBound(to:UInt8.self)
+            for y in 0..<150 {
+                for x in 0..<250 {
+                    let d=V2(Float(x*4+2),Float(y*4+2))-shoulder
+                    let body=abs(simd_dot(d,across))<64 && (-24...320).contains(simd_dot(d,down))
+                    bytes[y*CVPixelBufferGetBytesPerRow(silhouette)+x]=body ? 255:0
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(silhouette,[])
+            var hinge=ProfileTracker()
+            func testHinge(_ i:Int,_ hidden:String="",pair:Bool=false)->TrackingFit? {
+                var j=frame(i,side,pair:pair).joints
+                for key in Array(j.keys) where key.hasSuffix("shoulder") {
+                    j[key]=Landmark(x:Double(shoulder.x/1000),y:Double(shoulder.y/600),confidence:0.94)
+                }
+                if !hidden.isEmpty {j=j.filter{!$0.key.hasSuffix(hidden)}}
+                let f=PoseFrame(pixelBuffer:base,time:Double(i)/30,personCount:1,joints:j,mask:silhouette)
+                return hinge.update(f,tracked:nil,torsoRatio:ratio)
+            }
+            _=hinge.update(frame(0,side),tracked:nil,torsoRatio:ratio)
+            check(testHinge(3,pair:true) != nil,"fixed hip lost camera polarity")
+            for i in 4...8 {_=testHinge(i)}
+            for (i,missing) in ["hip","shoulder"].enumerated() {
+                let held=testHinge(i+9,missing)
+                check(held?.bridging==true && held?.partial==true,"deep one-anchor gap "+missing)
+            }
+            check(testHinge(19,"hip")==nil,"deep bridge renewed itself")
+            check(testHinge(35,pair:true)==nil,"ambiguous deep restart without polarity")
+            let resumed=testHinge(36)
+            check(resumed?.bridging==false && (resumed?.yaw ?? 0)*side>1.2,"deep restart requires no upright detour")
             check(update(PoseFrame(pixelBuffer:base,time:1.8,personCount:0,joints:[:],mask:mask))==nil,
                   "unidentified mask kept an obsolete profile")
         }

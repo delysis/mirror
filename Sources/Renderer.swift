@@ -82,6 +82,13 @@ struct Exposure {
             }
             if plate != .head {
                 let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:f.joints)
+                if paired,plate.showsLimbs,b[130].active {
+                    // Two projected axes make translation and rock legible
+                    // even when both hip sockets coincide in profile.
+                    let hip=b[130]
+                    line(hip.point(-87,811,y:-80),hip.point(87,811,y:-80),0)
+                    line(hip.point(0,848,y:-154),hip.point(0,848,y:1),0)
+                }
                 for i in 0...1 {
                     let name=i==0 ? "right_":"left_"
                     let side:Float=i==0 ? -1:1

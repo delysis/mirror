@@ -322,11 +322,18 @@ private struct StandingBar:View {
                  "Next standing cue • →"){index=(index+1)%cues.count}
                 .keyboardShortcut(.rightArrow,modifiers:[])
             Divider().frame(height:30)
-            measure("Hips",reading.level,"Higher hip in the front view",level:true)
+            measure("Level",reading.level,"Higher hip in the front view",level:true)
             if s.dual {
                 measure(reading.relative ? "Δ Lean":"Lean",reading.lean,"Shoulder over hip in profile • Positive is forward • Δ from scan")
                 measure(reading.relative ? "Δ Head":"Head",reading.head,"Ear over shoulder in profile • Positive is forward • Δ from scan")
-                measure("Δ Rock",reading.rock,"Change in side-view waistband angle since scan • Positive is front down")
+                VStack(alignment:.leading,spacing:4) {
+                    Text("Δ Shift").font(.system(size:11,weight:.medium)).foregroundStyle(boneWhite.opacity(0.8))
+                    Text(reading.shift.map{String(format:"%+.0f%%",$0*100)} ?? "—")
+                        .font(.system(size:14,weight:.medium,design:.monospaced))
+                        .foregroundStyle(reading.shift==nil ? boneWhite.opacity(0.46):patina)
+                }.frame(width:60,alignment:.leading)
+                    .help("Hips relative to shoulders • Positive is forward • Percent of shoulder span since scan")
+                measure("Δ Rock",reading.rock,"Estimated change from the back outline or waistband since scan • Positive is front down")
             }
             Tool("xmark","Close standing check • D"){s.stance=false}
         }.padding(.horizontal,16).frame(height:62).background(midnight)

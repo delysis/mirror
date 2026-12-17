@@ -1,0 +1,117 @@
+import Foundation
+import simd
+
+/// One per camera. Log projected span is a relative inverse-depth estimate.
+/// This layer sees the raw landmarks too, before the fitted skeleton has
+/// replaced any of them. It never advances on redraws or learns from a hold.
+struct Stability {
+    private struct State {
+        var size:V2
+        var time:Double
+        var logSpan:Float
+        var rate:Float
+        var center:V2
+        var height:Float
+    }
+    private var prior:State?
+
+    mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool)->TrackingFit? {
+        guard f.personCount<=1,f.time.isFinite else {prior=nil;return nil}
+        let size=V2(Float(f.width),Float(f.height))
+        if let p=prior,p.size != size || f.time-p.time>0.50 || f.time<p.time {prior=nil}
+        guard let fit else {return nil}
+        var q=fit.projection
+        let raw=simd_length(q.right)*320
+        let height=simd_length(q.down)*503
+        guard raw.isFinite,raw>12,height.isFinite,height>1,
+              q.origin.x.isFinite,q.origin.y.isFinite,fit.yaw.isFinite else {return nil}
+        let held=fit.bridging || f.personCount != 1
+        func point(_ key:String)->V2? {
+            guard !held,let j=f.joints[key],j.confidence>=0.40,
+                  (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+            return V2(Float(j.x),Float(j.y))*size
+        }
+        let profile=side && abs(fit.yaw)>1.05
+        func center(_ a:V2?,_ b:V2?,fallback:String)->V2? {
+            if let a,let b {return (a+b)*0.5}
+            return profile ? a ?? b ?? point(fallback):nil
+        }
+        let left=point("left_shoulder"),right=point("right_shoulder")
+        let shoulder=center(left,right,fallback:"neck")
+        let lh=point("left_hip"),rh=point("right_hip")
+        let hip=center(lh,rh,fallback:"root")
+        let ratio=shape?.torsoLength.flatMap{(1.0...2.2).contains($0) ? $0:nil} ?? 503/320
+        var measured:Float?
+        if let hip,let shoulder,simd_distance(hip,shoulder)>45 {
+            measured=simd_distance(hip,shoulder)
+        }
+        // A forward bend shortens the projected front torso. In profile it
+        // is shoulder separation that collapses. Never average the two blindly.
+        var target=log(raw)
+        var supported=false
+        if profile,let measured {
+            let axial=log(measured/ratio)
+            if abs(target-axial)>0.16 {target=axial}
+            supported=true
+        } else if abs(fit.yaw)<0.59,let left,let right,left.x-right.x>24 {
+            let width=simd_distance(left,right)/cos(fit.yaw)
+            let across=log(width)
+            let agrees=measured.map{abs(log($0/(ratio*width)))<0.14} ?? false
+            supported=agrees || abs(target-across)<0.11
+            if agrees,abs(target-across)>0.14 {
+                target=across
+            } else if abs(fit.yaw)<0.36,target>across+0.15 {
+                // Both hips can leave the image on approach. A face filling
+                // the camera cannot push both clavicles outside the shoulders.
+                target=across+0.07
+            }
+        }
+        // Both acromia can move inward on an overhead reach. Check two
+        // lengths independent of that gap before accepting a smaller body.
+        if !side,abs(fit.yaw)<0.65,let measured,let lh,let rh,let scale=shape?.hipSpan,
+           let shoulder,let hip,hip.y-shoulder.y>0.88*measured,lh.x>rh.x {
+            let axial=measured/ratio
+            let pelvic=simd_distance(lh,rh)/scale
+            if abs(pelvic-axial)<0.19*axial,raw<axial*0.90 {
+                let vote=log(0.58*axial+0.42*pelvic)
+                let continuous=prior.map{abs($0.logSpan-vote)<0.13} ?? false
+                target=continuous ? vote:log(axial)
+                supported=true
+            }
+        }
+        var rate:Float=0
+        var axialHeight=height
+        if let old=prior {
+            let dt=Float(f.time-old.time)
+            guard dt>0 else {return nil}
+            let step=min(0.10,dt)
+            let predicted=old.logSpan+old.rate*step*exp(-step/0.16)
+            let innovation=target-predicted
+            let tau:Float = supported ? (abs(innovation)>0.022 ? 0.020:0.054):0.10
+            let maximum=step*(supported ? 1.55:0.69)
+            let delta=held ? 0:clipped(predicted-old.logSpan+innovation*(1-exp(-step/tau)),-maximum,maximum)
+            target=old.logSpan+delta
+            rate=old.rate+(delta/dt-old.rate)*(1-exp(-step/0.084))
+
+            let travel=q.origin-old.center
+            let limit=exp(old.logSpan)*step*(supported ? 4.5:2.6)
+            q.origin=old.center+travel*min(1,limit/max(0.001,simd_length(travel)))
+            // Preserve measured foreshortening. Limit independent vertical
+            // jumps when the fit switches to a predicted or cropped torso.
+            let bound=step*(measured != nil ? 3.2:1.3)
+            axialHeight=old.height*exp(clipped(log(height/old.height),-bound,bound))
+        }
+        let span=exp(target)
+        if let measured,abs(height-measured)>0.22*measured,
+           abs(log(measured/(span*ratio)))<0.16 {
+            axialHeight=measured
+        }
+        if !held {
+            prior=State(size:size,time:f.time,logSpan:target,rate:rate,center:q.origin,height:axialHeight)
+        }
+        q.right *= span/raw
+        q.down *= axialHeight/height
+        return TrackingFit(projection:q,joints:fit.joints,yaw:fit.yaw,partial:fit.partial,
+                           bridging:fit.bridging,opacity:fit.opacity,face:fit.face,head:fit.head)
+    }
+}

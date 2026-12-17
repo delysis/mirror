@@ -1,4 +1,4 @@
-# Transparency Mirror 8
+# Transparency Mirror 9
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -33,6 +33,12 @@ shoulders overlap. The front fit uses the side view's change in lean and,
 when the hip landmarks agree, its evidence of a turn. Space freezes the
 latest frame from each camera.
 
+The mirror compares apparent size with recent movement, shoulder spacing
+and the scanned shoulder-to-hip length. During a forward bend, the phone
+measures the tilt of that line. The Mac uses it to shorten the projected
+torso even if the hips move out of view. The scale percentages are relative
+to each camera’s own starting position.
+
 ## Standing
 
 **D** opens the standing check. Follow the arrows at your own pace. Feel
@@ -40,16 +46,18 @@ the contact of both feet, leave a little freedom in the knees and see how
 little effort it takes to let your crown rise. Try the same turn or first
 step before and after. Keep whichever version feels easier.
 
-The Hips arrows on the standing bar identify the higher hip in the front
+The Level arrows on the standing bar identify the higher hip in the front
 view. The separate G strip shows rotation. From the side, Lean follows
 the shoulder relative to the hip and Head follows the ear relative to
 the shoulder. Positive angles mean farther forward. A delta means change
 from the paired scan. Keep the cameras in place for this comparison.
 
-Rock follows a visible waistband in profile. A positive change means the
-front of the band has dipped. For a reading, keep the belt line visible
-from the side during the scan and afterward. A loose shirt can move on
-its own. A dash means the reference or the current measurement is missing.
+Shift follows the hips relative to the shoulders in profile. Moving the
+hips toward the Mac gives a positive change, expressed as a percentage
+of shoulder span. Rock estimates pelvic rotation from a waistband or
+the changing curve of the lower back. A positive angle means the front
+has dipped. Close-fitting fabric helps. A dash means the reference or
+the current measurement is missing.
 These angles describe the image. The check asks you how open or at ease
 you feel. You can repeat **K** to choose a new starting stance.
 
@@ -104,15 +112,16 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 8
-imports a valid v7 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 9
+imports a valid v8 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
 In Bones or Whole, press G. Gold rings mark the detected landmarks.
 Mint dots show where the model puts them. Each connecting line shows
 the error for that landmark in this frame. The mint path follows the
-fitted spine. Press Space to freeze the image and V to see the surface
+fitted spine. With both cameras, the two mint lines at the pelvis show
+its axes. Press Space to freeze the image and V to see the surface
 under the marks. Pin uses the shoulder handles instead.
 
 The first steady frontal pose sets the scale reference. The readout shows
@@ -228,7 +237,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 8.app"
+    open "build/Transparency Mirror 9.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

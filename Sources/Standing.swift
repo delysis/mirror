@@ -9,6 +9,8 @@ struct StandingSample {
     var neck:Float?
     var separation:Float?
     var ratio:Float?
+    var hipOffset:Float
+    var hipCenter:V2
     var direction:Float
     var time:Double
     var scale:Float
@@ -29,10 +31,14 @@ struct StandingSample {
             if let a,let b {return (a+b)*0.5}
             return side ? a ?? b:nil
         }
-        guard let shoulder=center("shoulder"),let hip=center("hip"),
-              (0.82...2.35).contains((hip.y-shoulder.y)/span) else {return nil}
+        guard let shoulder=center("shoulder") ?? (side ? point("neck"):nil),
+              let hip=center("hip") ?? (side ? point("root"):nil),
+              (0.80...2.35).contains(simd_distance(hip,shoulder)/span),
+              (hip.y-shoulder.y)>(side ? 0.04:0.65)*span else {return nil}
         time=f.time
         direction=side && yaw<0 ? -1:1
+        hipOffset=(hip.x-shoulder.x)*direction/span
+        hipCenter=hip
         scale=span
         let length=simd_distance(hip,shoulder)
         ratio=length/span
@@ -56,6 +62,7 @@ struct StanceReading {
     var lean:Float?
     var head:Float?
     var turn:Float?
+    var shift:Float?
     var rock:Float?
     var paired=false
     var relative=false
@@ -70,15 +77,18 @@ struct Standing {
         var head:Float?
         var width:Float?
         var cross:Float?
+        var offset:Float
         var direction:Float
     }
     private var samples=[(StandingSample,StandingSample)]()
     private var zero:Reference?
-    private var rock=PelvicRock()
+
     private var previous=StanceReading()
     private var last:Double?
     private var lastSide:Double?
-    private var lastRock:Float?
+    private var flexion:Float?
+    private var flexTime:Double?
+
     private var lastTurn:Float?
     private var votes=0
     private(set) var reading=StanceReading()
@@ -95,58 +105,91 @@ struct Standing {
         zero=Reference(lean:lean,head:stable(samples.compactMap{$0.1.neck},0.16),
                        width:stable(samples.compactMap{$0.0.separation},0.075),
                        cross:stable(samples.compactMap{$0.1.separation},0.065),
+                       offset:stable(samples.map{$0.1.hipOffset},0.12) ?? first.1.hipOffset,
                        direction:first.1.direction)
     }
 
-    mutating func update(front:StandingSample?,side:StandingSample?,sideFrame:PoseFrame?,
-                         sideFit:TrackingFit?,sampling:Bool,torso:inout Trunk?) {
-        guard let a=front else {
-            reading=StanceReading();last=nil;votes=0
-            return
-        }
-        let t=a.time
+    mutating func update(time t:Double,front:StandingSample?,side:StandingSample?,
+                         rock:Float?,sampling:Bool,torso:inout Trunk?,
+                         projection:Projection?=nil,ratio:Float?=nil) {
         let dt=t-(last ?? t)
-        let gain:Float = dt>0 && dt<0.3 ? Float(1-exp(-dt/0.105)):1
+        let gain:Float = dt>0 && dt<0.3 ? Float(1-exp(-dt/0.060)):1
         func smooth(_ v:Float?,_ old:Float?)->Float? {
             guard let v,let old else {return v}
             return old+(v-old)*gain
         }
         previous=reading
-        reading=StanceReading(level:smooth(a.line,previous.level))
+        reading=StanceReading(level:smooth(front?.line,previous.level))
         last=t
-        guard let b=side,let f=sideFrame,abs(t-b.time)<=0.15,b.time==f.time,
-              let slope=b.lean else {votes=0;lastRock=nil;return}
+        // A cropped frontal hip is not a reason to discard a current
+        // measurement of forward travel or pelvic tilt from the other view.
+        let b=side.flatMap {abs(t-$0.time)<=0.15 ? $0:nil}
+        // Profile flexion foreshortens the frontal shoulder-to-hip vector.
+        // Rotate a fixed-length segment, preserving a measured front anchor.
+        // Filter the angle separately so sparse phone frames do not switch
+        // the entire torso between the frontal and paired solutions.
+        if !sampling,let q=projection,var body=torso,abs(body.chestYaw)<0.85 {
+            if let b,let angle=b.lean,zero == nil || zero?.direction==b.direction {
+                let base=zero?.lean ?? 0
+                let target=clipped(angle-base,-1.48,1.54)
+                let lastAngle=flexion ?? body.pitch
+                let step=clipped(Float(dt),0.008,0.1)
+                flexion=lastAngle+clipped((target-lastAngle)*gain,-step*5.8,step*5.8)
+                flexTime=t
+            }
+            if let angle=flexion,let start=flexTime {
+                let weight=clipped(1-Float(t-start-0.08)/0.24,0,1)
+                if weight<=0 {flexion=nil}
+                let deep=clipped((abs(angle)-0.18)/0.46,0,1)
+                let trust=weight*(0.82+0.17*deep)
+                let span=simd_length(q.right)*320
+                let length=span*clipped(ratio ?? body.spineLength/span,1.05,2.12)
+                body.pitch += (angle-body.pitch)*trust
+                body.spineLength += (length-body.spineLength)*deep*weight
+                if front==nil || body.support<0.85 {
+                    let projected=q.origin.y+length*cos(angle)*cos(body.chestRoll)
+                    body.center.y += (projected-body.center.y)*deep*weight
+                }
+                body.pelvicDepth=sin(body.pitch)*body.spineLength
+                torso=body
+            }
+        }
+        guard let b,let slope=b.lean else {votes=0;return}
         reading.paired=true
         let fresh=lastSide != b.time
         if fresh {
             lastSide=b.time
-            if sampling {
+            if sampling,let a=front {
                 if let prior=samples.last,b.direction != prior.1.direction || b.time-prior.1.time>0.45 {
-                    samples.removeAll();rock=PelvicRock()
+                    samples.removeAll()
                 }
                 samples.append((a,b))
                 if samples.count>90 {samples.removeFirst()}
             }
-            if sampling || zero != nil {
-                lastRock=rock.update(f,sideFit,reference:sampling)
-            }
         }
+        if !sampling {reading.rock=rock}
         guard !sampling,let ref=zero,b.direction==ref.direction else {
             reading.lean=smooth(slope,previous.lean)
             reading.head=smooth(b.neck,previous.head)
+            torso?.pelvicRock=reading.rock
             return
         }
         reading.relative=true
         reading.lean=smooth(slope-ref.lean,previous.relative ? previous.lean:nil)
+        reading.shift=smooth(b.hipOffset-ref.offset,previous.shift)
         if let head=b.neck,let base=ref.head {
             reading.head=smooth(head-base,previous.relative ? previous.head:nil)
         }
-        reading.rock=smooth(lastRock,previous.rock)
         guard var trunk=torso else {return}
-        if let lean=reading.lean,abs(lean)<0.85 {
-            trunk.pitch += clipped(lean-trunk.pitch,-0.46,0.46)*0.69
+        if let shift=reading.shift,let q=projection {
+            let span=simd_length(q.right)*320
+            let toward = -clipped(shift,-1.55,1.55)*span
+            let depth=trunk.pelvicDepth ?? 0
+            let deep=clipped((abs(trunk.pitch)-0.24)/0.40,0,1)
+            trunk.pelvicDepth=toward+(depth-toward)*deep
         }
         trunk.pelvicRock=reading.rock
+        guard let a=front else {torso=trunk;votes=0;return}
         // At a side-on camera, the normally hidden hip baseline becomes
         // visible during a twist. Compare its signed change with the front
         // projection. Reject swapped hips or a poor fit to the same segment.

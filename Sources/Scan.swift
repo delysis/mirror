@@ -62,10 +62,13 @@ struct ScanShape:Codable {
     /// They describe the observed exterior, including hair and clothing.
     let headWidth, headHeight, headDepth, neckWidth, shoulderWidth:Float?
     let chestWidth, waistWidth, hipWidth, torsoLength:Float?
+    // Joint spacing is independent of the exterior pants measurement.
+    var hipSpan:Float?
 
     var valid:Bool {
         guard bands.count==33, limbs.count==12, (8...400).contains(frontViews),
               sideViews == 0 || (6...200).contains(sideViews) else {return false}
+        if let hipSpan,!(0.32...0.82).contains(hipSpan) {return false}
         let values=[headWidth,headHeight,headDepth,neckWidth,shoulderWidth,chestWidth,waistWidth,hipWidth,torsoLength]
         guard values.compactMap({$0}).allSatisfy({(0.06...2.50).contains($0)}) else {return false}
         guard bands.allSatisfy({(0.72...1.32).contains($0.x) && (0.72...1.32).contains($0.y)
@@ -86,7 +89,7 @@ private struct ScanSample {
     var sections = [Float?](repeating:nil,count:33)
     var lengths = [Float?](repeating:nil,count:12)
     var widths = [Float?](repeating:nil,count:12)
-    var headWidth, headHeight, neck, eyes, shoulders, inset, torsoLength, correction:Float?
+    var headWidth, headHeight, neck, eyes, shoulders, inset, torsoLength, hipSpan, correction:Float?
     let span:Float
     let origin:V2
     let yaw:Float
@@ -212,6 +215,8 @@ private struct ScanSample {
         if !pose.partial, let a=joint("left_hip"),let b=joint("right_hip") {
             let d=simd_distance((a+b)*0.5,q.origin)/span
             if (0.95...2.2).contains(d) {s.torsoLength=d}
+            let spacing=simd_distance(a,b)/span
+            if (0.32...0.82).contains(spacing),abs(a.y-b.y)<0.18*span {s.hipSpan=spacing}
         }
         for (index,name) in ["right_","left_"].enumerated() {
             for (i,keys) in [(0,("shoulder","elbow")),(2,("elbow","wrist")),(6,("hip","knee")),(8,("knee","ankle"))] {
@@ -484,7 +489,8 @@ struct BodyScan {
         let shape=ScanShape(bands:bands,limbs:limbs,frontViews:front.count,sideViews:side.count,
             headWidth:headWidth,headHeight:measured(front){$0.headHeight},headDepth:headDepth,
             neckWidth:measured(front){$0.neck},shoulderWidth:measured(front){$0.shoulders},
-            chestWidth:span(8...12),waistWidth:span(15...19),hipWidth:span(22...26),torsoLength:length)
+            chestWidth:span(8...12),waistWidth:span(15...19),hipWidth:span(22...26),torsoLength:length,
+            hipSpan:measured(front){$0.hipSpan})
         guard shape.valid else {failed=true;return nil}
         let breadth=measured(front){$0.correction} ?? 1
         let top=measured(front){$0.inset} ?? 0.17
