@@ -493,14 +493,13 @@ private extension LimbViews {
                 knees=[(localKnee,0)]
             }
         }
-        // If only a frontal view sees the leg, the two depth solutions
-        // can separate again after a tangent. An unbounded prior would
-        // increasingly reward following the wrong one even when it puts
-        // both missing landmarks well inside the other camera's frame.
+        // With only a frontal view, depth can change branch after a
+        // tangent. Limit the cost of moving both points together so a
+        // crop can disprove the old knee depth.
         let kneeSupport=confidence(name+"knee")
         let seen=kneeSupport+confidence(name+"ankle")
         let alignment=seen.y==0 ? lateral.z:s*lateral.x+c*lateral.z
-        let travelLimit:Float=seen.min()==0 && abs(alignment)<0.55 ? 0.30*thigh:.infinity
+        let travelScale:Float=seen.min()==0 && abs(alignment)<0.55 ? 0.30*thigh:.infinity
         var best:(CameraPoint,CameraPoint)?,cost=Float.infinity
         for (knee,kneeCost) in knees {
             let a=knee-hip
@@ -519,7 +518,16 @@ private extension LimbViews {
                 let travel=(lastKnee.map{simd_distance(knee,$0)} ?? 0)
                           + (lastAnkle.map{simd_distance(ankle,$0)} ?? 0)
                 let across=abs(simd_dot(a,lateral))+abs(simd_dot(b,lateral))
-                let score=kneeCost+footCost+0.15*min(travel,travelLimit)+0.45*across+300*max(0,-0.08-bend)
+                // Moving both joints along the ray leaves the shin
+                // vector unchanged. Reversing just the shin does not.
+                // Keep a diminishing penalty for that relative swing
+                // even when both candidates exceed the travel cap.
+                var distance=min(travel,travelScale)
+                if travel>travelScale,let lastKnee,let lastAnkle {
+                    let swing=simd_distance(b,lastAnkle-lastKnee)
+                    if swing>travelScale {distance+=travelScale*log(swing/travelScale)}
+                }
+                let score=kneeCost+footCost+0.15*distance+0.45*across+300*max(0,-0.08-bend)
                 if score<cost {best=(knee,ankle);cost=score}
             }
         }
@@ -822,10 +830,15 @@ extension Rig {
                     allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle
-                    // With no measured knee, a new stereo target can
-                    // rotate both links at once. Bound their combined
-                    // correction in the moving pelvis frame.
-                    if joint == .zero,distal.min()>0.5,let lastAnkle,let ankle=tip {
+                    // Two legal link rotations can add up to a large
+                    // foot jump. Limit the combined correction when a
+                    // stereo ankle has no knee, or a single view must
+                    // pick a depth for a standing leg. A horizontal
+                    // leg needs the full correction during a fold.
+                    let stereoFoot = joint == .zero && distal.min()>0.5
+                    let monocular = (joint+distal).min()==0 && simd_dot(joint,distal)>0.25
+                    if let lastAnkle,let ankle=tip,
+                       stereoFoot || (monocular && LimbViews.upright(lastAnkle-start) && LimbViews.upright(ankle-start)) {
                         let d=ankle-lastAnkle
                         if simd_length(d)>motion.jumpLimit {
                             let limited=lastAnkle+simd_normalize(d)*motion.jumpLimit
@@ -843,6 +856,17 @@ extension Rig {
                 } else {
                     middle=motion.legPoint(views,upper,mid,&joint,expected:lastKnee)
                     tip=motion.legPoint(views,lower,end,&distal,expected:lastAnkle)
+                    // The knee may retain its shared depth after the shin
+                    // has expired. With one returning ankle observation,
+                    // transfer the local shin's depth relative to that
+                    // knee, preserving the local transverse components.
+                    if lastAnkle==nil,let knee=middle,let target=tip,distal.min()==0,
+                       !swapped,simd_dot(joint,distal)>0.25 {
+                        let source=distal.x>0 ? views.a:views.b
+                        let local=source.transforms[lower].camera(mid,1)
+                        let axis=distal.x>0 ? CameraPoint(0,0,1):CameraPoint(views.s,0,views.c)
+                        tip=target+axis*simd_dot(knee-local,axis)
+                    }
                 }
                 if !swapped,folded {
                     let lateral=pelvis.act(CameraPoint(1,0,0))

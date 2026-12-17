@@ -282,7 +282,7 @@ struct SharedBody {
     // the sphere of possible pelvis positions. A recent measured bend
     // selects the depth branch. Reject inconsistent or tangent solutions.
     private static func frontalHinge(_ axes:BodyAxes,_ lens:PairedProjection.Lens,
-                                     prior:CameraPoint,length:Float)->CameraPoint? {
+                                     prior:CameraPoint,length:Float)->(axis:CameraPoint,bothBent:Bool)? {
         guard abs(prior.z)>0.6,let top=axes.chest.middle,let hip=axes.hip.middle,
               min(axes.chest.quality,axes.hip.quality)>0.5 else {return nil}
         let camera=PairedProjection.Lens(anchor:top,principal:lens.principal,focal:lens.focal,scale:lens.scale)
@@ -290,8 +290,18 @@ struct SharedBody {
         let nearest=d-ray*simd_dot(d,ray)
         let margin=length*length-simd_length_squared(nearest)
         guard margin>0 else {return nil}
-        let axis=(ray*copysign(sqrt(margin),simd_dot(prior,ray))-nearest)/length
-        return simd_dot(axis,prior)>0.94 ? axis:nil
+        let along=ray*copysign(sqrt(margin),simd_dot(prior,ray))
+        let axis=(along-nearest)/length
+        guard simd_dot(axis,prior)>0.94 else {return nil}
+        // If both ray/sphere intersections require a deep bend, even
+        // the alternative depth rules out a return to upright. The
+        // recent profile still determines which way the person bends.
+        // Check again at the smaller scale implied by the measured
+        // shoulders. A lagging large fit can shorten an upright trunk.
+        let span=axes.chest.line?.x ?? 0
+        let short=length*clipped(span/(320*lens.scale),0,1)
+        let depth=abs(ray.z)*sqrt(max(0,short*short-simd_length_squared(nearest)))
+        return (axis,depth-abs(nearest.z)>0.6*short)
     }
 
     // Shortest rotation on SO(3). The sign of a quaternion and the branch
@@ -421,20 +431,31 @@ struct SharedBody {
             if let sample=hipSpan(hinge) {
                 bendWidth.record(sample.corrected,at:front.time)
             }
-        } else if frontBody,let priorChest,let when=previous?.bendTime,
+        } else if frontBody,let priorChest,let previous,let when=previous.bendTime,
                   (0...0.45).contains(stamp-when),profile.profileChord(offset)==nil,
-                  let k=left.calibrated,
-                  let axis=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320) {
-            hinge=axis
-            bendTime=when
-            if let previous {bendWidth=previous.bendWidth}
-            // Extend the short recovery window only with independent
-            // width evidence. Demand a 3:1 residual advantage and a
-            // one-pixel margin before favoring the bent interpretation.
-            if let reference=bendWidth.median,let sample=hipSpan(axis) {
-                let upright=abs(sample.observed-reference)
-                let bent=abs(sample.corrected-reference)
-                if bent*3+1/sample.shoulders<upright {bendTime=front.time}
+                  let k=left.calibrated {
+            if axes.hip.quality<=0.5 {
+                // The profile can lose a hip one exposure before the
+                // front acquires it. Keep the branch history, without
+                // advancing its timestamp or inventing a measurement.
+                bendTime=when
+                bendWidth=previous.bendWidth
+            } else if let solution=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320) {
+                hinge=solution.axis
+                bendTime=when
+                bendWidth=previous.bendWidth
+                // Only fresh bilateral evidence can renew the branch.
+                // Ambiguous rays also require a 3:1 residual advantage
+                // and one pixel of margin from the learned hip width.
+                if let sample=hipSpan(solution.axis) {
+                    if solution.bothBent {
+                        bendTime=front.time
+                    } else if let reference=bendWidth.median {
+                        let upright=abs(sample.observed-reference)
+                        let bent=abs(sample.corrected-reference)
+                        if bent*3+1/sample.shoulders<upright {bendTime=front.time}
+                    }
+                }
             }
         }
         let cropped=axes.chest.line==nil

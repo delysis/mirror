@@ -4,7 +4,9 @@ All distances are in mm. Signed Z errors are drawn minus truth, positive away
 from the Mac. Peaks retain the sign of the largest magnitude. Velocity is the
 change of position error over replay time, including platform motion in both
 trajectories. Return velocities span the entire gap, separately from adjacent
-display ticks. World locations inherit the trace's paired chest anchor.
+display ticks. Planted excursion measures the displacement over each
+stationary interval of up to 200 ms, counting incomplete intervals as
+missing. World locations inherit the trace's paired chest anchor.
 With --build, compare rendered arm segments against the mannequin's torso
 in world space, independently of the solver's fitted rib ellipsoid.
 """
@@ -142,7 +144,7 @@ class Metric:
 
 
 def audit(stream, sides, lenses, start, end, build=None):
-    results, last = {}, {}
+    results, last, stance = {}, {}, {}
     clock = -math.inf
     for frame, time, truth, panes in stream:
         if not math.isfinite(time) or time <= clock:
@@ -188,6 +190,20 @@ def audit(stream, sides, lenses, start, end, build=None):
                 hip, knee, ankle = (side + "_" + part for part in ("hip", "knee", "ankle"))
                 for joint in (hip, knee, ankle):
                     position(joint, truth[joint], drawn[joint])
+                # A smoother can split a large step across several ticks.
+                # Keep the longest suffix with every pair of true positions
+                # stationary. Allow 5 microseconds for Float timestamps.
+                history = stance.setdefault((lens, ankle), [])
+                complete = drawn[ankle] is not None
+                for i in reversed(range(len(history))):
+                    f, t, point, prior = history[i]
+                    if time - t > 0.200005 or math.dist(point, truth[ankle]) >= 0.01:
+                        del history[:i + 1]
+                        break
+                    complete = complete and prior is not None
+                    distance = math.dist(prior, drawn[ankle]) if complete else None
+                    report(ankle, "planted_200ms_mm", distance, f, time - t)
+                history.append((frame, time, truth[ankle], drawn[ankle]))
                 expected = delta(truth[ankle], truth[hip])
                 actual = delta(drawn[ankle], drawn[hip]) if drawn[ankle] and drawn[hip] else None
                 report(side, "hip_ankle_deg", angle(expected, actual) if actual else None)
@@ -241,7 +257,19 @@ def self_test():
     raised = dict(truth, right_ankle=(-87, -240, 814))
     off_floor = audit([(1, 0.1, raised, {"mac": raised})], ["right"], ["mac"], 1, 1)
     assert ("mac", "right_ankle", "below_floor_mm") not in off_floor
-    print("PASS segment clearance, moving truth, signed depth, reversed leg, missing ankle and timed return")
+    key = ("mac", "right_ankle", "planted_200ms_mm")
+    assert key not in metrics  # moving platform
+    sample = []
+    for i, z in enumerate([0, 100, 200, 300, None, 900], 1):
+        ankle = None if z is None else (-87, -65, z)
+        sample.append((i, i * 0.1, truth, {"mac": dict(truth, right_ankle=ankle)}))
+    drift = audit(sample, ["right"], ["mac"], 1, 6)[key]
+    assert (drift.peak, drift.start, drift.end) == (200, 1, 3)
+    # Two steps touch the gap. Both longer intervals including it are missing.
+    assert (drift.samples, drift.missing) == (9, 4)
+    sample[1] = (2, 0.2, raised, sample[1][3])
+    assert key not in audit(sample, ["right"], ["mac"], 1, 3)
+    print("PASS segment clearance, moving truth, planted excursion, signed depth, reversed leg, missing ankle and timed return")
 
 
 if __name__ == "__main__":

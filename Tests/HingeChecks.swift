@@ -8,6 +8,8 @@ func checkHinge() {
     checkBentAbduction()
     checkProjectedHipSpan()
     checkCroppedKnee()
+    checkHingeBranch(87,scenario:.handoff)
+    checkHingeBranch(87,scenario:.lagging)
     for halfWidth:Float in [78.3,87,95.7] {
         checkHingeBranch(halfWidth)
     }
@@ -68,14 +70,22 @@ func checkHinge() {
     }
 }
 
-// An off-centre hip ray intersects the torso sphere twice. With these
-// optics a deep bend and upright stance give identical hip midpoints.
-// Only the apparent hip span changes as the pelvis moves in depth.
-func checkHingeBranch(_ halfWidth:Float) {
-    let focal:Float=500,range:Float=2600,length:Float=504
-    let slope:Float=0.45,angle=2*atan(slope),scale=focal/range
+private enum HingeScenario {case ambiguous,handoff,lagging}
+
+// In the off-centre case, a deep bend and upright stance project to
+// identical hip midpoints. The handoff cases have no prior paired hip
+// span. The Mac first sees the hips after the side view loses them.
+private func checkHingeBranch(_ halfWidth:Float,scenario:HingeScenario = .ambiguous) {
+    let ambiguous=scenario == .ambiguous,lagging=scenario == .lagging
+    let focal:Float=ambiguous ? 500:900,scale=focal/2600
+    // On a shorter build a 25% stale overestimate of scale would
+    // admit only deep bends even after the subject stands upright.
+    let length:Float=lagging ? 0.92*504:504
+    let frontScale=lagging ? 0.80*scale:scale
+    let slope:Float=ambiguous ? 0.45:0
+    let angle:Float=ambiguous ? 2*atan(slope):(lagging ? 0.82:1.35)
     let center=V2(640,360),size=V2(1280,720)
-    let top=center-V2(0,focal*slope+length*scale)
+    let top=center-V2(0,focal*slope+length*frontScale)
     let optics=CameraOptics(focal:V2(repeating:focal),center:center,size:size)!
     for sign:Float in [-1,1] {
         let offset=sign*Float.pi/2
@@ -88,18 +98,18 @@ func checkHingeBranch(_ halfWidth:Float) {
         // Each biased Mac exposure spans three phone ticks. A single weak or
         // missing hip just before that burst must not erase the clean history.
         enum Gap {case none,weak,missing}
-        let cases:[(held:Bool,bias:Float,burst:Float,gap:Gap)]=[
+        let cases:[(held:Bool,bias:Float,burst:Float,gap:Gap)]=ambiguous ? [
             (true,1,1,.none),(false,1,1,.none),(false,0.9,1,.none),
             (true,1,0.86,.none),(false,0.9,1.06,.none),
             (true,1,0.86,.missing),(false,0.9,1.06,.weak)
-        ]
+        ]:[(!lagging,1,1,.none)]
         for (held,bias,burst,gap) in cases {
             var previous:SharedBody?
             var worst:Float=0
             for tick in 0...89 {
                 // Lose both feeds briefly during the return, then retain
                 // frontal hips while the profile is cropped for two seconds.
-                if (21...28).contains(tick) {continue}
+                if scenario != .handoff && (21...28).contains(tick) {continue}
                 let paired=tick<=20
                 let pitch:Float=paired || held ? angle:0
                 func frame(_ phone:Bool)->PoseFrame {
@@ -113,7 +123,8 @@ func checkHingeBranch(_ halfWidth:Float) {
                             let p=phone ? V2(-sign*z,y):V2(x,y)
                             let d=phone ? sign*x:z
                             let origin=phone ? center:top
-                            let pixel=center+(origin-center+p*scale)/(1+d/range)
+                            let k=phone ? scale:frontScale
+                            let pixel=center+(origin-center+p*k)/(1+d*k/focal)
                             let uv=pixel/size
                             let affected = !phone && tick==14 && s<0 && name=="hip"
                             if affected && gap == .missing {return}
@@ -121,7 +132,9 @@ func checkHingeBranch(_ halfWidth:Float) {
                             joints[key+name]=Landmark(x:Double(uv.x),y:Double(uv.y),confidence:confidence)
                         }
                         mark("shoulder",s*160,0,0)
-                        if paired || !phone {
+                        // Leave a single blind exposure at the handoff.
+                        let hips=phone ? paired:(ambiguous || tick>21)
+                        if hips {
                             mark("hip",s*halfWidth*gain,length*cos(pitch),length*sin(pitch))
                         }
                     }
@@ -137,7 +150,8 @@ func checkHingeBranch(_ halfWidth:Float) {
                 if tick==20 {precondition(error<0.04,"Profile did not seed the forward bend")}
                 if tick>=59 {worst=max(worst,error)}
             }
-            precondition(worst<10*Float.pi/180,"Lost held bend or remained bent after straightening")
+            let limit:Float=ambiguous ? 10*Float.pi/180:0.06
+            precondition(worst<limit,"Lost held bend or remained bent after straightening")
         }
     }
 }

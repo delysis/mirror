@@ -109,6 +109,7 @@ extension HathaChecks {
         private var lastTime:Double?
         private var macCount=0,phoneCount=0
         private var links=[Link](repeating:Link(),count:8)
+        private var axisError=[Peak(),Peak()],absentAxis=[0,0]
 
         init(window:ClosedRange<Int>) {self.window=window}
 
@@ -167,8 +168,14 @@ extension HathaChecks {
             // p precedes m at the same Mac tick index, even at zero lead.
             let at=String(frame)+(afterPhone ? "p":"m")
             let pair=HathaGeometry.audit(lenses.0,mac.rig,lenses.1,phone.rig,truth:truth)
+            let up=simd_normalize((truth[0]+truth[1])-(truth[6]+truth[7]))
             for (i,view) in [pair.mac,pair.phone].enumerated() {
                 let live=ViewAudit(i==0 ? mac:phone,now:now).visible
+                // The local thorax remains measurable without a paired
+                // anchor. An unseen profile cannot vouch for the front.
+                if live,let axis=view.axis {
+                    axisError[i].observe(acos(clipped(simd_dot(axis,up),-1,1))/rad,at)
+                } else {absentAxis[i]+=1}
                 for j in 8...11 {
                     // A displacement needs the other camera's chest ray.
                     // A direction needs only this view's active chain.
@@ -178,6 +185,20 @@ extension HathaChecks {
                     links[4*i+j-8].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
                 }
             }
+        }
+
+        func validateHandoff() {
+            precondition(absentAxis[0]==0 && absentAxis[1]<=83)
+            for i in 0...1 {
+                precondition((axisError[i].value ?? .infinity)<15,
+                             "Lost forward bend in \(window), lens \(i): \(axisError[i].fields)")
+                // Losing the profile is expected. Don't let a missing
+                // leg in an otherwise live view disguise a reversal.
+                for j in [0,2] {
+                    precondition(links[4*i+j].missing<=absentAxis[i])
+                }
+            }
+            validate(side:0,thighUnder:80,shinUnder:60,maxMissingThigh:83,maxMissingShin:83)
         }
 
         func validate(side:Int,thighUnder:Float,shinUnder:Float,maxMissingThigh:Int=0,
@@ -197,7 +218,7 @@ extension HathaChecks {
         }
 
         func report(_ trial:Trial) {
-            print("HathaLeg,course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at")
+            print("HathaLeg,course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at")
             let base=["HathaLeg",trial.label,String(Int((trial.phoneLead*1000).rounded())),
                       String(window.lowerBound),String(window.upperBound),String(macCount),String(phoneCount)]
             for (i,s) in links.enumerated() {
@@ -205,7 +226,9 @@ extension HathaChecks {
                 row+=[String(s.missing),String(s.missingTime),String(s.over45),String(s.over45Time),String(s.over90)]
                 row+=s.angle.fields
                 row+=[String(s.unlocated),String(s.pairs),String(s.ties)]
-                print((row+s.step.fields+s.velocity.fields).joined(separator:","))
+                row+=s.step.fields+s.velocity.fields
+                row.append(String(absentAxis[i/4]))
+                print((row+axisError[i/4].fields).joined(separator:","))
             }
         }
 

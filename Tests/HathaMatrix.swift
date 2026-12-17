@@ -91,7 +91,8 @@ extension HathaChecks {
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
         if let selected {precondition(tests.contains{$0.label==selected},"Unknown Hatha trial")}
-        let matchedNoise=ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"]==nil
+        let noise=ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"]
+        let matchedNoise=noise==nil
         for (i,base) in tests.enumerated() where i%count==shard && (selected==nil || base.label==selected) {
             // Keep the original test identity for all regression checks.
             var test=base
@@ -100,10 +101,13 @@ extension HathaChecks {
             // Inspect every exposure, including the phone update between
             // two Mac frames. Keep the display-tick metrics comparable.
             let window:ClosedRange<Int>?
-            switch (matchedNoise ? seed:0,test.label) {
-            case (23,"mac-center-phone-sensor26-r-stress"):window=1312...1354
-            case (21,"mac-center-phone-sensor-r-stress"):window=1588...1605
-            case (20261217,"mac-720-phone-crop-r-stress"):window=488...562
+            switch (seed,noise,test.label) {
+            case (23,nil,"mac-center-phone-sensor26-r-stress"):window=1312...1354
+            case (21,nil,"mac-center-phone-sensor-r-stress"):window=1588...1605
+            case (20261217,nil,"mac-720-phone-crop-r-stress"):window=488...562
+            case (218901,"97462","mac-720-phone-crop-r-field"):window=1232...1278
+            case (214137,nil,"mac-1080-phone-sensor26-l-stress"):window=966...990
+            case (172313,nil,"mac-center-phone-crop-l-stress"):window=1210...1230
             default:window=nil
             }
             let audit=window.map {LegAudit(window:$0)}
@@ -126,7 +130,6 @@ extension HathaChecks {
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")
             // The recorded failure windows belong to their exact inputs.
-            guard matchedNoise || test.noise==0 else {continue}
             if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
@@ -143,7 +146,7 @@ extension HathaChecks {
                     if standard {
                         result.validateWindow(audit.window,["left_ankle"],under:360,maxVelocityError:6000)
                     }
-                default:
+                case 20261217:
                     // The Mac sees a descending leg while its torso anchor
                     // is held. Even before the shin returns, the thigh
                     // should never point into the opposite hemisphere.
@@ -153,9 +156,39 @@ extension HathaChecks {
                         precondition(result.worst.mm<800)
                         result.validateWindow(508...526,["left_ankle"],under:650,maxVelocityError:3200)
                     }
+                case 218901:
+                    // The only camera with a torso loses the hips for
+                    // one tick. Require direction through the gap and
+                    // world position as soon as both cameras return.
+                    audit.validateHandoff()
+                    result.validateWindow(1273...1278,["right_hip"],under:180)
+                    result.validateWindow(1273...1278,["right_ankle"],under:750,maxVelocityError:5000)
+                case 214137:
+                    // During chair, the two shin depths used to tie on
+                    // travel cost. A planted ankle jumped almost 0.5 m.
+                    audit.validate(side:0,thighUnder:25,shinUnder:35,maxAnkleStep:175)
+                    result.validateWindow(audit.window,["right_ankle"],under:250,maxVelocityError:5000)
+                case 172313:
+                    // One camera supplies the returning shin, while
+                    // the shared knee has retained a different depth.
+                    audit.validate(side:1,thighUnder:80,shinUnder:70,maxMissingShin:1,maxAnkleStep:135)
+                    if standard {
+                        result.validateWindow(audit.window,["left_ankle"],under:560,maxVelocityError:3200)
+                    }
+                default:preconditionFailure("Missing audit for \(test.label)")
                 }
             }
+            guard matchedNoise || test.noise==0 else {continue}
             if test.phoneLead==base.phoneLead {
+                // A prior on shin swing can delay the correction until
+                // both links rotate at once. Check the entire planted
+                // interval, including the two exposures after the jump.
+                if seed==2572026 && test.label=="mac-center-phone-sensor-l-field" {
+                    result.validateWindow(292...322,["right_ankle"],under:350,maxVelocityError:6500)
+                }
+                if seed==172313 && test.label=="mac-center-phone-sensor-l-stress" {
+                    result.validateWindow(1780...1812,["right_ankle"],under:425,maxVelocityError:8500)
+                }
                 // Even one missing shoulder must not revert a deep fold to
                 // the shoulder-plane scale while the profile still sees it.
                 if seed==20261218 && test.label=="mac-1080-phone-sensor-r-field" {
