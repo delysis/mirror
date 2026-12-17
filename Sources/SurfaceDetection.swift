@@ -14,9 +14,10 @@ struct FaceFit {
     // Left refers to the subject, whose left eye is on the right of the image.
     let leftEye, rightEye, chin: SIMD2<Float>
     let yaw, pitch: Float
-    // Approximate aperture in the atlas's millimetres. Motion control only.
+    // Independent estimates in atlas millimetres. Only gape moves the teeth.
     var gape: Float = 0
     var anchors:FaceAnchors? = nil
+    var lipGap:Float = 0
 }
 
 /// Landmarks in original camera pixels. Keep the lip edges separate so a
@@ -40,14 +41,15 @@ struct FaceAnchors {
 extension FaceFit {
     func moved(by shift:SIMD2<Float>)->FaceFit {
         FaceFit(leftEye:leftEye+shift,rightEye:rightEye+shift,chin:chin+shift,
-                yaw:yaw,pitch:pitch,gape:gape,anchors:anchors?.shifted(shift))
+                yaw:yaw,pitch:pitch,gape:gape,anchors:anchors?.shifted(shift),lipGap:lipGap)
     }
     func mixed(with old:FaceFit,alpha:Float)->FaceFit {
         func mix(_ a:SIMD2<Float>,_ b:SIMD2<Float>)->SIMD2<Float> {a+(b-a)*alpha}
         return FaceFit(leftEye:mix(old.leftEye,leftEye),rightEye:mix(old.rightEye,rightEye),
                        chin:mix(old.chin,chin),yaw:old.yaw+alpha*(yaw-old.yaw),
                        pitch:old.pitch+alpha*(pitch-old.pitch),gape:old.gape+alpha*(gape-old.gape),
-                       anchors:anchors?.blended(from:old.anchors,by:alpha))
+                       anchors:anchors?.blended(from:old.anchors,by:alpha),
+                       lipGap:old.lipGap+alpha*(lipGap-old.lipGap))
     }
 }
 
@@ -63,7 +65,17 @@ struct SurfaceDetection {
     // Request the face rectangle explicitly: implicit detection in the landmark
     // request can return quantized yaw, no pitch, and miss partially covered faces.
     static func detect(_ handler: VNImageRequestHandler, size: CGSize,
-                       body: VNDetectHumanBodyPoseRequest, camera: CVPixelBuffer? = nil) throws -> SurfaceDetection {
+                       body: VNDetectHumanBodyPoseRequest, camera: CVPixelBuffer? = nil,
+                       jaw:inout JawTracker,time:Double) throws -> SurfaceDetection {
+        var out=try measure(handler,size:size,body:body,camera:camera)
+        let people=max(out.count,body.results?.count ?? 0)
+        let opening=jaw.update(face:out.face,people:people,time:time)
+        out.face?.gape=opening
+        return out
+    }
+
+    private static func measure(_ handler:VNImageRequestHandler,size:CGSize,
+                                body:VNDetectHumanBodyPoseRequest,camera:CVPixelBuffer?) throws -> SurfaceDetection {
         var out = SurfaceDetection()
         let segment = VNGeneratePersonSegmentationRequest()
         segment.outputPixelFormat = kCVPixelFormatType_OneComponent8
@@ -160,17 +172,93 @@ struct SurfaceDetection {
             face.anchors=FaceAnchors(root:crest[0],nose:crest[3],upperLip:lips[1],lowerLip:lips[4],
                                      leftTemple:leftTemple,rightTemple:rightTemple)
         }
-        face.gape = JawOpening.estimate(face:face, box:head, lips:lips,
+        face.lipGap = LipAperture.estimate(face:face, box:head, lips:lips,
                                        outer:pixels(marks.outerLips), camera:camera)
         return face
     }
 }
 
-/// Estimate motion from opposite inner-lip pairs along the face's own vertical.
+/// One history per detector. Measure the mandible relative to rigid upper
+/// landmarks, independently of the lips and the expanding face rectangle.
+struct JawTracker {
+    private typealias P=SIMD2<Float>
+    private struct Rest {
+        let height:Float
+        let nose:Float?
+    }
+    private var closed=[Rest]()
+    private var initial:Rest?
+    private var last:(time:Double,mid:P,scale:Float)?
+    private var opening:Float=0
+
+    mutating func update(face:FaceFit?,people:Int,time:Double)->Float {
+        if people>1 || !time.isFinite {self=JawTracker();return 0}
+        if let last,time<=last.time || time-last.time>0.42 {self=JawTracker()}
+        guard people==1,let face,face.lipGap.isFinite else {return 0}
+        let mid=(face.leftEye+face.rightEye)*0.5
+        let axis=face.leftEye-face.rightEye,gap=simd_length(axis)
+        guard gap.isFinite,gap>6,abs(face.yaw)<1.28,abs(face.pitch)<0.58 else {
+            // Do not learn a new baseline from an occluded eye or steep nod.
+            return time-(last?.time ?? -.infinity)<0.12 ? opening:0
+        }
+        let right=axis/gap,down=P(-right.y,right.x)
+        let eyeScale=gap/(60.84*cos(face.yaw))
+        if let last,simd_distance(mid,last.mid)>100*max(eyeScale,last.scale) ||
+            !(0.56...1.78).contains(eyeScale/last.scale) {self=JawTracker()}
+
+        // Root-to-tip nose vector from CranialFit. Its projected length
+        // stays useful as the eye line foreshortens. Learn its individual
+        // proportion at rest, so it cannot introduce a scale discontinuity.
+        let c=cos(face.pitch),s=sin(face.pitch),turn=sin(face.yaw)
+        var nose:Float?
+        if let anchors=face.anchors {
+            let nominal=hypot(34*c+24*s,turn*(24*c-34*s))
+            let ratio=simd_distance(anchors.nose,anchors.root)/(nominal*eyeScale)
+            if (0.55...1.60).contains(ratio) {nose=ratio}
+        }
+        let rest=closed.isEmpty ? initial:closed.sorted{$0.height<$1.height}[closed.count/2]
+        var scale=eyeScale
+        if let nose,let ref=rest?.nose {
+            let gain=min(0.82,0.20+0.68*turn*turn)
+            scale*=1+gain*max(-0.25,min(0.25,nose/ref-1))
+        }
+        // The optical chin lies about 16 mm anterior to the eye plane.
+        // Remove the rigid nod before attributing travel to the jaw.
+        let depth:Float=face.anchors == nil ? 0:16
+        let chin=(face.chin-mid)/scale
+        let height=(simd_dot(chin,down)-depth*s)/c
+        guard (55...178).contains(height) else {return 0}
+        last=(time,mid,eyeScale)
+        let sample=Rest(height:height,nose:nose)
+        if initial==nil {initial=sample}
+        if face.lipGap<1.5 && (closed.isEmpty || abs(height-(rest?.height ?? height))<5) {
+            // Median of recent closed poses resists single-frame chin errors.
+            // Neither a yawn nor held exposed teeth can enlarge this baseline.
+            if closed.count==15 {closed.removeFirst()}
+            closed.append(sample)
+        }
+        guard let rest else {return 0}
+        let vertical=(height-rest.height)*c
+        // Opening rotates the chin down and back. At yaw, the latter
+        // component is observable across the eye line. Project the residual
+        // onto that motion, with less weight on inferred profile landmarks.
+        let retreat=turn*(depth*c-rest.height*s)-simd_dot(chin,right)
+        let dx:Float=face.anchors == nil ? 0:turn*(c+s)
+        let dy:Float=face.anchors == nil ? c:c-s
+        let travel=(vertical*dy+0.55*retreat*dx)/max(0.25,dy*dy+0.55*dx*dx)
+        let noise=max(2.7,1.15/scale)+1.8*turn*turn
+        // Lip separation limits a noisy chin excursion but cannot initiate
+        // an opening. A little movement with closed lips is still possible.
+        opening=min(45,6+1.22*face.lipGap,max(0,travel-noise)*1.35)
+        return opening
+    }
+}
+
+/// Estimate the soft-tissue aperture along the face's own vertical.
 /// Vision's 76-point constellation orders the upper three left-to-right and
 /// returns along the lower lip. A smile can part the lips without lowering the
 /// mandible very much. Give less weight to a wide, shallow aperture.
-enum JawOpening {
+enum LipAperture {
     typealias P = SIMD2<Float>
     static func estimate(face:FaceFit, box:HeadBox, lips:[P], outer:[P] = [],
                          camera:CVPixelBuffer? = nil) -> Float {

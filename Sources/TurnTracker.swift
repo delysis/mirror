@@ -32,9 +32,8 @@ struct TurnTracker {
         var frontalSpan:Float
         var aspect:Float?
         var headRatio:Float?
-        var chinRatio:Float?
         var orbitalRatio:Float?
-        var maxillaRatio:Float?
+        var noseRatio:Float?
         var pairedRatio:Float
         var neckOffset:V2?
         var shirtRatio:Float?
@@ -54,34 +53,39 @@ struct TurnTracker {
                   (0...1).contains(j.x), (0...1).contains(j.y) else {return nil}
             return V2(Float(j.x),Float(j.y))*size
         }
-        // Rigid, roll-independent baselines. Neither endpoint is on the
-        // moving mandible. Retain separate lengths so an obscured far eye or
-        // a moving upper lip can be rejected by the other measurements.
+        // A smile can move both lips with the jaw closed. Neither lip nor
+        // the chin is a rigid reference for shoulder spacing.
+        var expressive:Bool {
+            guard let face=frame.face else {return false}
+            if max(face.gape,face.lipGap)>4 {return true}
+            guard let a=face.anchors else {return false}
+            return simd_distance(a.upperLip,a.lowerLip)>0.085*simd_distance(face.leftEye,face.rightEye)
+        }
         var orbits:Float? {
             guard let face=frame.face,abs(face.yaw)<1.07,abs(face.pitch)<0.54 else {return nil}
             let distance=simd_distance(face.leftEye,face.rightEye)
             guard distance>7 else {return nil}
             return distance/cos(face.yaw)
         }
-        var maxilla:Float? {
+        var nasalHeight:Float? {
             guard let face=frame.face,let anchors=face.anchors,
                   abs(face.yaw)<1.22,abs(face.pitch)<0.47 else {return nil}
             let axis=face.leftEye-face.rightEye
             guard simd_length(axis)>6 else {return nil}
             let normal=perpendicular(unit(axis))
-            let d=simd_dot(anchors.upperLip-(face.leftEye+face.rightEye)*0.5,normal)
-            // Upper lip is anterior to the corneal plane. Projecting the
-            // rest vector along the observed vertical compensates a nod.
-            let height=d/(cos(face.pitch)+0.44*sin(face.pitch))
+            // Use the nasal ridge, including its out-of-plane component
+            // from the same rest anchors as the cranial fit.
+            let d=simd_dot(anchors.nose-anchors.root,normal)
+            let height=d/(cos(face.pitch)+0.71*sin(face.pitch))
             return height>8 && height.isFinite ? height:nil
         }
-        func skullScale(orbitalRatio:Float?,maxillaRatio:Float?) -> Float? {
+        func skullScale(orbitalRatio:Float?,noseRatio:Float?) -> Float? {
             var distances=[Float]()
             if let ratio=orbitalRatio,ratio>0.085,let orbits {
                 distances.append(orbits/ratio)
             }
-            if let ratio=maxillaRatio,ratio>0.09,let maxilla {
-                distances.append(maxilla/ratio)
+            if let ratio=noseRatio,ratio>0.054,let nasalHeight {
+                distances.append(nasalHeight/ratio)
             }
             guard let first=distances.first else {return nil}
             if distances.count==1 {return first}
@@ -89,11 +93,6 @@ struct TurnTracker {
             // At a steep angle a small error in the eye line is amplified.
             if abs(other-first)>0.14*first {return nil}
             return abs(frame.face?.yaw ?? 0)>0.65 ? other*0.67+first*0.33:(other+first)*0.5
-        }
-        var chinHeight:Float? {
-            guard let face = frame.face, face.gape<8, abs(face.pitch)<0.5,
-                  abs(face.yaw)<0.7 else {return nil}
-            return simd_distance(face.chin,(face.leftEye+face.rightEye)*0.5)
         }
         func facing(_ u:V2, span:Float) -> Float {
             if let a = frame.face?.yaw ?? frame.head?.yaw {return abs(a)>0.25 ? a:0}
@@ -399,9 +398,9 @@ struct TurnTracker {
                 previous = Tracked(pose:pose,size:size,time:f.time,seen:f.time,identified:f.time,
                     fullTime:partial ? -.infinity:f.time,faceTime:f.face == nil ? -.infinity:f.time,
                     headTime:f.head == nil ? -.infinity:f.time,limbTime:current.joints.mapValues{_ in f.time},
-                    frontalSpan:span,aspect:partial ? aspect:span/(simd_length(q.down)*503),headRatio:f.head.map{$0.size.y/span},
-                    chinRatio:frame.chinHeight.map{$0/span},orbitalRatio:eyes ?? frame.orbits.map{$0/span},
-                    maxillaRatio:frame.maxilla.map{$0/span},pairedRatio:clipped(span/max(1,measured),0.91,1.09),
+                    frontalSpan:span,aspect:partial ? aspect:span/(simd_length(q.down)*503),headRatio:frame.expressive ? nil:f.head.map{$0.size.y/span},
+                    orbitalRatio:eyes ?? frame.orbits.map{$0/span},
+                    noseRatio:frame.nasalHeight.map{$0/span},pairedRatio:clipped(span/max(1,measured),0.91,1.09),
                     neckOffset:offset,shirtRatio:shirt.map{$0.width/span},
                     capDepth:shirt?.level.map{clipped($0/span,0.09,0.24)},
                     turn:Polarity(),frontalGlance:0,texture:texture)
@@ -475,23 +474,21 @@ struct TurnTracker {
             }
         }
         var headScale:Float?
-        if let box = f.head, let ratio = h.headRatio, ratio>0.05, (f.face?.gape ?? 0)<9 {
+        if let box = f.head, let ratio = h.headRatio, ratio>0.05, !data.expressive {
             // A profile face rectangle is often shorter than an upright one.
             // Limit its influence, particularly when the head itself turned.
             let x = box.size.y/ratio
             if (0.56*s...1.7*s).contains(x) {
                 headScale = x
             }
-        } else if let chin = data.chinHeight, let ratio = h.chinRatio, ratio>0.06 {
-            headScale = clipped(chin/ratio,s*0.77,s*1.23)
-        } else if let eyes, let face = f.face, abs(face.yaw)<0.22, eyes>0.10 {
-            headScale = clipped(simd_distance(face.leftEye,face.rightEye)/eyes,0.81*s,1.19*s)
+        } else if let orbits=data.orbits,let ratio=h.orbitalRatio ?? eyes,ratio>0.085 {
+            headScale = clipped(orbits/ratio,0.81*s,1.19*s)
         }
         // Use independent lengths to distinguish a change in camera
         // distance from foreshortening. Do this before interpreting a
         // narrower shoulder pair as rotation. All terms are absolute pixel
         // measurements, never incremental resizings of the previous frame.
-        let skull=data.skullScale(orbitalRatio:h.orbitalRatio ?? eyes,maxillaRatio:h.maxillaRatio)
+        let skull=data.skullScale(orbitalRatio:h.orbitalRatio ?? eyes,noseRatio:h.noseRatio)
         let rawSpan=pair.map{simd_length($0)*h.pairedRatio}
         let garment=chest.flatMap{ c in h.shirtRatio.map{c.width/$0} }
         let support=skull ?? (abs(faceSign)<0.28 ? headScale:nil)
@@ -501,7 +498,7 @@ struct TurnTracker {
         }
         let supportedWidth=close(rawSpan,support,0.068) || close(rawSpan,hipScale,0.065)
         let outlineWidth=close(rawSpan,garment,0.043)
-        let movingFace=abs(faceSign)>0.36 || (f.face?.gape ?? 0)>9
+        let movingFace=abs(faceSign)>0.36 || data.expressive
         let reliableCaps=chest?.level != nil && abs(chest?.slope ?? 1)<0.27
         let shirtSupported=reliableCaps && close(garment,support,0.083)
         let nearSide=data.nearSide()
@@ -775,8 +772,8 @@ struct TurnTracker {
         var state = Tracked(pose:pose,size:data.size,time:f.time,seen:seen,identified:identified,
                           fullTime:partial ? h.fullTime:f.time,
                           faceTime:f.face == nil ? h.faceTime:f.time,headTime:f.head == nil ? h.headTime:f.time,
-                          limbTime:times,frontalSpan:h.frontalSpan,aspect:h.aspect,headRatio:h.headRatio,chinRatio:h.chinRatio,
-                          orbitalRatio:h.orbitalRatio,maxillaRatio:h.maxillaRatio,pairedRatio:h.pairedRatio,
+                          limbTime:times,frontalSpan:h.frontalSpan,aspect:h.aspect,headRatio:h.headRatio,
+                          orbitalRatio:h.orbitalRatio,noseRatio:h.noseRatio,pairedRatio:h.pairedRatio,
                           neckOffset:h.neckOffset,shirtRatio:h.shirtRatio,capDepth:h.capDepth,turn:turn,frontalGlance:glance,texture:texture)
         if let distance {
             // A slowly narrowing shoulder pair with steady facial dimensions
@@ -792,17 +789,16 @@ struct TurnTracker {
                 state.frontalSpan = Self.lerp(h.frontalSpan,span,Self.gain(dt,tau))
             }
             if !partial {state.aspect = Self.learn(h.aspect,span/(simd_length(down)*503),rate)}
-            if !independentHead,let box = f.head, abs(box.yaw)<0.34, (f.face?.gape ?? 0)<9 {
+            if !independentHead,let box = f.head, abs(box.yaw)<0.34, !data.expressive {
                 state.headRatio = Self.learn(h.headRatio,box.size.y/span,rate)
                 let delta = (origin-box.center)/span, offset = V2(simd_dot(delta,axis),simd_dot(delta,normal))
                 state.neckOffset = h.neckOffset.map{$0+(offset-$0)*rate} ?? offset
             }
             if !independentHead,!movingFace,let rawSpan,close(rawSpan,span,0.045),close(span,s,0.01) {
                 if let d=data.orbits {state.orbitalRatio=Self.learn(h.orbitalRatio,d/span,rate)}
-                if let d=data.maxilla {state.maxillaRatio=Self.learn(h.maxillaRatio,d/span,rate)}
+                if let d=data.nasalHeight {state.noseRatio=Self.learn(h.noseRatio,d/span,rate)}
                 state.pairedRatio=clipped(Self.learn(h.pairedRatio,h.pairedRatio*span/rawSpan,rate),0.91,1.09)
             }
-            if !independentHead,let chin = data.chinHeight {state.chinRatio = Self.learn(h.chinRatio,chin/span,rate)}
             if let chest {
                 state.shirtRatio = Self.learn(h.shirtRatio,chest.width/span,rate)
                 if let level=chest.level,(0.07...0.27).contains(level/span) {

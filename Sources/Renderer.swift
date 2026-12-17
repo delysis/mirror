@@ -57,6 +57,7 @@ struct Exposure {
     var illumination=Illumination()
     var excursion:Float=0
     var paired=false
+    var profileTravel:Float?
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -87,7 +88,18 @@ struct Exposure {
                     // even when both hip sockets coincide in profile.
                     let hip=b[130]
                     line(hip.point(-87,811,y:-80),hip.point(87,811,y:-80),0)
-                    line(hip.point(0,848,y:-154),hip.point(0,848,y:1),0)
+                    let from=hip.point(0,848,y:-154),to=hip.point(0,848,y:1)
+                    if let travel=profileTravel,simd_length(from-to)>rig.scale*105 {
+                        // Dashed neutral axis follows the shoulder frame,
+                        // while the solid line belongs to the actual pelvis.
+                        let center=hip.point(0,811,y:-80)
+                        let neutral=center-V2(travel,37*rig.scale)
+                        let half=V2(0.5*simd_length(from-to),0)
+                        line(neutral-half,neutral+half,3)
+                        let tick=V2(0,25*rig.scale)
+                        line(neutral-tick,neutral+tick,3)
+                        line(from,to,4)
+                    } else {line(from,to,0)}
                 }
                 for i in 0...1 {
                     let name=i==0 ? "right_":"left_"

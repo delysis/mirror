@@ -540,6 +540,15 @@ fragment float4 checkInk(CheckLine in [[stage_in]]) {
     float r=distance(p,float2(clamp(p.x,0.,len),0.));
     float d=length(p-float2(len,0));
     float3 aqua=float3(.29,1.,.85), honey=float3(1.,.72,.23);
+    if(in.info.y==3) {
+        float dash=1.-smoothstep(3.,4.,fmod(max(0.,p.x),6.));
+        return float4(honey,.94*dash*(1.-smoothstep(.6,1.6,r)));
+    }
+    if(in.info.y==4) {
+        float edge=min(r-1.1,min(d,length(p))-2.7);
+        return float4(mix(aqua,float3(.015,.06,.07),smoothstep(-.5,.35,edge)),
+                      1.-smoothstep(.3,1.5,edge));
+    }
     if(in.info.y==0) {
         return float4(d<1.6 ? aqua:mix(aqua,float3(.02,.07,.08),smoothstep(.4,1.4,r)),
                       max(.8*(1.-smoothstep(.65,1.65,r)),1.-smoothstep(1.2,2.15,d)));

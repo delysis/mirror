@@ -1,4 +1,4 @@
-# Transparency Mirror 12
+# Transparency Mirror 13
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -46,6 +46,11 @@ After the paired scan, you can step close enough to crop your hips on the
 Mac. Keep both hips in the phone view. The phone can pick up a hip turn
 even when the Mac shows Searching. The link disappears while the phone
 works alone. Hips shows the turn, Shift shows travel and Rock shows tilt.
+With the standing check and G on, a dashed gold line in the side pane
+marks the scanned resting position relative to your shoulders. The solid
+mint line moves with the pelvis. Slide the hips forward to compare the
+centers, then roll the pelvis to compare the angles. The model uses the
+change from rest, so the line can differ from the slope of the fabric.
 When neither view can see the hip line, the paired Hips reading goes blank
 and the pelvis gradually follows the torso.
 
@@ -128,8 +133,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 12
-imports a valid v11 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 13
+imports a valid v12 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -153,7 +158,10 @@ number is the model adjustment in millimeters. Click it to return to zero.
 It is saved alongside the scan. Forget clears both. R clears transient
 tracking and zoom while retaining the scan and blade spacing.
 
-For the jaw, choose Head and try opening your mouth as you turn slightly.
+For the jaw, choose Head. Start with a relaxed closed mouth, then show
+your teeth with your jaw still. The lower teeth should stay put. Open
+your jaw slowly as you turn your head. The jaw tracker compares your
+chin with the upper face and learns the resting distance in each view.
 For the spine, keep both hips in frame and turn your shoulders over
 a still pelvis. Then keep the chest steady and shift your weight from
 one foot to the other. Try a side bend and a shallow squat.
@@ -254,7 +262,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 12.app"
+    open "build/Transparency Mirror 13.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

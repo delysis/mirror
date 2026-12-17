@@ -21,11 +21,15 @@ struct PelvicRock {
     mutating func update(_ frame:PoseFrame,_ fit:TrackingFit?,reference:Bool)->Float? {
         let t=frame.time
         guard t.isFinite,t>time else {return nil}
-        if reference && !sampling || frame.personCount>1 || t-time>1.5 {self=PelvicRock()}
+        let gap=t-time
+        if reference && !sampling || frame.personCount>1 || gap>10 {self=PelvicRock()}
         sampling=reference
         time=t
+        // A paused camera keeps its scalar calibration. Skip the stale
+        // transition and resume with fresh evidence on the next frame.
+        if !reference && gap>1.5 {return nil}
         guard frame.personCount==1,let fit,!fit.bridging,fit.opacity>0.9,
-              (1.0...1.84).contains(abs(fit.yaw)) else {return nil}
+              (1.06...2.08).contains(abs(fit.yaw)) else {return nil}
         let span=simd_length(fit.projection.right)*320
         guard span>=78,span<=Float(min(frame.width,frame.height)) else {return nil}
         func hip(_ key:String)->V2? {
@@ -33,12 +37,23 @@ struct PelvicRock {
                   (0...1).contains(p.x),(0...1).contains(p.y) else {return nil}
             return V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
         }
-        let hips=[hip("left_hip"),hip("right_hip")].compactMap{$0}
-        guard let first=hips.first,let last=hips.last,simd_distance(first,last)<0.32*span else {return nil}
-        let center=(first+last)*0.5
+        let left=hip("left_hip"),right=hip("right_hip")
+        guard let first=left ?? right else {return nil}
+        var center=first
+        // A sagittal line shortens horizontally as the pelvis turns. Its
+        // yaw can differ from the chest, so prefer the current hip line.
+        var projection=abs(sin(fit.yaw))
+        if let left,let right {
+            let across=(left-right)/span
+            guard simd_length(across)<0.32,abs(across.x)<0.27 else {return nil}
+            center=(left+right)*0.5
+            let cosine=across.x/0.54
+            projection=sqrt(1-cosine*cosine)
+        }
         guard (0.85...2.12).contains((center.y-fit.projection.origin.y)/span) else {return nil}
-        if !reference && (zero==nil || abs(fit.yaw-yaw)>0.31) {return nil}
-        guard let seam=Self.measure(frame,center,span,reference ? nil:zero) else {return nil}
+        if !reference && (zero==nil || abs(fit.yaw-yaw)>0.49) {return nil}
+        guard let line=Self.measure(frame,center,span,reference ? nil:zero) else {return nil}
+        let seam=Seam(angle:atan(tan(line.angle)*projection),height:line.height,contrast:line.contrast)
         if reference {
             // Require a sustained, consistent reference in the same profile.
             if t-seen>0.28 || abs(yaw-fit.yaw)>0.31 {
@@ -119,12 +134,12 @@ struct PelvicRock {
             columns.append(Array(peaks.prefix(4)))
         }
 
-        // Seed the line at opposite ends and refit to inliers. Normalizing
-        // positions by span makes this independent of a rigid shift or zoom.
+        // Seed from widely separated visible columns, even when one end
+        // lies behind a hand. Require over half the patch on one line.
         let tolerance=max(1.8/span,0.017)
         var candidates=[(line:Seam,score:Float)]()
-        for a in columns.prefix(4).joined() {
-            for b in columns.suffix(4).joined() where a.contrast*b.contrast>0 {
+        for a in columns.prefix(7).joined() {
+            for b in columns.suffix(7).joined() where b.x-a.x>0.23 && a.contrast*b.contrast>0 {
                 let slope=(b.y-a.y)/(b.x-a.x),intercept=a.y-slope*a.x
                 guard abs(slope)<0.69,(-0.41...0.025).contains(intercept) else {continue}
                 if let prior,abs(prior.height-intercept)>0.115 {continue}
@@ -137,7 +152,7 @@ struct PelvicRock {
                     contrast+=e.contrast
                     score+=min(1,abs(e.contrast)/32)*(1-0.4*abs(e.y-intercept-slope*e.x)/tolerance)
                 }
-                guard n>=12,score>=5 else {continue}
+                guard n>=11,score>=5 else {continue}
                 let m=(n*sxy-sx*sy)/(n*sxx-sx*sx)
                 let line=Seam(angle:atan(m),height:(sy-m*sx)/n,contrast:contrast/n)
                 if let prior {
@@ -149,7 +164,8 @@ struct PelvicRock {
         }
         guard let best=candidates.max(by:{$0.score<$1.score}),
               !candidates.contains(where:{$0.score>best.score*0.82 &&
-                  abs($0.line.angle-best.line.angle)>0.09}) else {return nil}
+                  (abs($0.line.angle-best.line.angle)>0.09 ||
+                   abs($0.line.height-best.line.height)>0.055)}) else {return nil}
         return best.line
     }
 }

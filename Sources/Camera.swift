@@ -68,6 +68,7 @@ struct PoseFrame {
 /// One instance per serial inference queue. The still-image test path uses this
 /// same detector, without constructing or opening a camera.
 final class PoseDetector {
+    private var jaw=JawTracker()
     private let request = VNDetectHumanBodyPoseRequest()
     private let handDetector:HandDetector
     private let spatial:SpatialDetector
@@ -90,7 +91,7 @@ final class PoseDetector {
     func detect(_ pixelBuffer: CVPixelBuffer, time: Double) throws -> PoseFrame {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         let size = CGSize(width:CVPixelBufferGetWidth(pixelBuffer),height:CVPixelBufferGetHeight(pixelBuffer))
-        let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer)
+        let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer, jaw:&jaw, time:time)
         if surface.count > 1 {
             spatial.reset()
             extremities=ExtremityTracker()

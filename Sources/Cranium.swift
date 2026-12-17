@@ -90,7 +90,9 @@ private struct CranialFit {
         // landmark baselines then determine projected breadth and height.
         maskDepth=1+0.56*(depth-1)
         let initialWidth=1+0.30*(width-1)
-        let initialHeight=clipped((0.36*lipLevel/61+0.64*chinLevel/(101+0.68*f.gape)),0.83,1.20)
+        let bared=f.gape<2 && f.lipGap>4
+        let lipWeight:Float=bared ? 0:0.36
+        let initialHeight=clipped(lipWeight*lipLevel/61+(1-lipWeight)*chinLevel/(101+0.68*f.gape),0.83,1.20)
         let priorHeight=1+(initialHeight-1)*0.48
         prior=State(yaw,pitch,roll,initialWidth,priorHeight,aperture.angle,0,0)
         sigma=State(0.18,0.185,0.096+0.065*turn,0.119,0.137,f.gape>1 ? 0.066:0.004,2.6+2*turn,2.6+2*turn)
@@ -106,12 +108,12 @@ private struct CranialFit {
         add(f.rightEye,2.4+turn*1.85)
         add(a.root,5.1)
         add(a.nose,6.3)
-        add(a.upperLip,5.7)
+        add(a.upperLip,5.7,bared ? 0:1)
         add(f.chin,7.6)
         // Lip motion includes soft tissue sliding over the lower teeth.
         // It carries much less information under a smile or a closed mouth.
         let agreement=abs(observedLipGap-f.gape)
-        add(a.lowerLip,9.2,f.gape<3 || agreement>12 ? 0.05:0.56)
+        add(a.lowerLip,9.2,bared ? 0:(f.gape<3 || agreement>12 ? 0.05:0.56))
         add(a.leftTemple,10.5,0.65-turn*0.34)
         add(a.rightTemple,10.5,0.65-turn*0.34)
         // Visible-side ear only. Do not force a hallucinated far ear into

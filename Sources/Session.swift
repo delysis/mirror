@@ -97,7 +97,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v12"
+    private static let profileKey="mirror.profile.v13"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -179,10 +179,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v12") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror11") {
+            if !prefs.bool(forKey:"mirror.migrated.v13") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror12") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v11"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v12"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -191,7 +191,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v12")
+                prefs.set(true,forKey:"mirror.migrated.v13")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -503,9 +503,12 @@ final class Session:ObservableObject {
                 let seam=belt.update(f,tracked,reference:reference)
                 let outline=contour.update(f,tracked,reference:reference)
                 if !reference {
-                    if let seam,let outline,abs(seam-outline)<0.13 {
-                        trunk?.pelvicRock=seam*0.62+outline*0.38
-                    } else {trunk?.pelvicRock=outline ?? seam}
+                    // The seam already passed a signed contrast, coverage
+                    // and reference check. A flat silhouette carries no
+                    // contrary evidence about a visible waistband rotation.
+                    if let seam,let outline,abs(seam-outline)<0.10 {
+                        trunk?.pelvicRock=seam*0.82+outline*0.18
+                    } else {trunk?.pelvicRock=seam ?? outline}
                 }
             }
             if var body=trunk,let tracked {
@@ -699,11 +702,18 @@ final class Session:ObservableObject {
             }
         }
         let scanning=controls.progress != nil
+        var travel:Float?
+        if isPhone,!scanning,fixed==nil,let sample=match?.standing,
+           let time=controls.match?.frame.time,abs(sample.time-time)<=0.15,
+           let shift=controls.stanceReading.shift {
+            travel=shift*sample.direction*sample.scale
+        }
         return Exposure(frame:match?.frame,rig:rig,plate:plate,look:controls.look,
                         guides:guides || fixed != nil,idle:!running && source == .mac,
                         opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
                         light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,
-                        excursion:progress==nil && fixed==nil ? expansion.value:0,paired:controls.dual)
+                        excursion:progress==nil && fixed==nil ? expansion.value:0,paired:controls.dual,
+                        profileTravel:travel)
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
         guard let f=match?.frame,let p=activeFit,progress==nil else {return}
