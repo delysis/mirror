@@ -400,12 +400,12 @@ private extension LimbViews {
                   projection==nil || abs(hip.z)>0.55*simd_length(hip) else {return nil}
         }
         func pixel(_ frame:PoseFrame,_ key:String)->V2? {
-            guard let j=frame.joints[name+key],j.confidence>=0.5,
+            guard let j=frame.joints[key],j.confidence>=0.5,
                   (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
             return V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height))
         }
         func points(_ key:String,_ root:CameraPoint,_ length:Float)->[(CameraPoint,Float)] {
-            let p=pixel(front,key),q=pixel(side,key)
+            let p=pixel(front,name+key),q=pixel(side,name+key)
             if let p,let q {
                 guard let point=projection?.locate(p,q) else {return []}
                 return [(point,0)]
@@ -442,9 +442,34 @@ private extension LimbViews {
                 // Require a clear difference in visibility before trusting
                 // a near-profile pelvis, where lateral depth is ambiguous.
                 let clear=min(near,far)<0 && max(near,far)>0.12*length
-                guard crop,abs(alignment)<(clear ? 0.76:0.55) else {return []}
+                guard abs(alignment)<(clear ? 0.76:0.55) else {return []}
+                if !crop {
+                    // A knee can disappear behind its partner in profile.
+                    // On first return use the partner only to corroborate
+                    // one of our own two depths. Never borrow its position.
+                    let otherName=name=="right_" ? "left_":"right_"
+                    let direction=simd_normalize(hip)
+                    let u=simd_dot(closest-d-hip,direction)
+                    let v=simd_dot(closest+d-hip,direction)
+                    guard lastKnee==nil,min(u,v) < -0.55*length,max(u,v)>0,
+                          let peer=pixel(side,otherName+key) else {return []}
+                    let (o,w)=projection.ray(pixel:peer,side:true)
+                    let miss=simd_length(simd_cross(closest+(u<v ? d:-d)-o,w))
+                    guard miss<0.5*length else {return []}
+                }
             }
             var candidates=[(closest-d,crop ? clipped(near,0,180):0),(closest+d,crop ? clipped(far,0,180):0)]
+            // For a standing leg, offer the point on the current ray
+            // nearest the last joint. Require a tight length residual
+            // so the prior cannot hold a foot back during knee flexion.
+            if !phone,!crop,!lone,abs(alignment)<0.55,Self.upright(root),
+               let prior=key=="knee" ? lastKnee:lastAnkle {
+                let point=closest+ray*simd_dot(prior-closest,ray)
+                let error=abs(simd_distance(point,root)-length)
+                if error<0.06*length,Self.upright(point-root) {
+                    candidates.append((point,error*0.32))
+                }
+            }
             // Near tangency a tiny change in scale can separate the two
             // roots by most of a bone length. Test intermediate depths at
             // the prior lateral position and, for a profile alone, in the
@@ -536,7 +561,7 @@ private extension LimbViews {
         // by shin length and solve the knee from the two fixed links.
         if best==nil,kneeSupport == .zero,seen.min()>0.5,let projection,let lastKnee,
            abs(front.time-side.time)<=0.05,
-           let p=pixel(front,"ankle"),let q=pixel(side,"ankle"),
+           let p=pixel(front,name+"ankle"),let q=pixel(side,name+"ankle"),
            let ankle=projection.locate(p,q,verticalTolerance:0.30*shin),
            Rig.hingeReachable(simd_distance(hip,ankle),upper:thigh,lower:shin) {
             return (lastKnee,ankle)
@@ -548,7 +573,7 @@ private extension LimbViews {
         if let best,let lastAnkle,let lastKnee,kneeSupport == .zero,seen.x==0,seen.y>0.5,
            Self.upright(lastKnee-hip),Self.upright(lastAnkle-hip),
            simd_distance(best.1,lastAnkle)>0.32*shin,
-           let image=pixel(side,"ankle"),let (origin,ray)=self.ray(image,phone:true) {
+           let image=pixel(side,name+"ankle"),let (origin,ray)=self.ray(image,phone:true) {
             let p=atDepth(lastAnkle,origin:origin,ray:ray,phone:true)
             // Require the same pixel with less than half the travel.
             if simd_distance(p,lastAnkle)*2<simd_distance(best.1,lastAnkle),
@@ -558,7 +583,7 @@ private extension LimbViews {
         // may be biased. A profile still constrains two long, visible
         // links independently of absolute placement and body scale.
         if best==nil,allowProfile,let projection,abs(s*lateral.x+c*lateral.z)>0.7,
-           let h=pixel(side,"hip"),let k=pixel(side,"knee"),let f=pixel(side,"ankle"),
+           let h=pixel(side,name+"hip"),let k=pixel(side,name+"knee"),let f=pixel(side,name+"ankle"),
            simd_distance(h,k)>0.5*thigh*projection.phone.scale,
            simd_distance(k,f)>0.5*shin*projection.phone.scale {
             func axis(_ d:V2)->CameraPoint {
@@ -572,7 +597,7 @@ private extension LimbViews {
                 // A profile direction can still be wrong in depth.
                 // Test it against a visible front knee at that depth
                 // before displacing an existing chain in the other view.
-                if let seen=pixel(front,"knee") {
+                if let seen=pixel(front,name+"knee") {
                     let (o,d)=projection.ray(pixel:seen,side:false)
                     let observed=atDepth(knee,origin:o,ray:d,phone:false)
                     if simd_distance(knee,observed)>0.32*thigh {return nil}
@@ -1065,6 +1090,17 @@ extension Rig {
                 }
                 let rate: Float = hand ? (j == 0 ? 10 : 13) : (j == 0 ? 7.5 : 10)
                 let projected = id == lower && carriedAnkle != nil && transforms[id].active
+                // A single knee ray can disagree with a stereo ankle,
+                // or the other camera may see only the ankle. Aim from
+                // the rate-limited knee to avoid moving the foot twice.
+                if !hand,j==1,!hold,let tip,joint.min()==0,joint.max()>=0.5,
+                   distal.max()>=0.5,(distal.min()>=0.5 || simd_dot(joint,distal)==0) {
+                    let base=transforms[parent].camera(mid,1)
+                    if simd_distance(base,tip)>0.5*b {
+                        transforms[id]=Bone.link(mid,end,base,base+simd_normalize(tip-base)*b,
+                            basis:transforms[id].orientation(1),width:lowerSize.x,scale:1)
+                    }
+                }
                 let q = motion.rotation(id, parent: parent, in: self, rate: rate, hold: hold && !projected, axis: axes[j])
                 let pivot = j == 0 ? root : mid
                 let base = transforms[parent].camera(pivot, 1)

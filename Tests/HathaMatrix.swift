@@ -178,6 +178,26 @@ extension HathaChecks {
                 default:preconditionFailure("Missing audit for \(test.label)")
                 }
             }
+            if test.phoneLead==base.phoneLead {
+                // A lost profile used to straighten the chest before the
+                // knee came back. Check the opposite branch in lunge too.
+                switch (seed,noise,test.label) {
+                case (219203,"394529","mac-720-phone-crop-r-stress"):
+                    result.validateWindow(579...596,["right_knee"],under:225,maxVelocityError:4500)
+                    result.validateWindow(1252...1260,["right_knee"],under:150,maxVelocityError:2500)
+                case (217019,nil,"mac-1080-phone-crop-r-field"):
+                    result.validateWindow(588...606,["left_knee"],under:300,maxVelocityError:1000)
+                case (3121709,nil,"mac-720-phone-sensor-l-stress"):
+                    // Downward dog to lunge. The hip previously fell
+                    // below the shoulders and the foot snapped back.
+                    result.validateWindow(800...813,["right_ankle"],under:300,maxVelocityError:3000)
+                    result.validateWindow(824...838,["right_ankle"],under:225,maxVelocityError:4000)
+                    result.validateWindow(582...596,["right_knee"],under:350,maxVelocityError:3000)
+                case (172313,nil,"mac-center-phone-sensor-l-stress"):
+                    result.validateWindow(582...596,["right_knee"],under:300,maxVelocityError:4500)
+                default:break
+                }
+            }
             guard matchedNoise || test.noise==0 else {continue}
             if test.phoneLead==base.phoneLead {
                 // A prior on shin swing can delay the correction until

@@ -443,3 +443,67 @@ Both versions rejected the same 131 of 2,070 trials and scored 3,349,008 frames.
 Of 1,739 trials with planted steps, 296 had a smaller maximum step and 42 had a larger one. The worst increase was 131 to 235 mm in seed 22, `mac-1080-phone-crop-r-stress`. The largest remaining step was 441 mm on the phone at frame 826 of seed 3121709, `mac-720-phone-sensor-l-stress`. The worst absolute miss in 21.9 was the right knee at frame 579 of 219203, `mac-720-phone-crop-r-stress`, at 1,280 mm in both versions. The worst wrist velocity error remained 16.09 m/s on the Mac at frame 1692 of 217019, `mac-center-phone-sensor-l-stress`. The held-out run also has a Mac right ankle failing the accuracy or availability test for the whole 62.4 seconds in `mac-720-phone-main26-l-stress`.
 
 Neither version showed a detached link or a crossing of the fitted rib proxy. The independent audit on the six timing courses and the 20261218 low cobra course found up to 99 mm of excess arm intrusion into the oracle torso proxy and an ankle as far as 422 mm below the floor in both versions. These are synthetic landmark and silhouette trials. They leave substantial errors under occlusion and do not measure live detector accuracy.
+
+## Mirror 21.10 — knee depth and foot placement through occlusion
+
+The largest reproducible miss occurred as the profile disappeared during a deep bend. The solver was using the smoothed chest direction to decide whether the next frontal measurement could still be a bend. That direction could fall below the acceptance threshold during smoothing. The next visible knee then appeared on the other side of the hip.
+
+The tracker now remembers the last measured trunk direction with its original timestamp. A frontal measurement still needs independent evidence to extend the history. When both depth solutions imply a bend, or the profile measures shoulders below the hips, the trunk and pelvis follow the same direction before their motion limits. Either camera can now supply the lone ray if its partner is live but lacks a supported shoulder origin.
+
+Two additional constraints matter for the legs.
+
+- On first reacquisition without an ankle, a knee folded toward the chest can be real. Without a crop, the tracker tests the extended alternative only when the visible profile knee on the other side supports a possible overlap. The new knee remains on its own measured ray. The lunge below was a counterexample to always preferring extension.
+- A planted leg seen only from the front may have two widely separated depths. The solver also tries the point on that ray closest to the previous joint, provided the link length differs by less than 6%. An 18% allowance produced a 288 mm step in Chair with a 28 ms phone lead. The final rig still enforces the link length. When a knee is constrained by just one camera and the other camera sees the ankle, the shin aims from the knee after its motion limit.
+
+### Reproduction and matched windows
+
+Run the combined checks and the following four matrices. Each named course can also be supplied as the last argument to get the per-view joint CSV. The two phase audits cover 0 through 32 ms at one millisecond intervals.
+
+```sh
+scripts/test-render.sh build/tests/fixtures build/tests
+MIRROR_HATHA_NOISE_SEED=394529 scripts/test-hatha.sh build/tests 219203
+scripts/test-hatha.sh build/tests 217019
+scripts/test-hatha.sh build/tests 3121709
+MIRROR_HATHA_NOISE_SEED=127041 scripts/test-hatha.sh build/tests 211038
+python3 scripts/audit-leg-phase.py build/tests/check
+python3 scripts/audit-leg-phase.py build/tests/check --recovery
+```
+
+The largest world error in millimeters across both views is shown below. Each regression checks every display sample in the stated interval. Missing samples fail the check. Gaps before the returning leg enters the interval still count in the full course.
+
+| Seed and course | Joint | Frames | 21.9 | 21.10 |
+| --- | --- | --- | ---: | ---: |
+| 219203 mac-720-phone-crop-r-stress | Right knee | 579–596 | 1,280 | 181 |
+| 219203 mac-720-phone-crop-r-stress | Right knee | 1252–1260 | 81 | 81 |
+| 217019 mac-1080-phone-crop-r-field | Left knee | 588–606 | 1,112 | 248 |
+| 3121709 mac-720-phone-sensor-l-stress | Right ankle | 824–838 | 603 | 183 |
+
+### Independent steps
+
+[The step fixture](../Tests/LegOcclusionChecks.swift) supplies exact torso placement and scale to isolate leg recovery. A second set drops the far knee and ankle during swing or after landing when the feet can be 220 mm apart. Simply borrowing the near foot's profile position pulled the planted foot along with it. The fixture measures rendered positions in both panes, link attachment, and planted travel over intervals of up to 200 ms.
+
+| Cases | 21.9 failing | 21.10 failing | Peak planted error | Peak 200 ms travel | Peak swing error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 160 profile overlaps | 128 | 0 | 80 → 59 mm | 141 → 58 mm | 144 → 64 mm |
+| 128 oblique dropouts | 80 | 0 | 105 → 81 mm | 175 → 81 mm | 114 → 85 mm |
+
+The baseline counts come from replaying the fixture with the four error bounds collected instead of stopping on the first breach. These trials omit detector and body-fit errors. They do not establish real-world accuracy.
+
+### Timing and remaining limits
+
+All 198 timing variations met their existing limits. In the seed 21 lunge window the largest knee error dropped from 333 to 159 mm. In the 214137 Chair window the largest ankle step increased from 90 to 110 mm. The limit remains 175 mm. A separate occlusion control caught a 122 mm step when the knee returned one update before the full stereo leg. Re-aiming the shin from the constrained knee restored the course maximum to 95 mm. The existing 110 mm limit still applies.
+
+Across eight deliberately difficult traces, the largest planted displacement over 200 ms fell from 547 to 524 mm. In the specific 3121709 return at frames 824–838 it fell from 547 to 114 mm. The same traces still reached 438 mm below the floor and 88 mm excess arm penetration into the independent torso proxy. A clean link-attachment check can miss large errors like these. Seed 217019, mac-center-phone-sensor-l-stress, still has a 16.09 m/s wrist velocity error near frame 1692. That wrist return and floor contact are priorities for another pass.
+
+### Matched matrix
+
+The [per-tier comparison](hatha-v21.10.csv) includes three repeated seeds and one withheld configuration and noise pair. The comparison uses the same 138 trials per seed, with rejected scans scored as zero for the joint hit rate. Other columns average the indicated per-course statistic over scored courses. This checkpoint covers a subset of the historical seeds.
+
+| Cohort | Frames per version | World joints within 100 mm | Mean p95 world error | Mean p95 chest angle error | Mean peak velocity error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repeat | 675,792 | 73.77 → 74.18% | 150.57 → 142.75 mm | 7.14 → 7.10° | 4.99 → 4.93 m/s |
+| Held out | 224,640 | 72.01 → 72.43% | 157.81 → 148.59 mm | 6.91 → 6.88° | 4.85 → 4.87 m/s |
+
+Both versions rejected 31 of 552 trials and scored 900,432 frames. Missing joint samples went from 909,806 to 908,520. Samples without a world position, including lost camera anchors, went from 1,019,058 to 1,017,782. The CSV separates self-visible, partner-only and hidden samples for each lens. No camera input or personal recordings were used.
+
+The mean p95 scale error was unchanged at 11.00% on repeats and 12.23% on the withheld seed. Neither build detached a link or reported a crossing of the fitted rib proxy. The largest increase in a course maximum was the right ankle in seed 3121709, mac-center-phone-main24-l-stress. The peak went from 489 mm at frame 1377 to 597 mm at frame 1571. Preserve both windows in the next comparison.

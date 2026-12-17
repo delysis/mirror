@@ -276,6 +276,7 @@ import ImageIO
             checkHinge()
             checkSweepReference()
             checkLegContinuity()
+            checkLegOcclusion()
             checkCrossedArms()
             try HathaChecks.run(URL(fileURLWithPath:CommandLine.arguments[3]))
             checkSensorRig()

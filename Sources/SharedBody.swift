@@ -196,7 +196,9 @@ struct SharedBody {
     private let world:Rig
     private let plate:Plate
     private let mac,phone:Lens
-    private var bendTime:Double?
+    // Keep the measured axis. Feeding a rate-limited display rotation
+    // back into the ray selection can erase the very bend it is following.
+    private var bend:(time:Double,axis:CameraPoint)?
     // One observation per Mac exposure. The user's proportions do not
     // depend on motion or frame rate. Resist a burst of misplaced hips
     // just before crop without slowing pose or training on predictions.
@@ -420,8 +422,9 @@ struct SharedBody {
             guard depth>0.2 else {return nil}
             return (span,span*depth,shoulders.x)
         }
+        var constrainedBend=false
         if let hinge {
-            bendTime=other.time
+            bend=(other.time,hinge)
             // A weak frontal sample is no reason to discard recent
             // paired measurements while the profile still sees the bend.
             if old != nil,let previous,let last=previous.bendWidth.stamp,
@@ -431,33 +434,38 @@ struct SharedBody {
             if let sample=hipSpan(hinge) {
                 bendWidth.record(sample.corrected,at:front.time)
             }
-        } else if frontBody,let priorChest,let previous,let when=previous.bendTime,
-                  (0...0.45).contains(stamp-when),profile.profileChord(offset)==nil,
+        } else if frontBody,let previous,let prior=previous.bend,
+                  (0...0.45).contains(stamp-prior.time),profile.profileChord(offset)==nil,
                   let k=left.calibrated {
             if axes.hip.quality<=0.5 {
                 // The profile can lose a hip one exposure before the
                 // front acquires it. Keep the branch history, without
                 // advancing its timestamp or inventing a measurement.
-                bendTime=when
+                bend=prior
                 bendWidth=previous.bendWidth
-            } else if let solution=Self.frontalHinge(axes,k,prior:priorChest.act(CameraPoint(0,0,1)),length:ratio*320) {
+            } else if let solution=Self.frontalHinge(axes,k,prior:prior.axis,length:ratio*320) {
                 hinge=solution.axis
-                bendTime=when
+                bend=prior
                 bendWidth=previous.bendWidth
                 // Only fresh bilateral evidence can renew the branch.
                 // Ambiguous rays also require a 3:1 residual advantage
                 // and one pixel of margin from the learned hip width.
                 if let sample=hipSpan(solution.axis) {
                     if solution.bothBent {
-                        bendTime=front.time
+                        constrainedBend=true
+                        bend=(front.time,solution.axis)
                     } else if let reference=bendWidth.median {
                         let upright=abs(sample.observed-reference)
                         let bent=abs(sample.corrected-reference)
-                        if bent*3+1/sample.shoulders<upright {bendTime=front.time}
+                        if bent*3+1/sample.shoulders<upright {bend=(front.time,solution.axis)}
                     }
                 }
             }
         }
+        // A signed profile with shoulders below the hips, or two deep
+        // frontal roots, rules out the upright local solution. Keep chest
+        // and pelvis on the same measured chord before the motion limits.
+        let useChord=constrainedBend || (hinge?.y ?? 0)>0
         let cropped=axes.chest.line==nil
         let roll = cropped && sideBody && hinge==nil ?
             Self.profileRoll(front,other,right,offset,&left):nil
@@ -477,7 +485,7 @@ struct SharedBody {
         }
         if let hinge {
             let up=observedChest.act(CameraPoint(0,0,1))
-            let weight=clipped((abs(hinge.z)-0.44)/0.26,0,1)
+            let weight=useChord ? 1:clipped((abs(hinge.z)-0.44)/0.26,0,1)
             let swing=simd_quatf(from:up,to:hinge)
             let identity=simd_quatf(angle:0,axis:CameraPoint(1,0,0))
             observedChest=simd_slerp(identity,swing,weight)*observedChest
@@ -521,7 +529,7 @@ struct SharedBody {
             measured+=(stereo-measured)*0.7
         }
         if let hinge {
-            let weight=clipped((abs(hinge.z)-0.5)/0.36,0,1)
+            let weight=useChord ? 1:clipped((abs(hinge.z)-0.5)/0.36,0,1)
             measured+=(-hinge*(504*length)-measured)*weight
         }
         let priorCenter=old.map { $0.transforms[0].orientation(1).inverse.act($0.transforms[130].camera(hip,1)) }
@@ -608,13 +616,14 @@ struct SharedBody {
             model.chain(7,24,neckBase,sacrum,chestQ,pelvisQ,1,1,correction)
         }
         model.transforms[24]=model.transforms[109]
-        // If one trunk drops out, its partner can still constrain a
-        // visible wrist on a single ray. Never triangulate with a held fit.
+        // A body may be live and still lack a usable shoulder origin.
+        // Use the sole supported ray, never triangulate with a held fit.
         var single:(phone:Bool,lens:PairedProjection.Lens)?
-        if projection==nil,frontBody != sideBody,
-           let lens=sideBody ? right.calibrated:left.calibrated,
-           lens.supported(by:sideBody ? other:front,yaw:sideBody ? offset:0) {
-            single=(sideBody,lens)
+        if projection==nil {
+            let mac=frontBody ? left.calibrated.flatMap{$0.supported(by:front,yaw:0) ? $0:nil}:nil
+            let phone=sideBody ? right.calibrated.flatMap{$0.supported(by:other,yaw:offset) ? $0:nil}:nil
+            if let mac,phone==nil {single=(false,mac)}
+            if let phone,mac==nil {single=(true,phone)}
         }
         model.mergeLimbs(a,b,offset:offset,front:front,side:other,previous:old,dt:max(0,Float(elapsed)),
                          projection:projection,single:single)
