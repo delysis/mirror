@@ -922,3 +922,80 @@ The new validation set exposed the largest remaining miss. At tick 1336, the fir
 MIRROR_HATHA_NOISE_SEED=8930145 scripts/test-hatha.sh build/tests 2317029 mac-720-phone-sensor-r-field
 MIRROR_HATHA_NOISE_SEED=8930145 scripts/test-hatha.sh build/tests 2317029 mac-center-phone-sensor26-l-stress
 ```
+
+## Mirror 21.17 — choosing depth as a limb comes back into view
+
+In Low Cobra a returning ankle landed within 10 px of the Mac marker while the other view placed it over a metre from the target. Neither camera saw the affected knee. A single ankle observation had inherited the hip's depth. The local hinge could fit this by folding the thigh back toward the chest. That guess then survived as a motion prior.
+
+After the old thigh expires, the tracker tests extension away from the chest along the ankle ray. It requires a short local fit, a ray passing close to the hip, and a view of the nearer leg where both links agree with the projected candidate. The other leg supplies directional evidence. The endpoint stays on the original ray at the wearer's fitted reach. A first attempt that checked only the ray direction produced a 1,213 mm error on a tucked foot in Pigeon. Checking the full hip-to-endpoint direction and retaining the local fit requirement rejected that case.
+
+Three related failures involved partial observations.
+
+* In a lunge, the Mac could still see both shoulders when it lost both hips. A contradictory shoulder line on the phone then let the torso straighten in mid-bend. The shared fit now preserves the last supported hinge during this conflict with its original expiry. When one hip is hidden, the other hip and the projected pelvic width can still anchor a profile leg direction.
+* During the rise from Tabletop, the Mac saw the knee and the phone saw the ankle. A near-tangent ray let the shin move across the other leg. A folded shin can now use the sagittal plane through the knee. During a subsequent gap a hidden bent leg no longer inherits unsupported pelvis pitch.
+* A noisy wrist just beyond full reach could invalidate the depth of a straight arm. With exposures at most 20 ms apart, the tracker checks the combined excess reach and distance from the straight elbow to its observed ray. It accepts a residual below 15% of the upper arm length. These empirical gates cannot establish an unseen angle uniquely.
+
+### Reproduction and outcomes
+
+Peak absolute position errors in mm, including the chest anchor. Every sample in these four windows was located in both views before and after. The wrist trial uses a 22 ms phone lead and the others use 8 ms.
+
+| Motion and ticks | Joint | Mac 21.16 → 21.17 | Phone 21.16 → 21.17 |
+| --- | --- | ---: | ---: |
+| Right lunge 1218–1236 | Left ankle | 1,056 → 481 | 968 → 358 |
+| Low Cobra to Tabletop 1336–1355 | Left ankle | 1,142 → 92 | 1,175 → 211 |
+| Downward Dog 1565–1577 | Left ankle | 565 → 55 | 514 → 48 |
+| Returning wrist 1063–1076 | Left wrist | 958 → 197 | 909 → 106 |
+
+The lunge's maximum chest angle error fell from 58.2° to 16.2°. The phone still missed the foot by up to 157 px in the Low Cobra window. At 33 phone timings, that window's worst position error fell from 1,177 to 365 mm. Peak velocity error increased from 2.26 to 3.64 m/s. Both versions missed 30 samples per view. The longer Downward Dog window also traded lower position error for higher peak velocity error, from 2.26 to 4.15 m/s. See [all timing windows](hatha-v21.17-timing.csv). Missing counts repeat across metrics. Motion requires two observations.
+
+```sh
+MIRROR_BUILD_ONLY=1 scripts/test-render.sh build/tests/fixtures build/tests
+MIRROR_HATHA_NOISE_SEED=8930145 scripts/test-hatha.sh build/tests 2317029 mac-720-phone-sensor-r-field
+MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-720-phone-sensor26-r-stress
+MIRROR_HATHA_NOISE_SEED=11033915 scripts/test-hatha.sh build/tests 213719 mac-1080-phone-main24-r-stress-lead-22
+python3 scripts/audit-depth-phase.py build/tests/check --split > build/tests/split.csv
+build/tests/check --ankles build/tests/ankles-raw.csv
+python3 scripts/audit-ankles.py build/tests/ankles-raw.csv --verify > build/tests/ankles.csv
+```
+
+### Independent ankle returns
+
+The [76 trials](hatha-v21.17-ankles.csv) force a long dropout with the same synthetic silhouette and fixed bone lengths. One ankle returns in the Mac view while the phone sees the opposite leg. Both reconstructed poses are scored on every exposure for 400 ms and for the next 300 ms after the mask on joint detections is removed. The 21.16 solver was rebuilt with just the added challenge and command entry point. The motion generator supplies the detections, and its world coordinates stay with the scorer.
+
+Of 5,282 ankle samples, 1,133 → 1,501 landed within 100 mm and 829 → 592 missed by over 900 mm. Both versions lacked 1,076 positions. The gains came from six Cobra trials. Angles, floor clearances and missed detections remain material problems. A 30° straight leg lift still placed the ankle 1,457 mm from its target just after the phone saw it again.
+
+In 13 complete courses the separate world-space audit found maximum hip-to-ankle direction error of 151° → 103° and below-floor error of 499 → 311 mm. Peak 200 ms planted travel stayed at 459 mm. Worst extra arm penetration into the reference torso stayed at 96 mm. This audit compares segments to the reference body's approximate volumes. A connected skeleton can still intersect the body. In the separate reach challenge, wrist hits rose from 68.36% to 68.70% and depth flips fell from 5,923 to 5,576. The gap challenge still found 252 jumps over 100 mm during the first 250 ms after a return.
+
+### Matched courses and limits
+
+The [matrix results](hatha-v21.17.csv) pair 21.16 and 21.17 on ten previous sets plus a new validation set with seed 217356 and noise 851287. No solver changes were made after scoring that set. The 1,518 courses include 90 rejected scans scored as misses in both versions. The remaining courses produced 2,467,296 display frames per version. The percentage within 100 mm gives each course equal weight.
+
+| Measure | 21.16 | 21.17 |
+| --- | ---: | ---: |
+| World joints within 100 mm | 74.674% | 74.763% |
+| New validation set within 100 mm | 74.543% | 74.630% |
+| Torso within 100 mm | 76.0476% | 76.0474% |
+| Mean p95 chest anchor error | 43.96 mm | 43.96 mm |
+| Mean p95 thorax angle error | 6.97° | 6.96° |
+| Mean p95 hip axis error | 7.03° | 7.03° |
+| Mean p95 relative scale error | 11.48% | 11.48% |
+| Mean p95 step error | 17.72 mm | 17.65 mm |
+| Mean p95 image error | 34.72 px | 34.34 px |
+| Missing joints | 2,468,153 | 2,467,609 |
+| Unlocated joints including absent anchors | 2,750,078 | 2,749,534 |
+| Mean longest failure per course | 15.27 s | 15.33 s |
+| Peak planted step | 324 mm | 324 mm |
+| Peak velocity error | 11.62 m/s | 11.62 m/s |
+
+World accuracy rose in 459 courses and fell in 144. The worst joint error fell in 78 courses and rose in 28. Neither build detached a chain or detected an arm crossing its own fitted rib volume. With both views missing recent observations, only 31.70% of Mac and 31.22% of phone samples came within 100 mm in 21.17. These synthetic tests start after detection. They cannot establish performance on camera images.
+
+The new set exposed a second depth reversal in Tabletop. At tick 1347 the Mac placed the left ankle 13 px from the target while the phone missed by 686 px. At tick 1349 support was gone in both views and both versions missed by 1,520 mm on the phone. This is the largest error across the eleven sets.
+
+Peak velocity error fell in 44 courses and rose in 82. In Downward Dog with noise 712483 the peak rose from 4.14 to 5.73 m/s at the returning wrist. The largest increase in peak position error came in Half Lift at tick 348, where the phone estimate of the left wrist missed by 828 mm. That course previously peaked at 633 mm. With noise 671503 the longest failure in one course rose from 26.1 s to 62.4 s. Both versions lacked the Mac's right ankle for 1,453 of 1,872 frames. Its only three hits previously missed by 98–100 mm and now miss by 168–172 mm. Check the traces alongside the thresholded duration.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=851287 scripts/test-hatha.sh build/tests 217356 mac-center-phone-crop-r-stress
+MIRROR_HATHA_NOISE_SEED=712483 scripts/test-hatha.sh build/tests 211266 mac-1080-phone-main26-r-stress
+scripts/test-hatha.sh build/tests 217019 mac-1080-phone-ultra13-r-stress
+MIRROR_HATHA_NOISE_SEED=671503 scripts/test-hatha.sh build/tests 216513 mac-720-phone-sensor26-l-stress
+```

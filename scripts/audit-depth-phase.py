@@ -30,6 +30,13 @@ RECOVERY = (
     (216513, "mac-1080-phone-sensor26-l-stress", 671503, "right_ankle", 1297, 1344),
     (211258, "mac-1080-phone-main24-r-stress", 639205, "left_ankle", 1590, 1608),
 )
+# Low Cobra and Downward Dog returns, including opposite-camera gaps.
+SPLIT = (
+    (2317029, "mac-720-phone-sensor-r-field", 8930145, "left_ankle", 1336, 1355),
+    (2317029, "mac-720-phone-sensor-r-field", 8930145, "left_ankle", 1218, 1236),
+    (211266, "mac-720-phone-sensor26-r-stress", 712483, "left_ankle", 1550, 1584),
+    (213719, "mac-1080-phone-main24-r-stress", 11033915, "left_wrist", 1063, 1076),
+)
 POSITION = ("error_mm", "error_px")
 MOTION = ("step_error_mm", "velocity_error_mm_s", "planted_step_mm")
 
@@ -74,10 +81,13 @@ if __name__ == "__main__":
     parser.add_argument("check", type=Path, help="executable from scripts/test-render.sh")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--lead", type=int, choices=range(33), help="one phone lead in ms")
-    parser.add_argument("--recovery", action="store_true", help="test the limb recovery windows")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--split", action="store_true", help="test the split visibility windows")
+    selection.add_argument("--recovery", action="store_true", help="test the limb recovery windows")
     args = parser.parse_args()
     leads = range(33) if args.lead is None else [args.lead]
-    trials = [(case, lead) for case in (RECOVERY if args.recovery else CASES) for lead in leads]
+    cases = SPLIT if args.split else RECOVERY if args.recovery else CASES
+    trials = [(case, lead) for case in cases for lead in leads]
     with ThreadPoolExecutor(args.workers) as pool:
         writer = None
         for pair in pool.map(lambda item: score(args.check.resolve(), *item), trials):

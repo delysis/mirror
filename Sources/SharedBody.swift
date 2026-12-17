@@ -495,9 +495,11 @@ struct SharedBody {
             }
         }
         // Do not let the same rejected shoulder line drive pitch through
-        // its midpoint. Bridge a short conflict up to the rig's continuity
-        // horizon, keeping the timestamp of the last supported observation.
-        if hinge==nil,axes.chest.line==nil,!profile.reliableProfile(offset,span:side.scale*320),
+        // its midpoint. Frontal shoulders alone cannot rule out a deep
+        // hinge. Bridge a conflicting profile while the frontal baseline
+        // is incomplete, preserving the original observation timestamp.
+        if hinge==nil,(axes.chest.line==nil || axes.hip.quality<=0.5),
+           !profile.reliableProfile(offset,span:side.scale*320),
            let prior=previous?.bend,(0...0.65).contains(stamp-prior.time) {
             hinge=prior.axis
             bend=prior

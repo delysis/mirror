@@ -193,9 +193,8 @@ private struct LimbViews {
     // Intersect one viewing ray with a fixed-length link. Use the direction
     // transported from the last frame to disambiguate its two roots.
     // At tangency a few pixels of noise disproportionately affect depth.
-    private func link(pixel:V2,phone:Bool,root:CameraPoint,length:Float,
+    private func link(origin:CameraPoint,ray:CameraPoint,phone:Bool,root:CameraPoint,length:Float,
                       expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?)->CameraPoint? {
-        guard let (origin,ray)=ray(pixel,phone:phone) else {return nil}
         if projection==nil {
             // A single torso fit has no independent baseline to choose
             // between roots. Carry depth along the lens axis instead.
@@ -245,13 +244,28 @@ private struct LimbViews {
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
-                   expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil)->CameraPoint? {
+                   expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil)
+                   ->(point:CameraPoint,wrist:CameraPoint?)? {
         guard quality.min()==0,quality.max()>0.5 else {return nil}
         let phone=quality.y>quality.x
         let frame=phone ? side:front
         guard !(phone ? reverseSideArms:reverseFrontArms),let p=frame.joints[name] else {return nil}
         let xy=V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
-        return link(pixel:xy,phone:phone,root:start,length:length,expected:expected,wrist:wrist)
+        guard let (origin,axis)=ray(xy,phone:phone) else {return nil}
+        // A noisy stereo wrist just beyond reach can still locate a
+        // straight arm. Require the elbow ray to agree with that fit.
+        // A stale wrist in a fold can otherwise reverse the entire arm.
+        if let wrist,abs(front.time-side.time)<=0.020 {
+            let span=simd_distance(start,wrist.point)
+            let excess=span-length-wrist.length
+            if excess>0 {
+                let elbow=start+(wrist.point-start)*(length/span)
+                let miss=simd_length(simd_cross(elbow-origin,axis))
+                if hypot(excess,miss)<0.15*length {return (elbow,wrist.point)}
+            }
+        }
+        return link(origin:origin,ray:axis,phone:phone,root:start,length:length,
+                    expected:expected,wrist:wrist).map{($0,nil)}
     }
 
     // The hand detector can see the wrist even when neither local body
@@ -330,6 +344,46 @@ private extension LimbViews {
         return point
     }
 
+    private func pixel(_ frame:PoseFrame,_ key:String)->V2? {
+        guard let j=frame.joints[key],j.confidence>=0.5,
+              (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+        return V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height))
+    }
+
+    // If the ankle is nearly on the hip ray after losing the entire leg,
+    // a flat image fit implies extreme flexion. When the profile sees
+    // only the nearer, extended leg, test extension away from the chest.
+    // Its projected direction must agree with both visible links.
+    // A tucked foot can share the ray direction but miss this test.
+    func foreshortenedAnkle(_ i:Int,hip:CameraPoint,span:CameraPoint,reach:Float,
+                          local:CameraPoint?) -> CameraPoint? {
+        let own=i==0 ? "right_":"left_",peer=i==0 ? "left_":"right_"
+        let q=confidence(own+"ankle")
+        let phone=q.x==0
+        let profile=phone ? front:side,view=phone ? 0:1
+        guard let projection,let local,simd_distance(hip,local)<0.35*reach,
+              abs(front.time-side.time)<=0.05,q.min()==0,q.max()>=0.5,
+              confidence(own+"hip")[view]==0 else {return nil}
+        guard let h=pixel(profile,peer+"hip"),let k=pixel(profile,peer+"knee"),
+              let a=pixel(profile,peer+"ankle"),let foot=pixel(phone ? side:front,own+"ankle") else {return nil}
+        let (o,d)=projection.ray(pixel:foot,side:phone)
+        let mid=o+d*simd_dot(hip-o,d)
+        let miss=simd_distance(mid,hip)
+        guard miss<0.24*reach else {return nil}
+        let lens=phone ? projection.mac:projection.phone
+        let (_,v)=projection.ray(pixel:h,side:!phone)
+        guard simd_dot(span,v)>0.5*simd_length(span),simd_distance(a,h)>0.72*reach*lens.scale else {return nil}
+        let endpoint=mid+d*copysign(sqrt(reach*reach-miss*miss),simd_dot(d,hip))
+        let link=endpoint-hip
+        let u=phone ? link:CameraPoint(c*link.x-s*link.z,link.y,s*link.x+c*link.z)
+        let axis=V2(u.x,u.y)-(h-lens.principal)/lens.focal*u.z
+        let direction=simd_normalize(axis*lens.focal)
+        let thigh=simd_dot(direction,simd_normalize(k-h))
+        let shin=simd_dot(direction,simd_normalize(a-k))
+        guard thigh>0.90,shin>0.90 else {return nil}
+        return endpoint
+    }
+
     // After a long dropout a single ankle ray has no depth. If the legs
     // overlap in the profile and both feet have the expected separation
     // in the other view, use the visible foot as a one-frame depth prior.
@@ -345,10 +399,6 @@ private extension LimbViews {
         guard let projection,q.min()==0,q.max()>=0.5,abs(front.time-side.time)<=0.05,
               confidence(other+"ankle").min()>=0.5,kneeSupport[phone ? 0:1]>=0.5,
               hip.y<0 || kneeSupport.min()>=0.5 else {return nil}
-        func pixel(_ frame:PoseFrame,_ key:String)->V2? {
-            guard let p=frame.joints[key] else {return nil}
-            return V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
-        }
         guard let foot=pixel(phone ? side:front,own+"ankle"),
               let ankleA=pixel(front,other+"ankle"),let ankleB=pixel(side,other+"ankle"),
               let profileKnee=pixel(phone ? front:side,other+"knee") else {return nil}
@@ -416,7 +466,7 @@ private extension LimbViews {
     // Keep both roots until the whole bend can be evaluated.
     func legTargets(_ name:String,hip:CameraPoint,thigh:Float,shin:Float,lateral:CameraPoint,
                     localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?,
-                    oppositeAnkle:CameraPoint?,folded:Bool,allowProfile:Bool)
+                    oppositeAnkle:CameraPoint?,span:CameraPoint,folded:Bool,allowProfile:Bool)
                     ->(knee:CameraPoint?,ankle:CameraPoint?)? {
         let lone=confidence(name+"ankle") == .zero
         // When a fold places the hip well behind the chest, a carried
@@ -427,11 +477,6 @@ private extension LimbViews {
             let knee=confidence(name+"knee")
             guard knee.x>=0.5,knee.y==0,
                   projection==nil || abs(hip.z)>0.55*simd_length(hip) else {return nil}
-        }
-        func pixel(_ frame:PoseFrame,_ key:String)->V2? {
-            guard let j=frame.joints[key],j.confidence>=0.5,
-                  (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
-            return V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height))
         }
         func points(_ key:String,_ root:CameraPoint,_ length:Float)->[(CameraPoint,Float)] {
             let p=pixel(front,name+key),q=pixel(side,name+key)
@@ -640,17 +685,27 @@ private extension LimbViews {
             return (lastKnee,ankle)
         }
         // A folded leg can put the knee and ankle in different
-        // cameras. If the two spheres miss, constrain each marker
-        // to its own ray at the depth carried from the last pose.
-        if best==nil,folded,abs(front.time-side.time)<=0.05,let lastKnee,let lastAnkle,let projection,
+        // cameras. A near-tangent profile ray can produce a plausible
+        // shin length while moving the foot across the other leg.
+        if folded,abs(front.time-side.time)<=0.05,let lastKnee,let lastAnkle,let projection,
            kneeSupport.min()==0,confidence(name+"ankle").min()==0,seen.min()>=0.5,
            abs(simd_dot(lastAnkle-lastKnee,lateral))<0.50*shin {
+            if let best,abs(simd_dot(best.1-best.0,lateral))<=0.20*shin {return best}
             let phone=kneeSupport.x==0
             if let k=pixel(phone ? side:front,name+"knee"),let a=pixel(phone ? front:side,name+"ankle") {
                 let (o,d)=projection.ray(pixel:k,side:phone)
                 let (u,v)=projection.ray(pixel:a,side:!phone)
                 let knee=atDepth(lastKnee,origin:o,ray:d,phone:phone)
-                let ankle=atDepth(lastAnkle,origin:u,ray:v,phone:!phone)
+                // The front knee anchors lateral position. Intersect
+                // the profile ray with its sagittal plane when the shin
+                // was folded. Otherwise keep a valid solution, or fall
+                // back to each marker's previous depth on its own ray.
+                let ankle:CameraPoint
+                let alignment=simd_dot(v,lateral)
+                if abs(alignment)>0.76,!Self.upright(lastAnkle-lastKnee) {
+                    ankle=u+v*(simd_dot(knee-u,lateral)/alignment)
+                } else if let best {return best}
+                else {ankle=atDepth(lastAnkle,origin:u,ray:v,phone:!phone)}
                 if (0.65...1.35).contains(simd_distance(hip,knee)/thigh),
                    (0.55...1.55).contains(simd_distance(knee,ankle)/shin) {return (knee,ankle)}
             }
@@ -668,11 +723,25 @@ private extension LimbViews {
             if simd_distance(p,lastAnkle)*2<simd_distance(best.1,lastAnkle),
                Rig.hingeReachable(simd_distance(hip,p),upper:thigh,lower:shin) {return (best.0,p)}
         }
+        // If the near hip hides the far one, project their fitted span
+        // from the visible marker at the far hip's depth. This supplies
+        // only a direction for the profile fallback, never a second ray.
+        func profileHip(_ projection:PairedProjection)->V2? {
+            if let h=pixel(side,name+"hip") {return h}
+            guard let h=pixel(side,name=="left_" ? "right_hip":"left_hip") else {return nil}
+            let lens=projection.phone
+            let slope=(h-lens.principal)/lens.focal
+            let z=s*span.x+c*span.z
+            let depth=1+(s*hip.x+c*hip.z)*lens.scale/lens.focal.x
+            guard depth>0.2 else {return nil}
+            let xy=V2(c*span.x-s*span.z,span.y)
+            return h+(xy-z*slope)*(lens.focal/lens.focal.x)*(lens.scale/depth)
+        }
         // If neither local rig can reach the ankle, the chest anchor
         // may be biased. A profile still constrains two long, visible
         // links independently of absolute placement and body scale.
         if best==nil,allowProfile,let projection,abs(s*lateral.x+c*lateral.z)>0.7,
-           let h=pixel(side,name+"hip"),let k=pixel(side,name+"knee"),let f=pixel(side,name+"ankle"),
+           let h=profileHip(projection),let k=pixel(side,name+"knee"),let f=pixel(side,name+"ankle"),
            simd_distance(h,k)>0.5*thigh*projection.phone.scale,
            simd_distance(k,f)>0.5*shin*projection.phone.scale {
             func axis(_ d:V2)->CameraPoint {
@@ -759,11 +828,11 @@ private struct LimbMotion {
     // Transport the previous joint in its moving parent's frame. A whole
     // body turn should consume none of a joint's angular travel allowance.
     func rotation(_ id: Int, parent: Int, in rig: Rig, rate: Float, hold: Bool,
-                  axis: CameraPoint? = nil) -> simd_quatf {
+                  axis: CameraPoint? = nil, hipTransfer: simd_quatf? = nil) -> simd_quatf {
         let current = frame(rig.transforms[id], axis)
         let expected:simd_quatf
         if prior.transforms[id].active, prior.transforms[parent].active {
-            let transfer = rig.transforms[parent].orientation(1) * prior.transforms[parent].orientation(1).inverse
+            let transfer = hipTransfer ?? (rig.transforms[parent].orientation(1) * prior.transforms[parent].orientation(1).inverse)
             expected = transfer * frame(prior.transforms[id], axis)
         } else if let limit = hiddenLink(id) {
             expected = rig.transforms[parent].orientation(1) * limit.rotation
@@ -912,6 +981,7 @@ extension Rig {
         var middle = views.point(upper, mid, support: &joint, pairedElbow: pairedElbow)
         var tip = views.point(lower, end, support: &distal, pairedElbow: pairedElbow)
         let folded = !hand && start.z>0.75*simd_length(start)
+        var hipTransfer:simd_quatf?
         var carriedAnkle: (point:CameraPoint, basis:simd_quatf)?
         var inferredElbow=false
         var upperBasis:simd_quatf?,lowerBasis:simd_quatf?
@@ -941,7 +1011,19 @@ extension Rig {
             var thigh:CameraPoint?
             if let motion,motion.prior.transforms[130].active {
                 let old=motion.prior.transforms
-                let transfer=pelvis*old[130].orientation(1).inverse
+                // When the hip rises above the shoulders, the fitted
+                // pelvis pitches with the chest. A hidden, bent leg need
+                // not follow that arc. Carry only the turn of the hip line
+                // when the hip is paired, otherwise keep the prior axes.
+                var transfer=pelvis*old[130].orientation(1).inverse
+                if start.y<0,distal == .zero,joint.y==0,old[lower].active,
+                   !LimbViews.upright(old[lower].camera(end,1)-old[lower].camera(mid,1)) {
+                    let lateral=CameraPoint(1,0,0)
+                    if views.confidence(name+"hip").min()>=0.5 {
+                        transfer=simd_quatf(from:old[130].orientation(1).act(lateral),to:pelvis.act(lateral))
+                    } else {transfer=simd_quatf(angle:0,axis:lateral)}
+                    hipTransfer=transfer
+                }
                 let origin=old[130].camera(root,1)
                 func offset(_ id:Int,_ point:CameraPoint)->CameraPoint? {
                     guard old[id].active else {return nil}
@@ -972,10 +1054,11 @@ extension Rig {
                     if let thigh {lastAnkle=start+thigh+(q*shin.rotation).act(end-mid)*lowerSize.w}
                 }
                 let lastKnee=thigh.map{start+$0}
+                let span=start-transforms[130].camera(root*CameraPoint(-1,1,1),1)
                 if let solve=views.legTargets(name,hip:start,thigh:a,shin:b,
                     lateral:pelvis.act(CameraPoint(1,0,0)),localKnee:middle,lastKnee:lastKnee,lastAnkle:lastAnkle,
                     oppositeAnkle:swapped ? nil:offset(19-i,EndAtlas.ankle[1-i]).map{start+$0},
-                    folded:folded,allowProfile:!swapped && tip==nil) {
+                    span:span,folded:folded,allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle
                     // Two legal link rotations can add up to a large
@@ -997,9 +1080,11 @@ extension Rig {
                           let observed=views.splitAnkle(name,lastKnee:lastKnee,lastAnkle:lastAnkle,shin:b),
                           simd_distance(observed,lastAnkle)<=motion.jumpLimit {
                     tip=observed
+                } else if !swapped,joint == .zero,thigh==nil,
+                          let target=views.foreshortenedAnkle(i,hip:start,span:span,reach:a+b,local:tip) {
+                    tip=target
                 } else if !swapped,joint == .zero,thigh==nil,(tip==nil || start.y<0),
-                          let recovered=views.ankleReturn(i,hip:start,
-                              span:start-transforms[130].camera(root*CameraPoint(-1,1,1),1),reach:a+b,shin:b) {
+                          let recovered=views.ankleReturn(i,hip:start,span:span,reach:a+b,shin:b) {
                     tip=recovered
                 } else {
                     middle=motion.legPoint(views,upper,mid,&joint,expected:lastKnee)
@@ -1082,9 +1167,10 @@ extension Rig {
                 let depth = simd_dot(measured-start,ray)
                 let disagrees = depth*simd_dot(expected-start,ray) < 0 && abs(depth) > 0.20*a
                 let wrist = disagrees || abs(views.front.time-views.side.time) <= 0.020 ? stereo : nil
-                let corrected = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected,
-                                                  wrist:wrist.map{($0,b)})
-                    ?? (measured + simd_dot(expected-measured,ray)*ray)
+                let arm = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected,
+                                          wrist:wrist.map{($0,b)})
+                let corrected = arm?.point ?? (measured + simd_dot(expected-measured,ray)*ray)
+                if let wrist=arm?.wrist {tip=wrist}
                 if simd_distance(corrected,start) > 1 { measured = corrected }
             }
             var bend = start + simd_normalize(measured - start) * a
@@ -1114,7 +1200,7 @@ extension Rig {
                     }
                 }
                 if let tracked=views.singleArm(name+"wrist",quality:distal,start:bend,length:b,expected:expected) {
-                    tip=tracked
+                    tip=tracked.point
                 }
             }
             // With just one connected arm, reject a wrist that would
@@ -1259,7 +1345,8 @@ extension Rig {
                             basis:transforms[id].orientation(1),width:lowerSize.x,scale:1)
                     }
                 }
-                let q = motion.rotation(id, parent: parent, in: self, rate: rate, hold: hold && !projected, axis: axes[j])
+                let q = motion.rotation(id, parent: parent, in: self, rate: rate, hold: hold && !projected,
+                                        axis: axes[j], hipTransfer: j == 0 && hold ? hipTransfer : nil)
                 let pivot = j == 0 ? root : mid
                 let base = transforms[parent].camera(pivot, 1)
                 let size = limbs[id-10]

@@ -243,6 +243,11 @@ import ImageIO
 
     static func main() throws {
         let args=CommandLine.arguments
+        if args.dropFirst().first=="--ankles" {
+            guard args.count==3 else {fatalError("Expected --ankles file")}
+            try HathaChecks.ankles(URL(fileURLWithPath:args[2]))
+            return
+        }
         if args.dropFirst().first=="--wrists" {
             guard args.count==5,let index=Int(args[4]),(0..<48).contains(index),
                   args[3]=="reach" || (args[3]=="gap" && index%6<2) else {

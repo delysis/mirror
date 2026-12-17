@@ -103,6 +103,10 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (2317029,"8930145","mac-720-phone-sensor-r-field"):window=1336...1355
+            case (211266,"712483","mac-720-phone-sensor26-r-stress"):window=1565...1577
+            case (213719,"11033915","mac-1080-phone-main24-r-stress"):
+                window=1063...1076;region = .arms
             case (216513,"671503","mac-1080-phone-sensor26-l-stress"):
                 window=562...580;region = .arms
             case (216513,"172607821","mac-1080-phone-sensor26-l-stress"):
@@ -147,6 +151,28 @@ extension HathaChecks {
             if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 2317029:
+                    // In lunge, losing both frontal hips used to unwind
+                    // the hinge. In Low Cobra the far ankle then returned
+                    // on the wrong end of its ray, even with a good pixel fit.
+                    result.validateWindow(1218...1236,["left_ankle"],under:550,maxVelocityError:7200)
+                    if standard {
+                        audit.validate(side:1,thighUnder:45,shinUnder:35,maxAnkleStep:65)
+                        result.validateWindow(audit.window,["left_ankle"],under:250,maxVelocityError:2200)
+                    }
+                case 211266:
+                    // Downward dog. The hidden shin used to follow pelvis
+                    // pitch through a gap after knee and ankle split views.
+                    if standard {
+                        audit.validate(side:1,thighUnder:12,shinUnder:15,maxAnkleStep:35)
+                        result.validateWindow(1550...1577,["left_ankle"],under:150,maxVelocityError:3000)
+                        result.validateWindow(audit.window,["left_ankle"],under:85,maxVelocityError:1200)
+                    }
+                case 213719:
+                    // A measured wrist just beyond full extension used to
+                    // leave the elbow backwards, especially at a 22 ms lead.
+                    if standard || test.phoneLead==0.022 {audit.validateArm(side:1,maxWristStep:185)}
+                    result.validateWindow(audit.window,["left_wrist"],under:230,maxVelocityError:4200)
                 case 216513:
                     // During Low Cobra a wrist can return before its
                     // elbow. Check the jump between exposures as well
