@@ -10,7 +10,8 @@ struct View {
     float4 modes, leftArm, rightArm, lamp;
     float4 beam, field, practice, axis;
     float4 leftReach, rightReach, perspective, coverReach;
-    float2 verticalLens;
+    float2 verticalLens, aperture;
+    float4 dome;
 };
 struct Surface {
     float4 pos [[position]];
@@ -377,7 +378,7 @@ Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,co
         float3 incidence=normalize(source+float3(.001));
         float cosTheta=dot(-incidence,v.beam.xyz);
         float align=max(cosTheta,-cosTheta*v.field.x);
-        float cone=smoothstep(.52-.46*v.field.y,.975,align);
+        float cone=smoothstep(.52-.46*v.field.y*(1.-v.aperture.y),.975,align);
         float strength=1./(1.+dot(source,source)/44000.);
         float lambert=.29+.71*saturate(dot(n,incidence));
         float gain=mix(1.,.30+cone*1.93,v.beam.w);
@@ -411,6 +412,84 @@ float armCover(float2 p,float4 endpoints,float scale,float2 reach) {
     return 1.-smoothstep(.48*radius,1.09*radius,length(p-(a+t*d)));
 }
 
+float axialLight(float2 p,float2 tip) {
+    float t=saturate(dot(p,tip)/max(1.,dot(tip,tip)));
+    float2 separation=p-t*tip;
+    return exp(-dot(separation,separation)/1100.);
+}
+
+// Meridional section of the imaginal lens. Keep angular distances in
+// display space. Normalising by the skull oval first would change the
+// opening angle as the head turned into profile.
+float3 throughDome(float3 rgb, float2 p, constant View &v) {
+    float power=v.aperture.y*v.lamp.w*v.controls.x;
+    if(power<=0.) return rgb;
+    float2 fromLens=p-v.dome.xy;
+    float height=length(v.dome.zw);
+    float2 up=v.dome.zw/height;
+    float2 q=float2(dot(fromLens,float2(-up.y,up.x)),dot(fromLens,up));
+    float radius=v.aperture.x;
+    float3 amber=float3(1.,.715,.32),sun=float3(1.,.94,.76),ice=float3(.66,.93,1.);
+    float3 light=0.;
+
+    // A sheaf of parallel light from the moving heart to the lens.
+    float2 axis=v.dome.xy-v.lamp.xy;
+    float along=dot(p-v.lamp.xy,axis)/max(1.,dot(axis,axis));
+    float off=length(fromLens-axis*(along-1.))/radius;
+    float strand=exp(-off*off*650.)+.3*exp(-powr(abs(off-.077)*63.,2.));
+    float column=smoothstep(0.,.28,along)*(1.-smoothstep(.995,1.025,along));
+    light+=column*(sun*strand*1.4+amber*.66*exp(-off*off*31.));
+    float r=length(q);
+    light+=sun*1.60*exp(-r*r/(.023*radius*radius));
+
+    if(q.y>-.18*height) {
+        // The emergent fan opens from the incident shaft to ±80°.
+        float angle=atan2(q.x,max(.001,q.y));
+        float limit=mix(.04,v.field.w,v.field.y);
+        float gap=limit-abs(angle);
+        float softness=mix(.05,.017,smoothstep(.8,1.,v.field.y));
+        float clip=smoothstep(-softness,softness,gap);
+        float feather=exp(-abs(gap)*14.);
+        float boundary=exp(-abs(gap)*min(5.5/softness,r*.95));
+        float2 local=q/float2(radius,height);
+        float rho=length(local);
+        float outside=smoothstep(.92,1.05,rho);
+        // The broad shafts open out. Keep fine filaments at fixed
+        // angles so they cannot strobe at the practice clock's 12 Hz.
+        float a=angle/mix(.38,1.,v.field.y);
+        float rays=powr(.5+.5*cos(20.*a+1.26*sin(7.*a)),3.);
+        float silk=powr(.5+.5*cos(53.*angle+1.32*sin(16.*angle)),8.)*smoothstep(38.,128.,r);
+        float fine=powr(.5+.5*cos(139.*angle+1.8*sin(27.*angle)),9.)*smoothstep(160.,410.,r);
+        float fall=exp(-max(0.,r-radius)/max(4.3*radius,.43*v.dims.y));
+        float cone=smoothstep(0.,.09,local.y)*fall*mix(.35,1.,outside);
+        float shine=exp(-abs(rho-1.055)*2.6);
+        light+=cone*clip*(sun*(.43+.95*silk)*shine+.10*ice*powr(rays,3.));
+        light+=cone*(amber*(clip*(.39+.38*rays+.24*silk)+.21*feather)
+                   +sun*(clip*(.52*silk+.51*fine)+1.05*boundary));
+
+        // Transparent spherical cap with a grazing reflection, internal
+        // return and two curved window highlights. Leave the anatomy visible.
+        float aa=max(.006,1./min(height,radius));
+        float seat=smoothstep(-.15,.11,local.y);
+        float edge=(1.-rho)/aa;
+        float cap=seat*smoothstep(-1.,1.,edge);
+        float3 glass=rgb*float3(.73,.83,.91)+float3(.0,.03,.055);
+        rgb=mix(rgb,glass,cap*saturate(power)*(.6+.4*smoothstep(.12,.78,rho)));
+        float rim=exp(-edge*edge*.64);
+        float fresnel=exp(-abs(rho-.98)*16.);
+        float refl=exp(-abs(rho-.912)*78.);
+        float inner=length((local-float2(.03,-.09))*float2(1.05,1.1));
+        float crescent=exp(-abs(inner-1.)*48.)*smoothstep(.15,.82,local.y);
+        float caustic=exp(-abs(rho-.96)*100.)*smoothstep(.12,.94,rays);
+        light+=ice*seat*(.32*crescent+1.15*caustic*clip);
+        float glint=exp(-powr(abs(local.x-.52)*3.4,2.))+
+                    .7*exp(-powr(abs(local.x+.78)*6.,2.));
+        light+=seat*(ice*(1.89*rim+.81*fresnel+.11*refl)+
+                     (ice*3.2*refl+sun*3.*rim+ice*.95*fresnel)*glint);
+    }
+    return rgb+(1.-rgb)*(1.-exp(-power*light));
+}
+
 fragment float4 composite(float4 position [[position]],
                    texture2d<float> camera [[texture(0)]],
                    texture2d<half> boneLayer [[texture(1)]],
@@ -425,16 +504,20 @@ fragment float4 composite(float4 position [[position]],
     float2 img=(p-v.fit.xy)/v.fit.z;
     float2 uv=img/v.dims.zw;
     float2 d=(p-v.dims.xy*.5)/v.dims.y;
-    float3 night=float3(.015,.029,.039)+float3(.035,.064,.076)*exp(-3.9*dot(d,d));
-    if(any(uv<0)||any(uv>1)) return float4(.015,.029,.039,1);
+    float3 border=float3(.015,.029,.039);
+    float3 night=border+float3(.035,.064,.076)*exp(-3.9*dot(d,d));
+    // Only the light crosses a portrait feed's side margins.
+    bool margin=any(uv<0)||any(uv>1);
+    if(margin && v.aperture.y*v.lamp.w*v.controls.x<=0.) return float4(border,1);
     bool live=camera.get_width()>1;
     bool hasMask=matte.get_width()>1;
     int mode=int(v.modes.x);
-    float3 raw=live ? camera.sample(linearTap,uv).rgb:night;
+    float3 raw=live && !margin ? camera.sample(linearTap,uv).rgb:night;
     float3 photo=raw*v.controls.y;
     float mm=max(.12,v.modes.y*v.fit.z);
-    float mask=hasMask ? matte.sample(linearTap,uv).r:1.;
-    if(hasMask) {
+    float mask=hasMask ? 0.:1.;
+    if(hasMask && !margin) {
+        mask=matte.sample(linearTap,uv).r;
         float2 pitch=1./float2(matte.get_width(),matte.get_height());
         float extra=0;
         for(int i=0;i<8;i++) extra+=matte.sample(linearTap,uv+pitch*rays[i]*(i<4 ? 1.1:1.66)).r;
@@ -442,7 +525,7 @@ fragment float4 composite(float4 position [[position]],
     }
     float inside=smoothstep(.045,.95,mask);
     float shell=0,inner=1,shade=0;
-    if(live && hasMask) {
+    if(live && hasMask && !margin) {
         float tight=1,wide=0;
         float2 grad=0;
         for(int i=0;i<8;i++) {
@@ -467,9 +550,9 @@ fragment float4 composite(float4 position [[position]],
     float3 room=mode==1 ? photo:night;
     if(!hasMask && mode!=2) {room=photo;skin=photo;}
     if(!live) {skin=night;room=night;}
-    float3 rgb=mix(room,skin,inside);
+    float3 rgb=margin && mode!=2 ? night:mix(room,skin,inside);
     if(live && v.controls.x<=0 && mode!=2) rgb=raw;
-    if(v.controls.x>0 && inside>0) {
+    if(v.controls.x>0 && inside>0 && !margin) {
         Plate b=develop(boneLayer,p,mm,bones,v);
         Plate o=develop(softLayer,p,mm,bones,v);
         Plate l=develop(lungLayer,p,mm,bones,v);
@@ -588,19 +671,20 @@ fragment float4 composite(float4 position [[position]],
         float t=dot(dir,ray);
         float along=max(t,-t*v.field.x);
         float side=length(dir-t*ray);
-        float fanning=v.field.y;
+        float fanning=v.field.y*(1.-v.aperture.y);
         float width=14.+max(0.,along)*(.104+.52*fanning);
         float veil=exp(-side*side/(width*width))*smoothstep(0.,40.,along);
         veil*=exp(-max(along,0.)/(465.*max(.15,span)))*smoothstep(.07,.42,span);
         float spread=exp(-radius*radius/11950.)*(.60+.36*v.beam.z);
         float amount=mix(spread,veil,smoothstep(.02,.45,span))*v.beam.w;
+        amount*=1.-v.aperture.y*smoothstep(0.,30.,t);
         float3 radiance=gold*(edge*.135+glow*.29+core*.27+beams*.72+amount*.50)+jade*(fog*.39+aura*.19);
         if(v.field.x>0) {
-            float2 tip=(p.y<v.lamp.y ? v.axis.xy:v.axis.zw);
-            float2 l=(tip-v.lamp.xy)/mm;
-            float part=saturate(dot(dir,l)/max(1.,dot(l,l)));
-            float dist=length(dir-l*part);
-            float column=exp(-dist*dist/1100.);
+            // During Dome the new incident shaft replaces the entire upper
+            // column, even when the body bends across the screen.
+            float column=axialLight(dir,(v.axis.zw-v.lamp.xy)/mm);
+            if(p.y<v.lamp.y && v.aperture.y<1.)
+                column=mix(axialLight(dir,(v.axis.xy-v.lamp.xy)/mm),column,v.aperture.y);
             radiance+=float3(.87,.88,.60)*v.field.x*column*.29;
         }
         if(v.field.z>0) {
@@ -626,6 +710,8 @@ fragment float4 composite(float4 position [[position]],
         rgb+=radiance*strength*insideWeight*(1.-.77*saturate(rgb));
         float3 shoulder=max(rgb-.71,0.);
         rgb=min(rgb,.71)+.29*(1.-exp(-shoulder/.29));
+        if(margin) rgb=mix(border,rgb,v.aperture.y);
+        rgb=throughDome(rgb,p,v);
     }
     if(v.controls.z>0) {
         float r=v.controls.w*7./v.fit.z;

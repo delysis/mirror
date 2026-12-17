@@ -142,6 +142,11 @@ The arrows step through the cues. Click the chapter at the left to enter
 at Room, Release, Heart, Opening or Stillness. Breastplate is a separate
 89-second recitation from St Patrick’s Breastplate.
 
+Opening begins with **Dome**. A narrow shaft of light rises from the
+heart to the clear lens at the crown. Over eight seconds, the projected
+cone opens to 160° around the head's upward axis. The lens turns with
+the skull and fades as the next cue, **Open**, surrounds the body.
+
 N toggles local playback of the Alba narration. The captions button hides the words during
 narration. Click a point on the gold progress line to return to a cue.
 Escape or T closes the score and restores your previous plate.

@@ -119,6 +119,12 @@ import Vision
                 s.transition(.off)
                 s.voice=false
                 s.begin(tag=="prayer" ? .prayer:tag=="practice" ? .opening:.release)
+                if tag=="practice" {
+                    // Pause on the fully open Dome, past the initial axial light.
+                    let start=ProcessInfo.processInfo.systemUptime
+                    for n in 1...108 {s.practiceTick(start+Double(n)/12)}
+                    precondition(s.exposure.illumination.lens==1)
+                }
                 s.play()
             }
             let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:height,mipmapped:false)

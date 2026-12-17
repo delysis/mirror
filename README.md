@@ -2,7 +2,7 @@
 
 A live anatomical mirror for Apple silicon. Turn your head, open your jaw, lift a shoulder. The camera image and the fitted anatomy move together, with your left on the left. A light deep in the heart can turn toward the crown, back or pelvic floor.
 
-![The Opening chapter in the camera-free atlas, with a white-gold light inside the chest](docs/opening.png)
+![In Opening, a beam from the heart passes through a clear lens at the crown and spreads into a 160° cone](docs/opening.png)
 
 ## Run
 

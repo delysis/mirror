@@ -149,9 +149,21 @@ struct Exposure {
         if !idle {return (nil,size)}
         let full=plate.showsLimbs && (plate != .radiant || illumination.guided)
         let height: Float = plate == .back ? 1010 : plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
-        let k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
+        var k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
         let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
-        let p=Projection(origin:size*0.5 - V2(0,(1315-center)*k),right:V2(k,0),down:V2(0,k))
+        var origin=size*0.5 - V2(0,(1315-center)*k)
+        if plate == .radiant && illumination.reserveDomeSpace {
+            // Frame the camera-free score once, with room for both outer
+            // rays. Keep the feet anchored, even on very wide displays.
+            let floor=center-height/2
+            let room=min(size.y*0.18,size.x*0.5/tan(CrownLens.halfAngle)+size.y*0.01)
+            let fit=(size.y-room)/(CrownLens.focusZ-floor)
+            if fit<k {
+                k=fit
+                origin.y=size.y-(1315-floor)*k
+            }
+        }
+        let p=Projection(origin:origin,right:V2(k,0),down:V2(0,k))
         return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
     }
 }
@@ -165,7 +177,8 @@ private struct Uniforms {
     var modes,leftArm,rightArm,lamp: V4
     var beam,field,practice,axis:V4
     var leftReach,rightReach,perspective,coverReach:V4
-    var verticalLens:V2
+    var verticalLens,aperture:V2
+    var dome:V4
 }
 
 private struct Atlas {
@@ -346,17 +359,20 @@ final class Renderer {
         }
         let left=cover(0),right=cover(1)
         let ray=rig.map{light.direction($0)} ?? V4.zero
+        let lens=CrownLens(rig,layout,light)
         var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,1),
                        controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
                        modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
                        leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
                        lamp:lamp,beam:ray,
-                       field:V4(light.opposite,light.lens,light.surround,light.guided ? 1:0),
+                       field:V4(light.opposite,light.lens,light.surround,CrownLens.halfAngle),
                        practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
                        axis:V4(crown.x,crown.y,root.x,root.y),
                        leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one,
                        perspective:rig?.perspective ?? .zero,coverReach:V4(left.x,left.y,right.x,right.y),
-                       verticalLens:rig?.verticalLens ?? V2(0,1))
+                       verticalLens:rig?.verticalLens ?? V2(0,1),
+                       aperture:V2(lens.radius,lens.visibility),
+                       dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y))
         if e.pinned,let markers=rig?.guides,markers.count==4 {
             u.controls.z=1
             u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)

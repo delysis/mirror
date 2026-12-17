@@ -1,6 +1,44 @@
 import Foundation
 import simd
 
+/// Profile through the centre of the projected calvarium. The light opens
+/// about the skull's superior axis, independently of the chest and the crop.
+struct CrownLens {
+    static let focusZ:Float=1556
+    static let halfAngle:Float=80 * .pi/180
+    var center=V2.zero
+    var vault=V2.zero
+    var radius:Float=0
+    var visibility:Float=0
+
+    init(_ rig:Rig?,_ framing:Framing,_ light:Illumination) {
+        guard let rig,light.lens>0,light.surround<0.5 else {return}
+        let skull=rig.transforms[1]
+        guard skull.active else {return}
+        // Same above-eye height adjustment and projection as the cranial mesh.
+        func at(_ x:Float,_ y:Float,_ z:Float)->V2 {
+            let h=skull.side.z>0 ? 1518+(z-1518)*skull.side.z:z
+            return framing.offset+framing.k*rig.pixel(skull,x,h,y:y)
+        }
+        let z=Self.focusZ
+        center=at(-0.65,-79,z)
+        vault=at(-0.65,-79,1638)-center
+        let height=simd_length(vault)
+        guard height>1 else {return}
+        let across=V2(-vault.y,vault.x)/height
+        // Support radius of the 154 × 196 mm oval at the temples. Include
+        // both axes so the cap also fits a head seen edge-on by the phone.
+        let width=(at(76.35,-79,z)-at(-77.65,-79,z))*0.5
+        let depth=(at(-0.65,19,z)-at(-0.65,-177,z))*0.5
+        radius=hypot(simd_dot(width,across),simd_dot(depth,across))
+        guard radius>1 else {return}
+        // Avoid a spinning fan when looking straight down the optical axis.
+        visibility=simd_smoothstep(0.12,0.42,height/radius)
+            * simd_smoothstep(0,0.13,light.lens)
+            * (1-simd_smoothstep(0.06,0.5,light.surround))
+    }
+}
+
 /// Physical directions live in the atlas. Only the completed image is mirrored.
 struct Illumination {
     var depth:Float=0.82
@@ -14,6 +52,7 @@ struct Illumination {
     var accent:Float=0
     var strength:Float=1
     var guided=false
+    var reserveDomeSpace=false
     init(_ aim:Bearing = .all,depth:Float=0.82,yaw:Float=0,pitch:Float=0) {
         self.depth=depth
         self.pitch=aim == .free ? pitch:aim.angle

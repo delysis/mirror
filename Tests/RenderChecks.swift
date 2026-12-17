@@ -74,6 +74,79 @@ import ImageIO
         print("PASS Back scalp visibility and neck color in both palettes")
     }
 
+    /// Measure the emergent cone in the final mirrored image, independent
+    /// of the renderer's lens uniforms. Use blank synthetic camera planes.
+    static func domeChecks(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        let views:[(String,Int,Int,Float,Float,Float)]=[
+            ("front",1280,960,1.32,0,0),("profile",1280,960,1.32,.pi/2,0),
+            ("close",810,840,1.96,0,0),("tilted",960,840,1.15,-0.8,0.28)
+        ]
+        for (name,w,h,k,yaw,roll) in views {
+            // A narrow feed leaves side margins. The outgoing light must
+            // pass through both the silhouette and the image boundary.
+            let width=name=="tilted" ? 420:w
+            let buffer=ScanChecks.buffer(width,h,kCVPixelFormatType_32BGRA)
+            precondition(CVPixelBufferLockBaseAddress(buffer,[])==0)
+            memset(CVPixelBufferGetBaseAddress(buffer)!,12,CVPixelBufferGetBytesPerRow(buffer)*h)
+            CVPixelBufferUnlockBaseAddress(buffer,[])
+            let frame=PoseFrame(pixelBuffer:buffer,time:0,personCount:1,joints:[:])
+            let right=V2(cos(roll),sin(roll)),up=V2(right.y,-right.x)
+            let origin=V2(Float(width)*0.5,Float(h)*(name=="close" ? 0.82:0.75))
+            let pose=Projection(origin:origin,right:k*right,down:(-k)*up)
+            var model=Rig(pose,map:nil,trim:Trim(),plate:.radiant,idle:true,yaw:yaw)
+            if name=="tilted" {
+                model.transforms[1].side.z=0.78
+                model.finishSurfaces(.radiant)
+            }
+            var e=Exposure(frame:frame,rig:model,plate:.radiant,look:.cast,idle:false)
+            var step=Practice(.opening)
+            step.advance(4,speaking:false)
+            e.illumination=step.light(depth:0.82)
+            let half=name=="front" ? try draw("dome-half",e,w,h):nil
+            step.advance(5,speaking:false)
+            e.illumination=step.light(depth:0.82)
+            let pixels=try draw("dome-"+name,e,w,h)
+            let lift:Float=name=="tilted" ? 0.78:1
+            let focus=model.pixel(model.transforms[1],-0.65,1518+38*lift,y:-79)+V2(Float(w-width)*0.5,0)
+            func sample(_ image:[UInt32],_ delta:V2)->UInt32 {
+                let p=focus+delta
+                let x=w-1-Int(p.x),y=Int(p.y)
+                precondition((0..<w).contains(x) && (0..<h).contains(y))
+                return image[y*w+x]
+            }
+            for sign:Float in [-1,1] {
+                func edge(_ image:[UInt32],_ start:Int)->Float {
+                    for i in stride(from:356,through:start*4,by:-1) {
+                        let angle=Float(i)*Float.pi/720
+                        let ray=up*cos(angle)+right*(sign*sin(angle))
+                        let r=sample(image,ray*280)>>16 & 255
+                        if r>75 {return Float(i)/4}
+                    }
+                    return 0
+                }
+                let degrees=edge(pixels,70)
+                print("Dome",name,sign,degrees)
+                precondition(abs(degrees-80)<1.5)
+                if let half {precondition(abs(edge(half,30)-41)<3)}
+            }
+            // A clear, cool specular edge should track the top of the
+            // cranium even when the height above the eyes is corrected.
+            let crown=sample(pixels,up*(k*82*lift))
+            precondition(crown & 255 > 205)
+            if name=="front" {
+                step.toggle()
+                step.advance(5,speaking:false)
+                precondition(step.light(depth:0.82).lens==1 && step.elapsed==9)
+                e.power=0
+                let dark=try draw(nil,e,w,h)
+                e.illumination.lens=0
+                let control=try draw(nil,e,w,h)
+                precondition(dark==control)
+            }
+        }
+        print("PASS Dome aperture, crown registration and unlit control")
+    }
+
     static func main() throws {
         let args=CommandLine.arguments
         if args.dropFirst().first=="--hatha" {
@@ -141,6 +214,7 @@ import ImageIO
         }
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
+        try domeChecks(save)
         try checkReach(save)
         try checkPerspective(save,resources:resources)
         try checkForwardReach(save)

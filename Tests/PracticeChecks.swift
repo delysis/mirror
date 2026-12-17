@@ -52,6 +52,41 @@ enum PracticeChecks {
         let viewport=V2(800,850)
         let layout=Framing(view:viewport,source:viewport,focus:nil)
         let rig=e.setup(viewport).0!
+        func visibility(_ p:Practice)->Float {
+            CrownLens(rig,layout,p.light(depth:0.82)).visibility
+        }
+        var opening=Practice(.opening)
+        precondition(opening.cue.stage == .widen && visibility(opening)==0)
+        opening.advance(8,speaking:false)
+        precondition(visibility(opening)==1)
+        let full=opening.light(depth:0.82)
+        precondition(CrownLens(nil,layout,full).visibility==0)
+        precondition(CrownLens(Rig(scale:1),layout,full).visibility==0)
+        // A cone that fits only the cropped test portrait would be clipped
+        // in the normal full-length atlas. Keep the score's framing stable.
+        let window=V2(1210,685)
+        var atlas=Exposure(plate:.radiant)
+        atlas.illumination=Practice(.heart).light(depth:0.82)
+        let before=atlas.setup(window).0!
+        atlas.illumination=full
+        let during=atlas.setup(window).0!
+        precondition(before.scale==during.scale && before.transforms[1].baseX==during.transforms[1].baseX)
+        let lens=CrownLens(during,Framing(view:window,source:window,focus:nil),full)
+        precondition(lens.center.y>window.x*0.5/tan(80*Float.pi/180))
+        opening.jump(opening.index+1)
+        precondition(visibility(opening)==1)
+        opening.advance(4,speaking:false)
+        precondition(visibility(opening)>0 && visibility(opening)<1)
+        opening.advance(6,speaking:false)
+        precondition(visibility(opening)==0)
+        for chapter in [Chapter.heart,.prayer] {
+            var other=Practice(chapter)
+            while !other.complete && other.cue.chapter==chapter {
+                other.advance(other.cue.duration,speaking:true)
+                precondition(visibility(other)==0)
+                other.jump(other.index+1)
+            }
+        }
         let center=e.illumination.position(rig,layout)
         let posterior=Illumination(depth:1).position(rig,layout)
         let anterior=Illumination(depth:0).position(rig,layout)

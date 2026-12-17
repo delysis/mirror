@@ -44,6 +44,7 @@ struct Practice {
         }
         let t=ramp(2.4)
         a.guided=true
+        a.reserveDomeSpace = !prayer
         if c.aim != .all && prior.aim != .all && c.aim != .axial {
             let start=prior.aim.angle
             let turn=atan2(sin(c.aim.angle-start),cos(c.aim.angle-start))
