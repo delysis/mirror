@@ -77,6 +77,7 @@ import ImageIO
     static func main() throws {
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
+            checkCropContinuity()
             checkSideGuide()
             checkSensorRig()
             checkSensorImages()

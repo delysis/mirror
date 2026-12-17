@@ -240,7 +240,11 @@ struct Rig {
         } else {state=nil}
         let heading=state?.chestYaw ?? yaw
         let shoulderFrame=Bone.trunk(q,yaw:heading)
-        let torso=state.map{Self.thorax(q,$0,trim)} ?? shoulderFrame
+        // A bend changes the shoulder-to-pelvis chord, not the ribcage or
+        // its contents. Convert the scan's rest length at this camera's
+        // current scale before applying independent width and height trims.
+        let restLength=shape?.torsoLength.map{$0*320*simd_length(p.right)}
+        let torso=state.map{Self.thorax(q,$0,trim,restLength:restLength)} ?? shoulderFrame
         let u=unit(q.right),v=unit(q.down)
         for k in [0,2,3,4,5,6,7,8,9,22,23,24,26,27,28,29] {transforms[k]=torso}
         guides=[shoulderFrame.point(-160,1315),shoulderFrame.point(160,1315),q.at(0,1315),q.at(0,812)]

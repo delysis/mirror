@@ -113,8 +113,19 @@ struct PairedPose {
     mutating func constrain(_ local:TrackingFit,_ axes:BodyAxes,other:BodyAxes,
                             second:TrackingFit,phone:Bool,ratio:Float)->TrackingFit {
         let index=phone ? 1:0
-        guard let offset,let a=axes.chest.middle,let b=other.chest.middle,
-              !local.bridging,!second.bridging,abs(axes.time-other.time)<=0.15 else {return local}
+        guard let offset,let b=other.chest.middle,!second.bridging,
+              abs(axes.time-other.time)<=0.15 else {return local}
+        guard let a=axes.chest.middle,!local.bridging else {
+            // A visible pelvis and the other camera's trunk maintain
+            // continuity through a shoulder crop. Keep the original
+            // baseline so any travel during the gap is still measurable.
+            if axes.hip.middle != nil,other.hip.middle != nil,
+               var ref=ranges[index],(0...0.65).contains(axes.time-ref.time) {
+                ref.time=axes.time
+                ranges[index]=ref
+            }
+            return local
+        }
         var p=local.projection
         let width=simd_length(p.right)*320,otherWidth=simd_length(second.projection.right)*320
         guard width>35,otherWidth>35 else {return local}

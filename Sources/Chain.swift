@@ -89,7 +89,7 @@ extension Rig {
     static let levels=discs.dropFirst().map{$0.z}
     static let back=discs.dropFirst().map{$0.y}
 
-    static func thorax(_ q:Projection,_ state:Trunk,_ trim:Trim)->Bone {
+    static func thorax(_ q:Projection,_ state:Trunk,_ trim:Trim,restLength:Float?)->Bone {
         let k=simd_length(q.right)
         let lift=clipped(atan2(q.right.y,q.right.x)-state.chestRoll,-0.32,0.32)
         let both=(state.shoulders[0]+state.shoulders[1])*0.5
@@ -97,7 +97,7 @@ extension Rig {
         // instead of carrying the rib cage up by the full observed amount.
         let raised=(state.arm[0].lift+state.arm[1].lift)*0.5
         let o=q.origin+unit(q.down)*((abs(sin(lift))*84+raised*30)*k)+both*0.71
-        let size=clipped(state.spineLength/504*Float(trim.height),k*0.76,k*1.27)
+        let size=clipped((restLength ?? state.spineLength)/504*Float(trim.height),k*0.76,k*1.27)
         let orientation=state.pairedChest ?? Bone.rotation(state.chestRoll,state.chestYaw,state.pitch)
         return .basis(orientation,CameraPoint(k,k,size),pivot:CameraPoint(0,-77,1315),
                       target:CameraPoint(o.x,o.y,0),scale:k)

@@ -15,9 +15,26 @@ struct Stability {
     }
     private var prior:State?
 
+    // The paired or depth solve may reject an apparently coherent monocular
+    // estimate. Keep the accepted projection as the next prediction. Otherwise
+    // the first detector gap reveals an entirely different, hidden scale.
+    mutating func accept(_ fit:TrackingFit,at time:Double) {
+        guard !fit.bridging,var p=prior,p.time==time else {return}
+        let q=fit.projection
+        let span=simd_length(q.right)*320, height=simd_length(q.down)*503
+        guard span.isFinite,span>12,height.isFinite,height>1 else {return}
+        let accepted=log(span)
+        if abs(accepted-p.logSpan)>0.001 {p.rate=0}
+        p.logSpan=accepted
+        p.height=height
+        prior=p
+    }
+
     mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool)->TrackingFit? {
         guard f.personCount<=1,f.time.isFinite else {prior=nil;return nil}
         let size=V2(Float(f.width),Float(f.height))
+        // A contiguous silhouette can outlive the detector's joint labels.
+        // It can carry an existing projection, never create a new one.
         if let p=prior,p.size != size || f.time-p.time>0.50 || f.time<p.time {prior=nil}
         guard let fit else {return nil}
         var q=fit.projection
@@ -99,7 +116,7 @@ struct Stability {
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.
             let bound=step*(measured != nil ? 3.2:1.3)
-            axialHeight=old.height*exp(clipped(log(height/old.height),-bound,bound))
+            axialHeight=held ? old.height:old.height*exp(clipped(log(height/old.height),-bound,bound))
         }
         let span=exp(target)
         if let measured,abs(height-measured)>0.22*measured,
@@ -108,6 +125,8 @@ struct Stability {
         }
         if !held {
             prior=State(size:size,time:f.time,logSpan:target,rate:rate,center:q.origin,height:axialHeight)
+        } else if let old=prior,Silhouette.read(f.mask,size:size,{ $0?.inside(q.origin)==true }) {
+            prior=State(size:size,time:f.time,logSpan:old.logSpan,rate:0,center:q.origin,height:old.height)
         }
         q.right *= span/raw
         q.down *= axialHeight/height

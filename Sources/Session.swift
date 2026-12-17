@@ -426,6 +426,7 @@ final class Session:ObservableObject {
            front?.progress==nil {
             tracked=sensors.rig.constrain(local,role:role,time:f.time)
         }
+        if let tracked {stability.accept(tracked,at:f.time)}
         let sample=StandingSample(f,tracked,side:isPhone,offset:offset)
         let upright=side?.standing.map {abs(f.time-$0.time)<=0.15 && abs($0.lean ?? 2)<0.34} ?? !dual
         if !isPhone,upright,personal.shape?.torsoLength==nil,let ratio=sample?.ratio,(1.05...2.08).contains(ratio),abs(tracked?.yaw ?? 2)<0.22 {
