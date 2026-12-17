@@ -4,6 +4,12 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 11
+
+The cropped-view replay in [PairedChecks](../Tests/PairedChecks.swift) keeps the phone on the hips and gives the Mac only the nose and shoulders. The chest turns 42° while the pelvis stays still, then the pelvis turns 14°. The phone runs one frame behind. The replay repeats after clearing motion history while preserving calibration, then removes the Mac observations entirely and turns the pelvis 20° each way.
+
+With a cropped Mac view, the solver recovers shoulder span from the measured shoulder line and the other camera’s independently scaled horizontal projection. Near profile the constraint becomes weak, so it keeps the recent span. A single hip line admits two yaw solutions. The solver chooses the one closest to recent hip motion, using the chest as a starting direction on acquisition. A camera near profile gives much stronger evidence than a frontal view. The same pelvis filter continues on the phone when the Mac loses the torso. These checks use synthetic landmarks and read the final rendered bone transforms.
+
 ## Mirror 10
 
 [PairedPose](../Sources/PairedPose.swift) fits signed shoulder and hip axes in a common coordinate system. Both renderers draw the same chest and pelvis rotations from the two estimated angles. The link symbol in **G** marks a shared solution. The head and limbs still use camera-specific fits. A full joint-by-joint body solve and full camera calibration remain open.

@@ -1,4 +1,4 @@
-# Transparency Mirror 10
+# Transparency Mirror 11
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -40,6 +40,13 @@ profile. The app uses each frame’s capture time when the clocks line up,
 with arrival time as a fallback. Frames more than 150 milliseconds apart
 are excluded from the joint estimate. If the phone stops delivering frames,
 the Mac can continue alone.
+
+After the paired scan, you can step close enough to crop your hips on the
+Mac. Keep both hips in the phone view. The phone can pick up a hip turn
+even when the Mac shows Searching. The link disappears while the phone
+works alone. Hips shows the turn, Shift shows travel and Rock shows tilt.
+When neither view can see the hip line, the paired Hips reading goes blank
+and the pelvis gradually follows the torso.
 
 The mirror compares apparent size with recent movement, shoulder spacing
 and the scanned shoulder-to-hip length. During a forward bend, the phone
@@ -120,8 +127,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 10
-imports a valid v9 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 11
+imports a valid v10 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -245,7 +252,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 10.app"
+    open "build/Transparency Mirror 11.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.

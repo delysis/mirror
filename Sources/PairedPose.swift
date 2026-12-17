@@ -29,6 +29,42 @@ struct BodyAxes {
         time=frame.time
     }
 
+    // One camera has lost the pelvis. The other still has a measured
+    // torso, and therefore an independent scale for its shoulder line.
+    // Solve the unit-length constraint for this camera's inverse span r:
+    // (x*r)^2 + (y*r)^2 + ((x*r*cos(offset)-b)/sin(offset))^2 = 1.
+    // Do not divide by the fused yaw. That yaw already depends on our scale.
+    func croppedFit(_ local:TrackingFit,other:BodyAxes,otherFit:TrackingFit,
+                    offset:Float,yaw:Float,prior:Float?,ratio:Float)->TrackingFit {
+        guard hip.middle==nil,let line=chest.line,other.hip.middle != nil,
+              !local.bridging,!otherFit.bridging,abs(time-other.time)<=0.15 else {return local}
+        var q=local.projection
+        let raw=320*simd_length(q.right)
+        let width=320*simd_length(otherFit.projection.right)
+        guard raw>35,width>35 else {return local}
+        let c=cos(offset),s2=1-c*c
+        var span=prior ?? raw
+        if let second=other.chest.line,min(chest.quality,other.chest.quality)>0.39 {
+            let b=second.x/width
+            let a=line.x*line.x+s2*line.y*line.y
+            let h=line.x*b*c
+            let disc=h*h+a*(s2-b*b)
+            // In profile the visible shoulder gap is nearly zero. Avoid
+            // magnifying a pixel of noise into a large change in distance.
+            if a>24*24,disc>0.16*a {
+                let r=(h+sqrt(disc))/a
+                if r>0,abs(line.x*r)>0.50,abs(line.y*r)<0.50 {
+                    let estimate=1/r
+                    span=clipped(estimate,span*0.84,span*1.19)
+                }
+            }
+        }
+        q.right *= span/raw
+        q.down=unit(q.down)*(span*ratio/503)
+        return TrackingFit(projection:q,joints:local.joints,yaw:yaw,partial:true,bridging:false,
+                           opacity:local.opacity,face:local.face,head:local.head)
+    }
+
     // The two monocular trackers switch roles during a turn. Use the
     // measured trunk length to transport scale and preserve a camera-right
     // basis through a zero or reversed shoulder gap, even if one fit drops.
@@ -67,6 +103,7 @@ struct PairedPose {
         let offset:Float
         let chest:Float
         let hips:Float
+        let hipsObserved:Bool
         let hipRoll:Float
         let chestRoll:Float
         let pitch:Float
@@ -92,11 +129,11 @@ struct PairedPose {
         var seen:Double?
         var roll:Float=0
         mutating func observe(_ first:BodyAxes.Axis,_ second:BodyAxes.Axis,
-                              widths:V2,offset:Float,time:Double) {
+                              widths:V2,offset:Float,time:Double,reference:Float?=nil) {
             let elapsed=time-(seen ?? time)
             let fresh=seen==nil || elapsed>0.42
             let dt=clipped(Float(elapsed),0.004,0.10)
-            let prediction=angle+(fresh ? 0:speed*dt*0.74)
+            let prediction=fresh ? (reference ?? angle):angle+speed*dt*0.74
             let a=first.line.map{$0/widths.x}, b=second.line.map{$0/widths.y}
             func wrap(_ x:Float)->Float {atan2(sin(x),cos(x))}
             // For unit vector (x,y,z), the two horizontal projections are
@@ -115,14 +152,22 @@ struct PairedPose {
                     let tilt=atan2(dy,radius)
                     roll+=(tilt-roll)*(fresh ? 1:1-exp(-dt/0.078))
                 }
-            } else if let single=a ?? b,let seen,time-seen<0.30 {
-                // One projected length admits two angles. Continue on the
-                // branch nearest the motion prediction during an occlusion.
+            } else if let single=a ?? b, !fresh || reference != nil {
+                // A profile baseline is sensitive to yaw even when the
+                // other camera never saw both hips. Choose the cosine
+                // branch nearest the prediction, or the trunk on acquisition.
                 let bias=a == nil ? offset:0
-                let x=acos(clipped(single.x,-1,1))
+                guard abs(single.y)<0.56,simd_length(single)<1.24 else {return}
+                let horizontal=sqrt(1-single.y*single.y)
+                let x=acos(clipped(single.x/horizontal,-1,1))
                 let plus=wrap(x-bias-prediction),minus=wrap(-x-bias-prediction)
                 target=prediction+(abs(plus)<abs(minus) ? plus:minus)
-                quality=0.38
+                // Near a frontal view a few pixels of width error imply
+                // a large change in yaw. Reduce the gain accordingly.
+                let confidence=a == nil ? second.quality:first.quality
+                quality=confidence*(0.23+0.46*sin(x))
+                let tilt=asin(single.y)
+                roll+=(tilt-roll)*(fresh ? 1:1-exp(-dt/0.13))
             } else {return}
             let error=wrap(target-prediction)
             // A detector can swap anatomical labels for an isolated frame.
@@ -181,6 +226,25 @@ struct PairedPose {
         return latest
     }
 
+    // The front view can be completely cropped while the phone still
+    // observes a pelvis. Advance the same axis history once per phone
+    // image, without advertising a two-camera solution during the gap.
+    mutating func profileHip(_ b:BodyAxes,width:Float,hipRatio:Float,body:inout Trunk) {
+        guard let offset,width>35,b.time != lastPhone else {return}
+        latest=nil
+        guard b.hip.line != nil,b.time>(hips.seen ?? -.infinity) else {return}
+        lastPhone=b.time
+        let absent=BodyAxes.Axis(middle:nil,line:nil,quality:0)
+        hips.observe(absent,b.hip,widths:V2(repeating:width*hipRatio),offset:offset,
+                     time:b.time,reference:body.chestYaw-offset)
+        guard hips.seen==b.time else {return}
+        body.hipYaw=hips.angle+offset
+        body.hipScale=clipped(hipRatio*320/174,0.86,1.17)
+        body.hipRoll=hips.roll
+        body.pairedPelvis=simd_quatf(angle: -body.hipYaw,axis:CameraPoint(0,1,0)) *
+            simd_quatf(angle:hips.roll,axis:CameraPoint(0,0,1))
+    }
+
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk) {
         guard let offset,abs(a.time-b.time)<=0.15,widths.x>35,widths.y>35,
               b.time != lastPhone else {return}
@@ -188,10 +252,16 @@ struct PairedPose {
         let t=max(a.time,b.time)
         if let latest,t<=latest.time {return}
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t)
-        hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t)
         guard let stamp=chest.seen,t-stamp<0.25 else {return}
-        let pelvis=hips.seen.map{t-$0<0.32} == true ? hips.angle:chest.angle
-        latest=Solution(time:t,offset:offset,chest:chest.angle,hips:pelvis,hipRoll:hips.roll,
+        hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle)
+        let age=hips.seen.map{Float(t-$0)} ?? .infinity
+        // During a complete dropout fade the relative twist, rather than
+        // snapping the pelvis to the ribcage or reporting it as measured.
+        let twist=hips.angle-chest.angle
+        let weight=clipped((0.62-age)/0.36,0,1)
+        let pelvis=chest.angle+atan2(sin(twist),cos(twist))*weight
+        latest=Solution(time:t,offset:offset,chest:chest.angle,hips:pelvis,
+                        hipsObserved:age<0.18,hipRoll:hips.roll*weight,
                         chestRoll:body.chestRoll,pitch:body.pitch,rock:body.pelvicRock,
                         hipSize:clipped(hipRatio*320/174,0.86,1.17))
     }

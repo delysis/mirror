@@ -57,6 +57,7 @@ final class Session:ObservableObject {
     private var pairedPose:PairedPose.Solution? {
         guard let frame=match?.frame,frame.personCount==1,fixed==nil,
               let base=isPhone ? front:self,base.progress==nil,
+              base.match?.fit != nil,base.phone?.match?.fit != nil,
               let other=base.phone?.match?.frame,let main=base.match?.frame,
               other.personCount==1,main.personCount==1,abs(other.time-main.time)<=0.15 else {return nil}
         return base.fusion.current(frame.time)
@@ -82,7 +83,7 @@ final class Session:ObservableObject {
         var value=standing.reading
         if let pose=pairedPose {
             value.paired=true
-            value.turn=pose.hips
+            value.turn=pose.hipsObserved ? pose.hips:nil
         }
         return value
     }
@@ -94,7 +95,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v10"
+    private static let profileKey="mirror.profile.v11"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -158,7 +159,9 @@ final class Session:ObservableObject {
         let body=displayedTrunk
         result.linked=pairedPose != nil
         result.chest=body?.chestYaw ?? fit.yaw
-        if let body,body.support>0.85 || pairedPose != nil {result.hips=body.hipYaw}
+        if let body,pairedPose?.hipsObserved ?? (body.support>0.85 || body.pairedPelvis != nil) {
+            result.hips=body.hipYaw
+        }
         return result
     }
     @Published var visible=true
@@ -174,10 +177,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v10") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror9") {
+            if !prefs.bool(forKey:"mirror.migrated.v11") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror10") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v9"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v10"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration"] {
@@ -186,7 +189,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v10")
+                prefs.set(true,forKey:"mirror.migrated.v11")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -368,10 +371,15 @@ final class Session:ObservableObject {
         let concurrent=other.map {abs($0.frame.time-f.time)<=0.15 && $0.frame.personCount==1} ?? false
         let shared=concurrent && base?.progress==nil ? base?.fusion.current(f.time):nil
         let viewOffset=isPhone ? (offset ?? 0):0
-        if offset != nil,concurrent,base?.progress==nil {
-            let yaw=(shared?.chest ?? 0)+viewOffset
+        if let offset,concurrent,base?.progress==nil,other?.fit != nil {
+            let yaw=shared.map{$0.chest+viewOffset} ?? tracked?.yaw ?? viewOffset
             let ratio=personal.shape?.torsoLength ?? base?.torsoRatio ?? 503.0/320
             tracked=axes.registered(f,tracked,ratio:ratio,yaw:yaw)
+            if axes.hip.middle==nil,let local=tracked,let other,let second=other.fit {
+                let prior=match.flatMap { f.time-$0.frame.time<0.25 ? $0.fit:nil }
+                tracked=axes.croppedFit(local,other:BodyAxes(other.frame),otherFit:second,
+                    offset:offset,yaw:yaw,prior:prior.map{320*simd_length($0.projection.right)},ratio:ratio)
+            }
         }
         tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
         let sample=StandingSample(f,tracked,side:isPhone,offset:offset)
@@ -456,11 +464,18 @@ final class Session:ObservableObject {
                     } else {trunk?.pelvicRock=outline ?? seam}
                 }
             }
-            if var body=trunk,let sample {
-                let delta=sample.hipCenter-body.center
-                if simd_length(delta)<0.39*sample.scale {
-                    body.center += delta*0.68
-                    body.support=max(body.support,0.74)
+            if var body=trunk,let tracked {
+                if let sample {
+                    let delta=sample.hipCenter-body.center
+                    if simd_length(delta)<0.39*sample.scale {
+                        body.center += delta*0.68
+                        body.support=max(body.support,0.74)
+                    }
+                }
+                if let front,front.progress==nil,f.personCount==1,!tracked.bridging,
+                   !concurrent || other?.fit==nil || other?.fit?.bridging==true {
+                    front.fusion.profileHip(axes,width:320*simd_length(tracked.projection.right),
+                        hipRatio:shape?.hipSpan ?? 174.0/320,body:&body)
                 }
                 trunk=body
             }
@@ -616,8 +631,8 @@ final class Session:ObservableObject {
         dragStart=nil
     }
     var exposure:Exposure {exposure(using:self)}
-    // The two cameras share display settings and measured body proportions.
-    // Each solves its own pose, scale, mask, manual trim and motion history.
+    // The two cameras share display settings, measured proportions and
+    // trunk rotations. Each has its own projection, outline and local fit.
     func exposure(using controls:Session)->Exposure {
         var rig:Rig?
         if let f=match?.frame,let p=activeFit {

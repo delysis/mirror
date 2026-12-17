@@ -6,7 +6,7 @@ import simd
 enum PairedChecks {
     // A quarter turn exchanges the roles of the two cameras. Inject only
     // image observations, then read the signed lateral axes used by Metal.
-    private static func rotations(_ sign:Float,placement:Int=90) {
+    private static func rotations(_ sign:Float,placement:Int=90,cropped:Bool=false) {
         let mac=Session()
         mac.togglePhone()
         let phone=mac.phone!
@@ -20,6 +20,7 @@ enum PairedChecks {
         // Reuse a view's synthetic matte when only the pelvis turns.
         var cache=[Int:PoseFrame]()
         var occludePhone:Bool?
+        var upperOnly=false,emptyFront=false
         func frame(_ degrees:Int,_ hips:Int,phone:Bool,time:Double)->PoseFrame {
             let key=degrees+(phone ? 200:0)
             let offset=phone ? placement:0
@@ -40,6 +41,15 @@ enum PairedChecks {
                                                    y:old.y,confidence:old.confidence)
                     }
                 }
+            }
+            if emptyFront && !phone {
+                return PoseFrame(pixelBuffer:f.pixelBuffer,time:time,personCount:0,joints:[:])
+            }
+            if upperOnly && !phone {
+                // The nose identifies the person, but only the shoulder pair
+                // gives a width. No hip, root, leg, face fit or silhouette.
+                let upper=joints.filter{$0.key.hasSuffix("_shoulder") || $0.key=="nose"}
+                return PoseFrame(pixelBuffer:f.pixelBuffer,time:time,personCount:1,joints:upper)
             }
             if occludePhone==phone {
                 joints.removeValue(forKey:"left_shoulder")
@@ -91,6 +101,84 @@ enum PairedChecks {
         mac.calibrate()
         for _ in 0..<55 {step(0,0,check:false)}
         precondition(mac.calibrated && mac.stanceReading.relative)
+        if cropped {
+            var passed=true
+            for cold in [false,true] {
+                // Unfreezing clears motion history, retaining the scan and
+                // camera separation. The first new front frame has no hips.
+                if cold {mac.freeze();mac.freeze()}
+                upperOnly=true
+                var scale=V2.zero,chestError=V2.zero,hipError=V2.zero
+                var rest=V2.zero,settled=V2.zero
+                func sample(_ chest:Int,_ hips:Int,hold:Bool=false) {
+                    let delayed=previous
+                    step(chest,hips,check:false)
+                    precondition(mac.stanceReading.paired)
+                    func measure(_ rig:Rig?,_ i:Int,_ span:Float,_ chest:Int,_ hips:Int) {
+                        guard let rig else {fatalError("Missing cropped rig")}
+                        let offset=i==0 ? 0:placement
+                        func error(_ index:Int,_ degrees:Int)->Float {
+                            let bone=rig.transforms[index]
+                            precondition(bone.active)
+                            let yaw=atan2(-bone.depth.x*rig.scale,bone.dx.x)/rad
+                            return abs(yaw-sign*Float(degrees-offset))
+                        }
+                        let k=rig.scale*320/span
+                        if rest[i]==0 {rest[i]=k}
+                        scale[i]=max(scale[i],abs(k/rest[i]-1))
+                        let a=error(0,chest),b=error(130,hips)
+                        chestError[i]=max(chestError[i],a)
+                        hipError[i]=max(hipError[i],b)
+                        if hold {settled[i]=max(settled[i],max(a,b))}
+                    }
+                    measure(mac.exposure.rig,0,macSpan,chest,hips)
+                    measure(phone.exposure(using:mac).rig,1,phoneSpan,delayed.0,delayed.1)
+                }
+                for _ in 0..<12 {sample(0,0)}
+                for angle in 1...42 {sample(angle,0)}
+                for n in 0..<14 {sample(42,0,hold:n>=10)}
+                // Now the phone alone observes a small turn of the pelvis.
+                for hip in 1...14 {sample(42,hip)}
+                for n in 0..<14 {sample(42,14,hold:n>=10)}
+                print("Cropped Mac • sign",sign,"cold",cold,"Mac/iPhone drift",scale,
+                      "max chest error",chestError,"hip error",hipError,"settled",settled)
+                for i in 0...1 {
+                    if scale[i]>0.10 || chestError[i]>12 || hipError[i]>12 || settled[i]>7 {passed=false}
+                }
+                upperOnly=false
+                for _ in 0..<22 {step(0,0,check:false)}
+            }
+            precondition(passed,"Cropped paired turn lost scale or independent hip rotation")
+            // Once the Mac goes blank, a live phone profile alone should
+            // continue to turn the pelvis under stationary shoulders.
+            mac.guides=true
+            emptyFront=true
+            for _ in 0..<24 {step(0,0,check:false)}
+            func profile(_ hip:Int,held:Bool=false) {
+                let expected=sign*Float(previous.1-placement)
+                step(0,hip,check:false)
+                precondition(mac.status=="Searching" && mac.activeFit==nil)
+                guard let rig=phone.exposure(using:mac).rig,let guide=phone.guideReading,
+                      !guide.linked,let hipYaw=guide.hips else {
+                    fatalError("Missing independent phone pelvis or guide at \(expected)°")
+                }
+                func yaw(_ index:Int)->Float {
+                    let bone=rig.transforms[index]
+                    precondition(bone.active)
+                    return atan2(-bone.depth.x*rig.scale,bone.dx.x)/rad
+                }
+                let pelvis=yaw(130),chest=yaw(0)
+                let error=max(abs(pelvis-expected),abs(hipYaw/rad-expected))
+                precondition(abs(chest+sign*Float(placement))<8 && error<(held ? 7:14),
+                             "Phone only: expected \(expected)°, got rig \(pelvis)°, guide \(hipYaw/rad)°, chest \(chest)°")
+            }
+            for hip in 0...20 {profile(hip)}
+            for n in 0..<16 {profile(20,held:n>=12)}
+            for hip in (-20...19).reversed() {profile(hip)}
+            for n in 0..<16 {profile(-20,held:n>=12)}
+            print("PASS independent phone profile • sign",sign)
+            return
+        }
         func hold(_ chest:Int,_ hips:Int) {
             for n in 0..<14 {step(chest,hips,settled:n>=10)}
         }
@@ -123,6 +211,8 @@ enum PairedChecks {
     }
 
     static func run() {
+        rotations(-1,cropped:true)
+        rotations(1,cropped:true)
         rotations(-1)
         rotations(1)
         rotations(-1,placement:75)
