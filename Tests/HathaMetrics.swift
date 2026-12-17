@@ -30,6 +30,7 @@ extension HathaChecks {
             }
         }
         private var coveredFrames=0,correctFrames=0
+        private(set) var torsoHits=0,stillTorsoFrames=0,stillTorsoHits=0
         private var triangulated=[Float](),anchorGaps=[Float]()
         private var lastTime:Double=0
         private var lastTruth=[P]()
@@ -101,12 +102,12 @@ extension HathaChecks {
 
         // A sparse profile scan used to leave one or both transverse
         // axes wrong for almost the entire course, even on upright poses.
-        func validateDistantProfile() {
+        func validateProfileAxes() {
             precondition(frames>0 && anchors==frames && detached==0)
             precondition(shoulders.longest.value<1.5 && hips.longest.value<1.5,
                          "Sustained shoulder or pelvis rotation after a profile scan")
             precondition(absolute.filter{$0<100}.count*10>=24*frames*6,
-                         "Lost absolute world placement in distant profile")
+                         "Lost absolute world placement after a profile scan")
         }
 
         func validateProfileRecovery() {
@@ -141,6 +142,12 @@ extension HathaChecks {
             // A miss counts for its sample interval, including the first frame.
             let dt=t-lastTime
             precondition(dt.isFinite && dt>0)
+            // A steady torso can still be misplaced. Determine stillness
+            // from the four true sockets, even if a camera or arm moves.
+            // The first tick has no previous truth for comparison.
+            let sockets=[0,1,6,7]
+            let still=frames>0 && sockets.allSatisfy{simd_distance(model[$0],lastTruth[$0])<0.01}
+            var torsoHit=true
             let before=absolute.count
             var hits=0
             frames+=1
@@ -156,6 +163,7 @@ extension HathaChecks {
                 let lens=i==0 ? a:b
                 let label=i==0 ? "mac":"phone"
                 let audit=ViewAudit(i==0 ? mac:phone,now:now)
+                if !audit.visible {torsoHit=false}
                 if let age=audit.age,!Evidence.current(age) {stale[i]+=1}
                 crossings[i]+=audit.crossings
                 insideSockets[i]+=audit.insideSockets
@@ -231,6 +239,7 @@ extension HathaChecks {
                         hits+=1
                         failures[index]=0
                     } else {
+                        if sockets.contains(j) {torsoHit=false}
                         failures[index]+=dt
                         longest.observe(failures[index],frame:frames,joint:names[j],lens:label)
                     }
@@ -278,6 +287,13 @@ extension HathaChecks {
             }
             if absolute.count-before==24 {coveredFrames+=1}
             if hits==24 {correctFrames+=1}
+            // Require all eight world positions on the same tick. The
+            // directed 20° baseline tests above score rotation separately.
+            if torsoHit {torsoHits+=1}
+            if still {
+                stillTorsoFrames+=1
+                if torsoHit {stillTorsoHits+=1}
+            }
             lastTruth=model
             lastTime=t
         }
@@ -354,6 +370,7 @@ extension HathaChecks {
             + ",view_failure_s,view_failure_end_frame,view_failure_joint,view_failure_lens"
             + ",hip_axis_p95_deg,mac_hip_misses,phone_hip_misses,hip_failure_s,hip_failure_end_frame,hip_failure_lens"
             + ",shoulder_axis_p95_deg,mac_shoulder_misses,phone_shoulder_misses,shoulder_failure_s,shoulder_failure_end_frame,shoulder_failure_lens"
+            + ",torso_hits,torso_pck100,still_torso_frames,still_torso_hits,still_torso_pck100"
         func row(_ label:String)->String {
             func quantile(_ v:[Float],_ q:Float=0.95)->Float {
                 guard !v.isEmpty else {return .infinity}
@@ -392,6 +409,8 @@ extension HathaChecks {
                 fields+=[String(format:"%.4f",quantile(axis.angles)),String(axis.misses[0]),String(axis.misses[1]),
                          gap[0],gap[1],gap[3]]
             }
+            let stillRate=stillTorsoFrames>0 ? String(format:"%.4f",Double(stillTorsoHits)/Double(stillTorsoFrames)):""
+            fields+=[String(torsoHits),fraction(torsoHits),String(stillTorsoFrames),String(stillTorsoHits),stillRate]
             return fields.joined(separator:",")
         }
     }

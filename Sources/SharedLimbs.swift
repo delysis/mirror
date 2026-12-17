@@ -718,6 +718,38 @@ private struct LimbMotion {
         return simd_slerp(expected, current, travel * weight / angle)
     }
 
+    // At full extension a modest rotation at each joint can add up to a
+    // large step at the tip. Give the entire chain one travel budget in
+    // the chest or pelvis frame, so turning the torso does not slow a reach.
+    func limitChain(_ rig:inout Rig, _ upper:Int, hand:Bool,
+                    root:CameraPoint, mid:CameraPoint, end:CameraPoint) {
+        let lower=upper+2,parent=hand ? 0:130
+        guard rig.transforms[lower].active, prior.transforms[lower].active,
+              prior.transforms[upper].active, prior.transforms[parent].active else {return}
+        let pivot=rig.transforms[upper].camera(root,1)
+        let transfer=rig.transforms[parent].orientation(1)*prior.transforms[parent].orientation(1).inverse
+        let expected=pivot+transfer.act(prior.transforms[lower].camera(end,1)-prior.transforms[upper].camera(root,1))
+        let step=simd_distance(expected,rig.transforms[lower].camera(end,1))
+        // A short interval between different cameras can resolve depth
+        // accumulated over a full exposure. Allow the same correction
+        // floor as legPoint, with extra travel for the faster wrist.
+        let limit=hand ? max(115,dt*5500):jumpLimit
+        guard step>limit else {return}
+        // Advance both relative rotations by the same fraction. Rebuild
+        // against their two fixed lengths before checking rib clearance.
+        let fraction=limit/step
+        let a=frame(prior.transforms[upper],mid-root)
+        let b=frame(prior.transforms[lower],end-mid)
+        let c=frame(rig.transforms[upper],mid-root)
+        let d=frame(rig.transforms[lower],end-mid)
+        let q=simd_slerp(transfer*a,c,fraction)
+        let r=q*simd_slerp(a.inverse*b,c.inverse*d,fraction)
+        let proximal=rig.limbs[upper-10], distal=rig.limbs[lower-10]
+        let bend=pivot+q.act(mid-root)*proximal.w
+        rig.transforms[upper]=Bone.link(root,mid,pivot,bend,basis:q,width:proximal.x,scale:1)
+        rig.transforms[lower]=Bone.link(mid,end,bend,bend+r.act(end-mid)*distal.w,basis:r,width:distal.x,scale:1)
+    }
+
     // Compare both sides before fitting segment lengths. A mislabeled
     // elbow projected back onto its own sphere can look like a real reach.
     func exchanged(_ views: LimbViews, _ id: Int, _ points: [CameraPoint], _ name: String,
@@ -1136,6 +1168,7 @@ extension Rig {
                 transforms[id] = Bone.link(pivot, pivot + axes[j], base, base + q.act(axes[j]) * size.w,
                                            basis: q, width: size.x, scale: 1)
             }
+            motion.limitChain(&self,upper,hand:hand,root:root,mid:mid,end:end)
             anchor = transforms[lower].active ? transforms[lower].camera(end, 1) : nil
         }
 

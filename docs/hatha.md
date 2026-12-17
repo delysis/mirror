@@ -602,3 +602,77 @@ Neither build registered detached chains or a centerline crossing of its own rib
 After freezing the code, a fifth configuration (`211266`, noise `712483`) added 138 trials. Both builds rejected six and scored 228,384 frames. World hits rose from 73.62% to 74.42%. Mean p95 step error fell from 17.17 to 16.98 mm. Eight trials declined, most sharply `mac-1080-phone-sensor26-r-field` at 66.58% to 58.06%. Across the five configurations all 180 standard device trials linked. All 33 targeted replay checks and 198 timing variants passed their existing bounds and the new checks.
 
 The 71° crop case above is a useful next test. Both ankles and both wrists are visible during the scan, but the phone lacks the near hip needed to confirm the stance. The profile fallback is 90°. The Mac passes the 20° shoulder and pelvis limits throughout, while the phone misses both for all 1,872 frames. In an isolated diagnostic, substituting 71° cleared both streaks and moved world hits from 58.64% to 83.39%. That substitution is excluded from scoring and from the app. An independent cue would need to tolerate staggered feet, moving arms and sleeves.
+
+## Mirror 21.13 — keeping the torso centered when both hips disappear in profile
+
+During the neutral scan in `3121709 mac-1080-phone-crop-r-field`, the side camera sees one shoulder and one knee but neither hip. Its actual separation from the Mac is 71°. Mirror 21.12 used 90° for the entire course. It also treated a lone shoulder as the center of the chest when the near hip disappeared. Even a motionless mannequin could be consistently misplaced.
+
+The scan can now compare the projected spacing of the two ankles and the two relaxed wrists with their respective frontal spacing. It uses that evidence only without a direct torso pair or a usable shoulder-to-hip line. Held hands, raised arms, more than 80 ms between exposures, conflicting angles and a large apparent stagger on the floor disqualify the wrist cue. The floor check uses the frontal hip-to-ankle direction to tolerate camera roll. Three consistent observations in five exposures can adjust the profile estimate. The filter keeps its existing fallback if the cues disagree. During tracking the single visible shoulder is offset back to the midline using its viewing ray and the fitted shoulder width. A turn fit already supplies the center and gets no second correction.
+
+### Reproduction
+
+```sh
+scripts/test-hatha.sh build/tests 3121709 mac-1080-phone-crop-r-field
+MIRROR_HATHA_NOISE_SEED=639205 scripts/test-hatha.sh build/tests 211258 mac-center-phone-ultra13-r-stress
+MIRROR_HATHA_NOISE_SEED=391810 scripts/test-hatha.sh build/tests 233009158 mac-1080-phone-crop-r-field-lead-1
+```
+
+The new torso score requires both shoulders and both hip sockets to land within 100 mm of their world positions in **both** rendered views on the same tick. Missing joints and invisible, idle or more than 100 ms old views fail. A stationary interval requires all four true sockets to move less than 0.01 mm since the previous tick. Moving arms and camera motion are allowed. The first tick enters the other group. The test requires at least 90% success in each group on the 71° replay, alongside independent limits on shoulder and hip direction. Only the scorer sees the true sockets.
+
+| 71° profile at 2.6 m, 1,872 ticks | 21.12 | 21.13 |
+| --- | ---: | ---: |
+| All eight torso positions within 100 mm | 0 | 1,854 |
+| Of which stationary | 0 / 541 | 533 / 541 |
+| Remaining ticks | 0 / 1,331 | 1,321 / 1,331 |
+| World joints within 100 mm | 58.64% | 84.27% |
+| Chest position p95 | 93.3 mm | 54.1 mm |
+| Shoulder and hip direction p95 | 27.9°, 24.2° | 17.5°, 7.4° |
+| Longest miss over 20° on either axis | 62.4 s | 0 s |
+| Image error p95 | 62.2 px | 44.4 px |
+| Scale error p95 | 23.70% | 20.87% |
+| Step error p95 | 21.2 mm | 19.4 mm |
+| Largest planted step | 156.0 mm | 103.9 mm |
+| Peak velocity error | 4.89 m/s | 4.03 m/s |
+
+The wrist cue alone recovered 1,769 ticks, including 463 stationary ones. Centering the single shoulder recovered another 85 ticks. The 109° distant control with a visible flank kept 1,727 torso hits and 74.59% world accuracy. In the 71° case the Mac lost accuracy on joints seen only by the phone (82.29% to 62.67%). The independent mannequin clearance check found more peak arm intrusion on the Mac (25.8 to 39.3 mm) and less on the phone (50.7 to 39.8 mm). Neither result measures skin contact.
+
+### Corrections during movement
+
+The camera change exposed two abrupt corrections. The knee and shin could both rotate within their individual limits and still move an ankle over 300 mm in one tick. The same happened at the wrist. Mirror now measures the combined step from the current socket after carrying the previous chain with the pelvis or chest. If the step is excessive, both relative rotations advance by the same fraction before rebuilding the bones at fitted lengths and checking rib clearance. This soft limit allows short corrections when the other camera updates. It does not guarantee a world speed bound.
+
+In the second replay above, the phone's right ankle velocity error at tick 16 fell from 9.85 m/s with the camera fix alone to 3.90 m/s. In the third, the right wrist at tick 1,408 fell from 9.60 to 6.09 m/s. Both still exceed 21.12 at those ticks (0.46 and 0.24 m/s). The wrist was stationary in the mannequin and still reached 267 mm error four frames later. Regression checks cover both views throughout ticks 14–20 and 1,406–1,412, including missing positions. A separate trial scaling the entire allowance strictly by elapsed time failed the existing low cobra test in seed `20261218` and was discarded.
+
+### Stress tests and limits
+
+[Forty profile trials](hatha-v21.13-profiles.csv) vary separation from 69° to 75° on both sides, exposure phase, motion, crop, body, outfit and occlusion. The selection uses the synthetic camera setup before scoring. Six trials revisit the original setup. Motion phase varies from 0 to 32 ms, while enrollment retains 8 ms. Separate tests inject 18 and 120 ms scan skew. To replay a row use its `config` and `course` as the last two arguments above and set the noise variable only for a nonempty `noise_input`.
+
+Both versions rejected five scans. Counting rejected scans as zero, average joint accuracy rose from 48.74% to 58.89% and simultaneous torso accuracy from 14.14% to 47.34%. Of 35 accepted trials, 34 gained and one lost joint accuracy. Mean p95 step error rose from 22.57 to 23.06 mm even as mean peak velocity error fell from 6.24 to 5.66 m/s. Among 33 trials with planted samples, the mean largest planted step fell from 181 to 157 mm. The camera correction alone averaged 187 mm, so treating each link independently would have made the planted result worse.
+
+Another 96 motion trials perturbed wrist position, foot stagger and detector visibility at ±71°, ±90° and ±109°. Each build accepted 94 and the all-trial mean rose from 71.54% to 72.18%. The neutral ±71° controls estimated +72.72° and −72.35°. In 498 enrollment-only challenges with correlated arm and foot motion, roll and body tilt, the floor check recovered all 10 neutral ±71° controls but only 9 of 48 with body tilt. At ±90° there was one false departure over 10° in 214 trials, down from five with an uncorrected camera vertical. At −90°, a 5° side bend with 25 mm stagger per foot produced −75.8°. At ±109° with **both** phone hips deliberately hidden, the scan stayed at ±90°. A nominal 90° setup can therefore look correct on fallback alone.
+
+### Matched matrix
+
+[Results by trial family](hatha-v21.13.csv) compare 21.12 rebuilt with the same scorer against 21.13. The first five configurations cover 690 trials. The sixth (`213719`, noise `881609`) was selected after the initial camera change, before the final handoff and limb changes. The six configurations use the same 39-pose program. They test generalization to other camera and body parameters, with no claim of independent live validation.
+
+| Mean across trials, rejected scans count as zero | 21.12 | 21.13 |
+| --- | ---: | ---: |
+| Five configurations, world joints within 100 mm | 74.51% | 74.62% |
+| Five configurations, simultaneous torso hits | 75.17% | 75.45% |
+| Sixth configuration, world joints within 100 mm | 74.72% | 74.80% |
+| Sixth configuration, simultaneous torso hits | 77.95% | 78.19% |
+
+There were 47 rejected scans and 1,349,712 scored ticks per build. Across 781 accepted trials, 197 gained and 81 lost world accuracy. Mean peak velocity error fell from 4.92 to 4.61 m/s, with 244 lower and 23 higher peaks. Mean p95 step error rose from 17.60 to 17.63 mm. In 708 trials with planted samples, mean peak planted step fell from 121.4 to 114.8 mm. The limb change alone lowered 153 planted peaks and raised four, without changing any torso hit counts.
+
+On the first five configurations missing joint samples rose from 1,121,146 to 1,121,222. Joint accuracy with neither detector seeing the joint in 100 ms remained low (32.47% Mac, 31.87% phone). The detector support breakdown in the CSV uses chest-relative placement in each view. Neither version detached a link or crossed its own rib proxy in the six configurations. Those tests cannot exclude a misplaced torso, surface overlap or simultaneous errors in both views.
+
+### Remaining failures
+
+Across 33 motion phases at integer leads from 0 to 32 ms, neither target joint disappeared in the two new windows. Worst velocity error across both views and all leads for the ankle was 1.75 m/s in 21.12, 9.88 with the camera change alone and 5.29 in 21.13. For the wrist those peaks were 0.41, 9.64 and 6.10 m/s. The corrections still select the wrong depth in these poses. Separate coverage included 37 targeted runs, 198 leg timing trials, all ten anatomy plates, five reference fixtures and nine layouts.
+
+The largest remaining planted step is reproducible with the following command.
+
+```sh
+MIRROR_HATHA_NOISE_SEED=639205 scripts/test-hatha.sh build/tests 211258 mac-1080-phone-sensor26-l-stress
+```
+
+At tick 830 in left lunge on the broad body with loose clothing, the true right ankle is stationary. Its phone estimate moves 424 mm in 21.13, down from 585 mm. The right shoulder and hip errors also change by about 259 and 247 mm in **each** view. Investigate the common body transform before tightening the ankle limit further. Entire-course misses also remain in `217019 mac-720-phone-crop-r-field`. These simulations exercise fitting and rendering from synthetic observations. They leave live behavior unverified.

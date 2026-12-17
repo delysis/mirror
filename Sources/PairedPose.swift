@@ -128,6 +128,13 @@ struct BodyAxes {
         return abs(simd_dot(line,unit(d)))<0.55*span
     }
 
+    // The nearer joint is displaced from the midline by its projected
+    // half span, including perspective along that joint's own viewing ray.
+    private func lateral(_ pixel:V2,yaw:Float)->V2 {
+        let uv=optics.map{(pixel-$0.center)/$0.focal} ?? .zero
+        return V2(cos(yaw),0)-sin(yaw)*uv
+    }
+
     func profileChord(_ yaw:Float)->(top:V2,bottom:V2)? {
         guard abs(cos(yaw))<0.56 else {return nil}
         if let a=chest.middle,let b=hip.middle,min(chest.quality,hip.quality)>0.37 {
@@ -137,9 +144,7 @@ struct BodyAxes {
         let span=simd_distance(flank.top,flank.bottom)/1.55
         guard span>min(32,minimumSpan) else {return nil}
         func centered(_ p:V2,_ offset:Float)->V2 {
-            let uv=optics.map{(p-$0.center)/$0.focal} ?? .zero
-            let lateral=V2(cos(yaw),0)-sin(yaw)*uv
-            return p-flank.sign*(span*offset)*lateral
+            p-flank.sign*(span*offset)*lateral(p,yaw:yaw)
         }
         return (chest.middle ?? centered(flank.top,0.5), hip.middle ?? centered(flank.bottom,0.27))
     }
@@ -159,43 +164,71 @@ struct BodyAxes {
     }
 
     // A profile can hide both far torso joints during a neutral scan.
-    // Measure each leg baseline relative to its own width in the front
-    // view. The subject need not stand at a prescribed foot spacing.
+    // Measure each baseline against its own width in the front view.
+    // The subject need not stand at a prescribed foot spacing.
     fileprivate func stanceAngle(_ mac:PoseFrame,_ phone:PoseFrame,side:BodyAxes,
                                   widths:V2,yaw:Float)->Float? {
         guard min(chest.quality,hip.quality)>0.6,let chest=chest.line,let pelvis=hip.line,
               abs(chest.y)<0.2*chest.x,abs(pelvis.y)<0.2*pelvis.x,
-              let flank=side.flank,flank.sign*yaw<0,flank.bottom.y-flank.top.y>widths.y,
-              let lens=side.optics,optics != nil else {return nil}
+              let lens=side.optics,let optics else {return nil}
         let scale=widths.y/widths.x
-        func bearing(_ part:String)->Float? {
-            let a=Self.line(mac,optics,part),b=Self.line(phone,lens,part)
-            guard min(a.quality,b.quality)>0.6,let u=a.line,let v=b.line,
+        func bearing(_ part:String,_ front:Axis,quality:Float=0.6)->Float? {
+            let b=Self.line(phone,lens,part)
+            guard min(front.quality,b.quality)>quality,let u=front.line,let v=b.line,
                   u.x>max(24,0.30*widths.x),u.x<1.7*widths.x,
                   abs(u.y)<0.19*u.x,abs(v.y)<0.28*u.x*scale,
                   let ray=b.projection(u.x*scale),abs(ray.x)<0.64 else {return nil}
             return acos(ray.x)*copysign(1,yaw)-b.bearing
         }
-        guard let ankles=bearing("ankle"),
-              let knee=Self.point(phone,flank.sign>0 ? "left_knee":"right_knee"),
-              knee.1>0.6,knee.0.y-flank.bottom.y>0.6*widths.y else {return nil}
+        let near=yaw<0 ? "left_":"right_"
+        let feet=Self.line(mac,optics,"ankle")
+        guard let ankles=bearing("ankle",feet),
+              let knee=Self.point(phone,near+"knee"),knee.1>0.6 else {return nil}
         var angle=ankles
         var votes:Float=1
-        if let knees=bearing("knee") {
+        if let knees=bearing("knee",Self.line(mac,optics,"knee")) {
             guard abs(knees-ankles)<0.13 else {return nil}
             angle=(knees+ankles)*0.5
             votes+=1
         } else {
             guard phone.joints["left_knee"]==nil || phone.joints["right_knee"]==nil else {return nil}
         }
-        // Staggered feet can move both pairs in the same direction.
-        // Require independent support from the visible shoulder and hip.
-        // The short flank lever is a veto, never an angle measurement.
-        let lever=(chest.x-pelvis.x)*0.5*scale
-        let slope=(flank.top.x-lens.center.x)/lens.focal.x
-        let expected=lever*(cos(angle)-sin(angle)*slope)
-        let observed=(flank.top.x-flank.bottom.x)*flank.sign
-        guard lever>0.10*widths.y,observed*expected>0,abs(observed-expected)<0.055*widths.y else {return nil}
+        if let flank=side.flank {
+            // Staggered feet can turn both leg lines together. Check the
+            // visible shoulder and hip before accepting their direction.
+            let lever=(chest.x-pelvis.x)*0.5*scale
+            let slope=(flank.top.x-lens.center.x)/lens.focal.x
+            let expected=lever*(cos(angle)-sin(angle)*slope)
+            let observed=(flank.top.x-flank.bottom.x)*flank.sign
+            guard flank.sign*yaw<0,flank.bottom.y-flank.top.y>widths.y,
+                  knee.0.y-flank.bottom.y>0.6*widths.y,lever>0.10*widths.y,
+                  observed*expected>0,abs(observed-expected)<0.055*widths.y else {return nil}
+        } else {
+            // With no hip in profile, a relaxed pair of wrists can
+            // corroborate the feet. A held hand can have confidence 0.63.
+            let wrists=Self.line(mac,optics,"wrist")
+            guard abs(mac.time-phone.time)<=0.08,
+                  let shoulder=Self.point(phone,near+"shoulder"),shoulder.1>0.6,
+                  knee.0.y-shoulder.0.y>1.6*widths.y,
+                  let wrist=Self.point(phone,near+"wrist"),
+                  wrist.0.y-shoulder.0.y>0.8*widths.y,wrist.0.y<knee.0.y,
+                  let line=wrists.line,line.x>chest.x,
+                  let hands=bearing("wrist",wrists,quality:0.7),abs(hands-angle)<0.13,
+                  let d=feet.line,let mid=feet.middle,
+                  let origin=hip.middle,mid.y-origin.y>widths.x else {return nil}
+            // Wrists and feet can also stagger together. Intersect the
+            // Mac ankle rays with an approximate level floor. On that
+            // plane (X,Z) is proportional to (u/v,1/v) in normalized
+            // pixels. Veto a large depth difference or a near-horizon
+            // baseline. Camera pitch makes this unsuitable as a heading.
+            // Measure vertical along the legs to tolerate modest camera
+            // roll. The signed area on the right is rotation invariant.
+            let down=unit(mid-origin),p=mid-optics.center
+            guard simd_dot(p,down)>0.12*optics.focal.y,
+                  abs(optics.focal.x*simd_dot(d,down))<0.25*(p.y*d.x-p.x*d.y) else {return nil}
+            angle=(angle*votes+hands)/(votes+1)
+            votes+=1
+        }
         // These spans measure stance, which may turn a little relative
         // to the chest. Keep the profile prior as one independent vote.
         let estimate=yaw+(angle-yaw)*votes/(votes+1)
@@ -351,6 +384,24 @@ struct BodyAxes {
     // measured trunk length to transport scale and preserve a camera-right
     // basis through a zero or reversed shoulder gap, even if one fit drops.
     func registered(_ f:PoseFrame,_ local:TrackingFit?,ratio:Float,yaw:Float)->TrackingFit? {
+        // With a single shoulder and no hip, ProfileTracker places its
+        // filtered origin on the near joint. Apply the same midline
+        // correction used with a full flank, keeping the filtered span.
+        // TurnTracker also receives single-shoulder images, but already
+        // centers its fit and supplies both joints, including the far one.
+        if chest.middle==nil,hip.middle==nil,flank==nil,optics != nil,
+           abs(cos(yaw))<0.56,let local,local.partial,!local.bridging,
+           local.joints[sin(yaw)>0 ? "left_shoulder":"right_shoulder"]==nil,
+           let shoulder=Self.point(f,sin(yaw)>0 ? "right_shoulder":"left_shoulder"),
+           shoulder.1>0.6 {
+            var q=local.projection
+            let span=simd_length(q.right)*320
+            if span>minimumSpan,simd_distance(q.origin,shoulder.0)<0.15*span {
+                q.origin+=copysign(0.5*span,sin(yaw))*lateral(shoulder.0,yaw:yaw)
+                return TrackingFit(projection:q,joints:local.joints,yaw:local.yaw,partial:true,
+                                   bridging:false,opacity:local.opacity,face:local.face,head:local.head)
+            }
+        }
         let flank=profileChord(yaw)
         guard let a=chest.middle ?? flank?.top,let b=hip.middle ?? flank?.bottom,
               chest.line != nil || hip.line != nil || flank != nil,

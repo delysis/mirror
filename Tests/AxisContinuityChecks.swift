@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 // Slide an eleven-frame failure across a turn past the rear. In particular,
 // one view can have *exactly* coincident joints as the other swaps labels.
@@ -77,6 +78,98 @@ func checkAxisContinuity() {
         }
     }
     print("PASS 32 profile calibrations with hidden torso joints and interrupted leg evidence")
+
+    // One near shoulder, one knee, no phone hip. Image roll must not
+    // look like stagger. A matching swing of the arms and legs must not
+    // become a new camera placement either.
+    enum Sparse:CaseIterable {case neutral,stagger,swing,held,raised,late}
+    for direction:Float in [-1,1] {
+        let profile=direction*90*rad
+        for mode in Sparse.allCases {
+            let degrees:Float=mode == .stagger ? 90:71
+            let angle=direction*degrees*rad
+            let mac=HathaChecks.Lens(yaw:0,range:3100)
+            let phone=HathaChecks.Lens(yaw:angle,range:3500,offset:SIMD3<Float>(direction*160,0,0))
+            let widths=V2(320*mac.focal/mac.range,320*phone.focal/phone.range)
+            let front=fit(widths.x,0),side=fit(widths.y,profile)
+            for bank:Float in [-5,0,5] {
+                func view(_ lateral:Bool,_ tick:Int)->PoseFrame {
+                    let lens=lateral ? phone:mac
+                    let turn=lateral ? 0:rad*bank
+                    let u=V2(cos(turn),sin(turn))
+                    var joints=[String:Landmark]()
+                    for s:Float in [-1,1] {
+                        let name=s>0 ? "left_":"right_"
+                        func mark(_ key:String,_ x:Float,_ y:Float,_ z:Float=0,_ confidence:Double=0.95) {
+                            let p=lens.project(SIMD3<Float>(s*x,y,s*z))-lens.principal
+                            let q=(lens.principal+p.x*u+p.y*perpendicular(u))/V2(1280,720)
+                            joints[name+key]=Landmark(x:Double(q.x),y:Double(q.y),confidence:confidence)
+                        }
+                        let stagger:Float=mode == .stagger ? 35:0
+                        if !lateral || s != direction {
+                            mark("shoulder",160,-1354)
+                            mark("knee",91,-435)
+                        }
+                        if !lateral {mark("hip",87,-874)}
+                        mark("ankle",100,-65,stagger)
+                        mark("wrist",220,mode == .raised ? -1540:-854,
+                             mode == .swing ? -78:2.2*stagger,mode == .held ? 0.63:0.95)
+                    }
+                    let skew:Double=lateral ? (mode == .late ? 0.12:0.018):0
+                    let optics=CameraOptics(focal:V2(repeating:lens.focal),center:lens.principal,size:V2(1280,720))
+                    return PoseFrame(pixelBuffer:ScanChecks.base,time:1+Double(tick)/30-skew,personCount:1,
+                                     joints:joints,optics:optics)
+                }
+                var pair=PairedPose()
+                for tick in 1...5 {pair.calibrate(view(false,tick),view(true,tick),front:front,side:side)}
+                guard let offset=pair.offset else {fatalError("Blocked profile calibration")}
+                let target=mode == .neutral ? angle:profile
+                precondition(abs(offset-target)<(mode == .neutral ? 8*rad:0.001),
+                             "Profile \(direction), \(mode), bank \(bank) estimated \(offset/rad)")
+            }
+        }
+        // Alternating visibility of the near hip must not move the chest
+        // to the near shoulder. Check against a separately projected center.
+        for degrees:Float in [71,80,109] {
+            let yaw=direction*degrees*rad
+            let centered=degrees==80
+            let offset=centered ? SIMD3<Float>(0,-524,0):SIMD3<Float>(direction*180,0,0)
+            let lens=HathaChecks.Lens(yaw:yaw,range:centered ? 1820:3100,offset:offset)
+            let center=lens.project(SIMD3<Float>(0,-1354,0))
+            let shoulder=lens.project(SIMD3<Float>(-direction*160,-1354,0))
+            let hip=lens.project(SIMD3<Float>(-direction*87,-858,0))
+            let optics=CameraOptics(focal:V2(repeating:lens.focal),center:lens.principal,size:V2(1280,720))
+            let k=lens.focal/lens.range
+            let local=Projection(origin:shoulder,right:V2(k,0),down:V2(0,k))
+            let near=direction>0 ? "right_":"left_"
+            func point(_ p:V2)->Landmark {Landmark(x:Double(p.x)/1280,y:Double(p.y)/720,confidence:0.94)}
+            var prior=center
+            for tick in 1...10 {
+                var joints=[near+"shoulder":point(shoulder)]
+                let hidden=centered || tick.isMultiple(of:2)
+                if !hidden {joints[near+"hip"]=point(hip)}
+                let f=PoseFrame(pixelBuffer:ScanChecks.base,time:Double(tick)/30,personCount:1,
+                                joints:joints,optics:optics)
+                // TurnTracker can already have centered the same raw
+                // observation and fitted both shoulders. Alternate sources.
+                var projection=local
+                if centered && tick.isMultiple(of:2) {
+                    projection.origin=center
+                    let far=direction>0 ? "left_shoulder":"right_shoulder"
+                    let xy=(2*center-shoulder)/V2(1280,720)
+                    joints[far]=Landmark(x:Double(xy.x),y:Double(xy.y),confidence:0.45)
+                }
+                let tracked=TrackingFit(projection:projection,joints:joints,yaw:profile,partial:hidden,
+                                        bridging:false,opacity:1,face:nil,head:nil)
+                let pose=BodyAxes(f).registered(f,tracked,ratio:1.55,yaw:yaw)!
+                let origin=pose.projection.origin
+                precondition(simd_distance(center,origin)<2 && simd_distance(prior,origin)<2,
+                             "Shoulder took over as chest origin at \(yaw/rad) from \(prior) to \(origin)")
+                prior=origin
+            }
+        }
+    }
+    print("PASS 36 sparse profiles and 60 single-shoulder handoffs")
 
     // A single near-frontal line cannot distinguish a modest width
     // error from a turn. Start on a neutral seed, then reveal a real turn.

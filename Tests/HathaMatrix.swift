@@ -185,17 +185,34 @@ extension HathaChecks {
                 default:preconditionFailure("Missing audit for \(test.label)")
                 }
             }
+            // A better camera fit exposed two depth jumps. Keep both
+            // joints present and check their corrections in both cameras.
+            if seed==233009158,noise=="391810",test.label=="mac-1080-phone-crop-r-field",
+               test.phoneLead==0.001 {
+                result.validateWindow(1406...1412,["right_wrist"],under:300,maxVelocityError:6500)
+            }
             if test.phoneLead==base.phoneLead {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                case (211258,"639205","mac-center-phone-ultra13-r-stress"):
+                    result.validateWindow(14...20,["right_ankle"],under:340,maxVelocityError:4500)
                 case (219203,"394529","mac-720-phone-crop-r-stress"):
                     result.validateWindow(579...596,["right_knee"],under:225,maxVelocityError:4500)
                     result.validateWindow(1252...1260,["right_knee"],under:150,maxVelocityError:2500)
                 case (217019,nil,"mac-1080-phone-crop-r-field"):
                     result.validateWindow(588...606,["left_knee"],under:300,maxVelocityError:1000)
                 case (3121709,nil,"mac-1080-phone-sensor26-r-field"):
-                    result.validateDistantProfile()
+                    result.validateProfileAxes()
+                case (3121709,nil,"mac-1080-phone-crop-r-field"):
+                    // With neither hip in the profile scan, a steady camera
+                    // offset used to spoil every frame, even at rest.
+                    result.validateProfileAxes()
+                    precondition(result.stillTorsoFrames>0 && result.stillTorsoFrames<result.frames)
+                    let moving=result.frames-result.stillTorsoFrames
+                    precondition(10*result.stillTorsoHits>=9*result.stillTorsoFrames &&
+                                 10*(result.torsoHits-result.stillTorsoHits)>=9*moving,
+                                 "Lost simultaneous torso placement during a hold or transition")
                 case (3121709,nil,"mac-720-phone-sensor-l-stress"):
                     // Downward dog to lunge. The hip previously fell
                     // below the shoulders and the foot snapped back.
