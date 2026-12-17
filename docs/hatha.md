@@ -213,3 +213,14 @@ trial=mac-1080-phone-sensor26-r-stress
 trace=hatha-20261218/$trial/$trial.csv
 python3 scripts/compare-joints.py "build/before/$trace" "build/after/$trace"
 ```
+
+### Why a planted foot can still jump
+
+The 21.3 motion limits use the previous active leg. At 15 Hz on the phone and 30 Hz on the Mac, the paired solver can advance twice between scored frames. Seed 23 reproduced the same loss of history during both lunges. In a diagnostic build, the first update expired the leg, then an ankle returned just 8 ms later. The second update had no previous thigh or shin against which to bound the motion. Comparing only the displayed rigs hides that intermediate missing leg.
+
+| Trial | Frame | Released 21.3 | Diagnostic with 67 ms more hold |
+| --- | ---: | ---: | ---: |
+| `mac-720-phone-sensor26-l-stress` | 818 | 640.93 mm planted step, phone | 7.88 mm |
+| `mac-1080-phone-sensor26-l-stress` | 1586 | 28.32 m/s velocity error, Mac | 1.41 m/s |
+
+The instrumented replay reproduced the original peak step within 0.001 mm and the velocity error within 0.001 m/s. Changing only the expiration delay isolated the discontinuity. That experiment stayed out of the release. It leaves a 207 mm planted step elsewhere in the first course and a 930 mm absolute miss elsewhere in the second. The next test should vary camera phase through expiry and track the last measured direction separately from display lifetime. A hidden prediction must not refresh its own timestamp.
