@@ -183,6 +183,13 @@ struct PairedPose {
         let pitch:Float
         let rock:Float?
         let hipSize:Float
+        var reversed:UInt8=0
+
+        // Each detector can exchange left and right independently, and
+        // it can exchange the arms without exchanging the legs.
+        func swapped(phone:Bool,hips:Bool)->Bool {
+            reversed & ((phone ? 2:1) << (hips ? 2:0)) != 0
+        }
 
         func project(_ body:inout Trunk,phone:Bool) {
             let delta=phone ? offset:0
@@ -200,61 +207,100 @@ struct PairedPose {
         var angle:Float=0
         var speed:Float=0
         var seen:Double?
+        var updated:Double?
+        var reversed:UInt8=0
+        var undecided:UInt8=0
+        var recoveringUntil:Double = -.infinity
         var roll:Float=0
         var levelTime:Double?
         mutating func observe(_ first:BodyAxes.Axis,_ second:BodyAxes.Axis,
                               widths:V2,offset:Float,time:Double,reference:Float?=nil,
                               rays:[AxisRay]=[]) {
-            let elapsed=time-(seen ?? time)
-            let fresh=seen==nil || elapsed>0.42
-            let dt=clipped(Float(elapsed),0.004,0.10)
-            let prediction=fresh ? (reference ?? angle):angle+speed*dt*0.74
-            let a=first.line.map{$0/widths.x}, b=second.line.map{$0/widths.y}
+            guard time>(updated ?? -.infinity) else {return}
+            let dt=clipped(Float(time-(updated ?? time)),0.004,0.10)
+            let age=time-(seen ?? time)
+            let fresh=seen==nil
+            let prediction=fresh ? (reference ?? angle):angle+speed*dt*0.85
+            updated=time
+            func projection(_ axis:BodyAxes.Axis,_ width:Float)->V2? {
+                guard let line=axis.line,axis.quality>0,width>0 else {return nil}
+                let p=line/width
+                return abs(p.x)<1.38 && abs(p.y)<0.72 ? p:nil
+            }
+            let a=projection(first,widths.x),b=projection(second,widths.y)
             func wrap(_ x:Float)->Float {atan2(sin(x),cos(x))}
-            // For unit vector (x,y,z), the two horizontal projections are
-            // x and x*cos(offset)-z*sin(offset). Depth sign comes from the
-            // actual phone placement, never from the direction of the face.
-            var target:Float
-            var quality:Float
-            var level:Float?
-            if !rays.isEmpty,let fit=Self.solve(a,b,first.quality,second.quality,offset,rays,
-                                               prior:fresh ? nil:prediction) {
-                target=fit.yaw
-                quality=fit.quality
-                level=fit.level
-            } else if let a,let b {
-                let z=(a.x*cos(offset)-b.x)/sin(offset)
-                let radius=hypot(a.x,z)
-                guard (0.48...1.52).contains(radius) else {return}
-                target=atan2(z,a.x)
-                quality=min(first.quality,second.quality)
-                // A side view often merges the two hip detections and
-                // silently reports zero elevation. Prefer the long baseline
-                // for roll, while still using both signed x values for yaw.
-                let wa=a.x*a.x*first.quality,wb=b.x*b.x*second.quality
-                let dy=(a.y*wa+b.y*wb)/(wa+wb)
-                if abs(dy)<0.56 {level=atan2(dy,radius)}
-            } else if let single=a ?? b, !fresh || reference != nil {
-                // A profile baseline is sensitive to yaw even when the
-                // other camera never saw both hips. Choose the cosine
-                // branch nearest the prediction, or the trunk on acquisition.
-                let bias=a == nil ? offset:0
-                guard abs(single.y)<0.56,simd_length(single)<1.24 else {return}
-                let horizontal=sqrt(1-single.y*single.y)
-                let x=acos(clipped(single.x/horizontal,-1,1))
-                let plus=wrap(x-bias-prediction),minus=wrap(-x-bias-prediction)
-                target=prediction+(abs(plus)<abs(minus) ? plus:minus)
-                // Near a frontal view a few pixels of width error imply
-                // a large change in yaw. Reduce the gain accordingly.
-                let confidence=a == nil ? second.quality:first.quality
-                quality=confidence*(0.23+0.46*sin(x))
-                if abs(single.x)>0.35 || abs(single.y)>0.055 {level=asin(single.y)}
-            } else {return}
-            let error=wrap(target-prediction)
-            // A detector can swap anatomical labels for an isolated frame.
-            // Do not start a high-speed spin on the strength of that frame.
-            if !fresh,abs(error)>0.54+3*dt,elapsed<0.16 {return}
-            if let level {
+            // The two observed x components are cos(yaw) and
+            // cos(yaw+offset). Test their label assignments against the
+            // *unwrapped* body trajectory and the calibrated unit span.
+            // A negative x is expected behind a camera, not a reason to
+            // reflect the axis. No head orientation enters this decision.
+            var best:(error:Float,quality:Float,level:Float?,labels:UInt8)?
+            var cost=Float.infinity
+            let present:UInt8=(a == nil ? 0:1) | (b == nil ? 0:2)
+            for labels in UInt8(0)...3 {
+                let changes=labels ^ reversed
+                if changes & ~present != 0 || (fresh && changes != 0) {continue}
+                let left=a.map{labels & 1 == 0 ? $0 : -$0}
+                let right=b.map{labels & 2 == 0 ? $0 : -$0}
+                var target:Float,quality:Float,level:Float?
+                // A broad line can confirm a reversal while the other
+                // camera, near profile, has too short a baseline to vote.
+                var penalty:Float=0
+                if changes & ~undecided != 0 {
+                    // It takes less evidence to return to the detector's
+                    // ordinary assignment. After an outage give the last
+                    // assignment time to catch up before changing sides.
+                    penalty=time<recoveringUntil ? 0.54:(labels==0 ? 0.045:0.16)
+                }
+                if let fit=Self.solve(left,right,first.quality,second.quality,offset,rays,
+                                      prior:fresh ? nil:prediction) {
+                    target=fit.yaw
+                    quality=fit.quality
+                    level=fit.level
+                    penalty+=0.55*abs(fit.radius-cos(level ?? 0))
+                } else if present==1 || present==2,let single=left ?? right,!fresh || reference != nil {
+                    // Only one axis remains. Preserve the branch through
+                    // profile. At a width extremum acos magnifies pixel
+                    // noise, so carry the recent velocity through it.
+                    let bias=left == nil ? offset:0
+                    guard abs(single.y)<0.56,simd_length(single)<1.24 else {continue}
+                    let horizontal=sqrt(1-single.y*single.y)
+                    let x=acos(clipped(single.x/horizontal,-1,1))
+                    let plus=wrap(x-bias-prediction),minus=wrap(-x-bias-prediction)
+                    let projected=cos(prediction+bias)
+                    if !fresh,abs(projected)>0.925,projected*single.x>0.77*horizontal {
+                        target=prediction
+                    } else {
+                        target=prediction+(abs(plus)<abs(minus) ? plus:minus)
+                    }
+                    quality=(left == nil ? second.quality:first.quality)*(0.23+0.46*sin(x))
+                    if abs(single.x)>0.35 || abs(single.y)>0.055 {level=asin(single.y)}
+                } else {continue}
+                let error=wrap(target-prediction)
+                if abs(error)+penalty<cost {
+                    cost=abs(error)+penalty
+                    best=(error,quality,level,labels)
+                }
+            }
+            // An invalid radius or a dropped line must not restart the
+            // filter in the front-facing hemisphere on the next frame.
+            guard let fit=best,fresh || abs(fit.error)<0.54+3*dt || age>0.16 else {
+                recoveringUntil=time+0.22
+                angle=prediction
+                speed*=exp(-dt/0.15)
+                return
+            }
+            let error=fit.error
+            // A swap in the broad camera tells us nothing about the
+            // other detector if its two joints coincide in this frame.
+            // Leave that assignment open for the next observation.
+            undecided=0
+            if fit.labels != reversed {
+                if let a,abs(a.x)<0.019 {undecided|=1}
+                if let b,abs(b.x)<0.019 {undecided|=2}
+            }
+            reversed=fit.labels
+            if let level=fit.level {
                 let tau:Float=abs(level-roll)>0.045 ? 0.038:0.082
                 roll+=(level-roll)*(fresh ? 1:1-exp(-dt/tau))
                 levelTime=time
@@ -262,11 +308,11 @@ struct PairedPose {
                 roll*=exp(-dt/0.18)
             }
             if fresh {
-                angle=target
+                angle=prediction+error
                 speed=0
             } else {
                 let gain=1-exp(-dt/(abs(error)>0.055 ? 0.025:0.052))
-                let correction=error*gain*clipped(quality*1.3,0.32,1)
+                let correction=error*gain*clipped(fit.quality*1.3,0.32,1)
                 let step=clipped(prediction-angle+correction,-dt*4.4,dt*4.4)
                 angle+=step
                 speed+=(step/dt-speed)*(1-exp(-dt/0.095))
@@ -276,14 +322,14 @@ struct PairedPose {
         // Weighted least squares in the Mac's horizontal plane. A narrow
         // projection still constrains yaw but says little about roll.
         private static func solve(_ a:V2?,_ b:V2?,_ qa:Float,_ qb:Float,_ offset:Float,
-                                  _ extra:[AxisRay],prior:Float?)->(yaw:Float,quality:Float,level:Float?)? {
+                                  _ extra:[AxisRay],prior:Float?)->(yaw:Float,quality:Float,level:Float?,radius:Float)? {
             var xx:Float=0,xz:Float=0,zz:Float=0,x:Float=0,z:Float=0
             var vertical:Float=0,weight:Float=0
             func add(_ ray:AxisRay) {
                 guard abs(ray.x)<1.4,ray.quality>0 else {return}
                 let u=cos(ray.offset),v = -sin(ray.offset)
                 var w=ray.quality
-                if let prior {
+                if let prior,!extra.isEmpty {
                     let error=abs(ray.x-cos(prior+ray.offset))
                     // Resist an anatomical label swap from just one lens.
                     w *= min(1,0.30/max(0.01,error))
@@ -303,7 +349,7 @@ struct PairedPose {
             let dx=(x*zz-z*xz)/det,dz=(z*xx-x*xz)/det
             let radius=hypot(dx,dz)
             guard (0.48...1.52).contains(radius) else {return nil}
-            return (atan2(dz,dx),min(1,sqrt(det)),weight>0.05 ? atan2(vertical/weight,radius):nil)
+            return (atan2(dz,dx),min(1,sqrt(det)),weight>0.05 ? atan2(vertical/weight,radius):nil,radius)
         }
     }
     private var chest=AxisFilter(),hips=AxisFilter()
@@ -354,23 +400,18 @@ struct PairedPose {
         return latest
     }
 
-    // The front view can be completely cropped while the phone still
-    // observes a pelvis. Advance the same axis history once per phone
-    // image, without advertising a two-camera solution during the gap.
-    mutating func profileHip(_ b:BodyAxes,width:Float,hipRatio:Float,body:inout Trunk) {
-        guard let offset,width>35,b.time != lastPhone else {return}
+    // Keep the common orientation through a one-camera crop, without
+    // advertising paired evidence until both streams return.
+    mutating func observeSingle(_ axes:BodyAxes,width:Float,phone:Bool,hipRatio:Float,body:inout Trunk) {
+        guard let offset,width>35,axes.time>(chest.updated ?? -.infinity) else {return}
+        if phone {lastPhone=axes.time}
         latest=nil
-        guard b.hip.line != nil,b.time>(hips.seen ?? -.infinity) else {return}
-        lastPhone=b.time
         let absent=BodyAxes.Axis(middle:nil,line:nil,quality:0)
-        hips.observe(absent,b.hip,widths:V2(repeating:width*hipRatio),offset:offset,
-                     time:b.time,reference:body.chestYaw-offset)
-        guard hips.seen==b.time else {return}
-        let twist=hips.angle+offset-body.chestYaw
-        body.hipYaw=body.chestYaw+clipped(atan2(sin(twist),cos(twist)),-1.18,1.18)
-        body.hipScale=clipped(hipRatio*320/174,0.86,1.17)
-        body.hipRoll=hips.roll
-        body.pairedPelvis=Self.pelvis(body.hipYaw,hips.roll,body.pelvicRock == nil ? body.pitch*0.45:0)
+        chest.observe(phone ? absent:axes.chest,phone ? axes.chest:absent,
+                      widths:V2(repeating:width),offset:offset,time:axes.time,reference:0)
+        hips.observe(phone ? absent:axes.hip,phone ? axes.hip:absent,
+                     widths:V2(repeating:width*hipRatio),offset:offset,time:axes.time,reference:chest.angle)
+        solution(time:axes.time,offset:offset,hipRatio:hipRatio,body:body)?.project(&body,phone:phone)
     }
 
     mutating func update(_ a:BodyAxes,_ b:BodyAxes,widths:V2,hipRatio:Float,body:Trunk,
@@ -381,18 +422,23 @@ struct PairedPose {
         let t=max(a.time,b.time)
         if let latest,t<=latest.time {return}
         chest.observe(a.chest,b.chest,widths:widths,offset:offset,time:t,rays:extra.chest)
-        guard let stamp=chest.seen,t-stamp<0.25 else {return}
         hips.observe(a.hip,b.hip,widths:widths*hipRatio,offset:offset,time:t,reference:chest.angle,rays:extra.hips)
+        latest=solution(time:t,offset:offset,hipRatio:hipRatio,body:body)
+    }
+
+    private func solution(time t:Double,offset:Float,hipRatio:Float,body:Trunk)->Solution? {
         let age=hips.seen.map{Float(t-$0)} ?? .infinity
+        guard let stamp=chest.seen,t-stamp<0.8 || age<0.18 else {return nil}
         // During a complete dropout fade the relative twist, rather than
         // snapping the pelvis to the ribcage or reporting it as measured.
         let twist=hips.angle-chest.angle
         let weight=clipped((0.62-age)/0.36,0,1)
         let pelvis=chest.angle+clipped(atan2(sin(twist),cos(twist)),-1.18,1.18)*weight
-        latest=Solution(time:t,offset:offset,chest:chest.angle,hips:pelvis,
+        return Solution(time:t,offset:offset,chest:chest.angle,hips:pelvis,
                         hipsObserved:age<0.18,hipRoll:hips.roll*weight,
                         levelObserved:hips.levelTime.map{t-$0<0.18} ?? false,
                         chestRoll:body.chestRoll,pitch:body.pitch,rock:body.pelvicRock,
-                        hipSize:clipped(hipRatio*320/174,0.86,1.17))
+                        hipSize:clipped(hipRatio*320/174,0.86,1.17),
+                        reversed:chest.reversed | (hips.reversed << 2))
     }
 }

@@ -58,9 +58,77 @@ private struct LimbViews {
     }
 }
 
+private struct LimbMotion {
+    let prior: Rig
+    let dt: Float
+
+    // Transport the previous joint in its moving parent's frame. A whole
+    // body turn should consume none of a joint's angular travel allowance.
+    func rotation(_ id: Int, parent: Int, in rig: Rig, rate: Float, hold: Bool,
+                  axis: CameraPoint? = nil) -> simd_quatf {
+        // Bone.link can stretch just its long axis to match a scan.
+        // Recover that exact direction before constraining the swing.
+        func frame(_ b: Bone) -> simd_quatf {
+            let q = b.orientation(1)
+            guard b.active, let axis else { return q }
+            let d = simd_normalize(b.camera(axis, 1) - b.camera(.zero, 1))
+            return simd_quatf(from: q.act(simd_normalize(axis)), to: d) * q
+        }
+        let current = frame(rig.transforms[id])
+        guard prior.transforms[id].active, prior.transforms[parent].active else { return current }
+        let transfer = rig.transforms[parent].orientation(1) * prior.transforms[parent].orientation(1).inverse
+        let expected = transfer * frame(prior.transforms[id])
+        if hold || dt == 0 { return expected }
+        let angle = 2 * acos(min(1, abs(simd_dot(current.vector, expected.vector))))
+        let travel = rate * min(dt, 0.067)
+        guard angle > travel else { return current }
+        // Treat a near reversal in one frame as weaker evidence than a
+        // slightly over-limit reach. Sustained observations still catch up.
+        let weight = clipped(travel * 2 / angle, 0.25, 1)
+        return simd_slerp(expected, current, travel * weight / angle)
+    }
+
+    // Compare both sides before fitting segment lengths. A mislabeled
+    // elbow projected back onto its own sphere can look like a real reach.
+    func exchanged(_ views: LimbViews, _ id: Int, _ points: [CameraPoint], _ name: String,
+                   parent: Int, pivot: CameraPoint, in rig: Rig) -> Bool {
+        let old = prior.transforms[parent], now = rig.transforms[parent]
+        guard old.active, now.active else { return false }
+        let transfer = now.orientation(1) * old.orientation(1).inverse
+        let origin = now.camera(pivot, 1)
+        let previous = old.camera(pivot, 1)
+        var own: Float = 0, opposite: Float = 0
+        for i in 0...1 {
+            let confidence = views.confidence((i == 0 ? "right_" : "left_") + name)
+            guard confidence != .zero, prior.transforms[id+i].active,
+                  let measured = views.point(id+i, points[i], confidence) else { return false }
+            func error(_ j: Int) -> Float {
+                let last = prior.transforms[id+j].camera(points[j], 1)
+                return simd_distance_squared(origin + transfer.act(last - previous), measured)
+            }
+            own += error(i)
+            opposite += error(1-i)
+        }
+        let margin = 50 + dt * 950
+        return opposite < 0.22 * own && own > 2 * margin * margin
+    }
+}
+
 extension Rig {
-    mutating func mergeLimbs(_ a: Rig, _ b: Rig, offset: Float, front: PoseFrame, side: PoseFrame) {
+    mutating func mergeLimbs(_ a: Rig, _ b: Rig, offset: Float, front: PoseFrame, side: PoseFrame,
+                             previous: Rig? = nil, dt: Float = 0) {
         let views = LimbViews(a: a, b: b, front: front, side: side, c: cos(offset), s: sin(offset))
+        // An asynchronous camera update can leave the pair's latest time
+        // unchanged. Do not give a repeated timestamp a fresh motion budget.
+        let motion = previous.flatMap { dt >= 0 && dt <= 0.25 ? LimbMotion(prior: $0, dt: dt) : nil }
+        let chest = CameraPoint(0, -77, 1315), pelvis = CameraPoint(0, -80, 811)
+        let elbows = [CameraPoint(-212, -69, 1040), CameraPoint(212, -69, 1040)]
+        let knees = [CameraPoint(-73, -82, 374), CameraPoint(73, -82, 374)]
+        let swappedShoulders = motion?.exchanged(views, 28, Self.glenohumeral, "shoulder", parent: 0, pivot: chest, in: self) == true
+        let swappedArms = motion?.exchanged(views, 10, elbows, "elbow", parent: 0, pivot: chest, in: self) == true ||
+            motion?.exchanged(views, 12, EndAtlas.wrist, "wrist", parent: 0, pivot: chest, in: self) == true
+        let swappedLegs = motion?.exchanged(views, 16, knees, "knee", parent: 130, pivot: pelvis, in: self) == true ||
+            motion?.exchanged(views, 18, EndAtlas.ankle, "ankle", parent: 130, pivot: pelvis, in: self) == true
         if guides.count < 4 {
             guides = [.zero, .zero, transforms[0].point(0, 1315),
                       transforms[130].point(0, 811, y: -80)]
@@ -80,21 +148,30 @@ extension Rig {
             // between AC and GH, even when the two shoulders overlap.
             let length = simd_length(rest)
             let reliable = simd_dot(request, rest) > 0.32 * length * length
-            let tip = start + (reliable ? simd_normalize(request) * length : rest)
-            let shoulder = tip + socket
+            var tip = start + (reliable ? simd_normalize(request) * length : rest)
             transforms[26 + i] = Bone.link(sc, ac, start, tip, basis: collar, width: 1, scale: 1)
             transforms[28 + i] = Bone.basis(blade, CameraPoint(repeating: 1), pivot: ac, target: tip, scale: 1)
+            if let motion {
+                let hold = strength == .zero || swappedShoulders
+                let clavicle = motion.rotation(26+i, parent: 0, in: self, rate: 3.6, hold: hold)
+                transforms[26+i] = Bone.basis(clavicle, CameraPoint(repeating: 1), pivot: sc, target: start, scale: 1)
+                tip = transforms[26+i].camera(ac, 1)
+                let scapula = motion.rotation(28+i, parent: 26+i, in: self, rate: 5.5, hold: hold)
+                transforms[28+i] = Bone.basis(scapula, CameraPoint(repeating: 1), pivot: ac, target: tip, scale: 1)
+            }
+            let shoulder = transforms[28+i].camera(gh, 1)
             guides[i] = V2(shoulder.x, shoulder.y)
             mergeChain(views, i, name, hand: true, start: shoulder, root: gh,
-                       mid: CameraPoint(sign * 212, -69, 1040), end: EndAtlas.wrist[i])
+                       mid: elbows[i], end: EndAtlas.wrist[i], motion: motion, swapped: swappedArms)
             let hip = CameraPoint(sign * 87, -80, 811)
             mergeChain(views, i, name, hand: false, start: transforms[130].camera(hip, 1),
-                       root: hip, mid: CameraPoint(sign * 73, -82, 374), end: EndAtlas.ankle[i])
+                       root: hip, mid: knees[i], end: EndAtlas.ankle[i], motion: motion, swapped: swappedLegs)
         }
     }
 
     private mutating func mergeChain(_ views: LimbViews, _ i: Int, _ name: String, hand: Bool,
-                                     start: CameraPoint, root: CameraPoint, mid: CameraPoint, end: CameraPoint) {
+                                     start: CameraPoint, root: CameraPoint, mid: CameraPoint, end: CameraPoint,
+                                     motion: LimbMotion?, swapped: Bool) {
         let upper = (hand ? 10 : 16) + i, lower = upper + 2
         let joint = views.confidence(name + (hand ? "elbow" : "knee"))
         let distal = views.confidence(name + (hand ? "wrist" : "ankle"))
@@ -130,15 +207,50 @@ extension Rig {
                                           width: upperSize.x, scale: 1)
         }
 
+        // Rebuild from proximal to distal. Constraining the projected
+        // endpoints independently would open gaps at elbows and wrists.
+        func bridge(_ id: Int, missing: Bool) -> Bool {
+            limbGaps[id-10] = 0
+            guard let motion, missing || swapped, motion.prior.transforms[id].active else { return false }
+            let age = motion.prior.limbGaps[id-10] + motion.dt
+            limbGaps[id-10] = age
+            return age < 0.25
+        }
+        if let motion {
+            let axes = [mid - root, end - mid]
+            for j in 0...1 {
+                let id = upper + 2*j
+                let parent = j == 0 ? (hand ? 28+i : 130) : upper
+                let missing = !transforms[id].active || (j == 0 ? joint : distal) == .zero
+                let hold = bridge(id, missing: missing)
+                guard transforms[parent].active, hold || !missing else {
+                    transforms[id] = Bone()
+                    continue
+                }
+                let rate: Float = hand ? (j == 0 ? 10 : 13) : (j == 0 ? 7.5 : 10)
+                let q = motion.rotation(id, parent: parent, in: self, rate: rate, hold: hold, axis: axes[j])
+                let pivot = j == 0 ? root : mid
+                let base = transforms[parent].camera(pivot, 1)
+                let size = limbs[id-10]
+                transforms[id] = Bone.link(pivot, pivot + axes[j], base, base + q.act(axes[j]) * size.w,
+                                           basis: q, width: size.x, scale: 1)
+            }
+            anchor = transforms[lower].active ? transforms[lower].camera(end, 1) : nil
+        }
+
         let base = (hand ? 30 : 68) + 19 * i
-        guard let source = views.distal(i, hand: hand, quality: distal) else {
+        let observed = views.distal(i, hand: hand, quality: distal)
+        let hold = bridge(upper + 4, missing: observed == nil) && anchor != nil
+        guard let source = hold ? motion?.prior : observed else {
             transforms[upper + 4] = Bone()
             for j in base..<(base + 19) { transforms[j] = Bone() }
             return
         }
         let donor = source.transforms[upper + 4]
         let size = CameraPoint(repeating: limbs[upper - 6].w)
-        let palm = Bone.basis(donor.orientation(1), size, pivot: end,
+        transforms[upper + 4] = donor
+        let q = anchor == nil ? nil : motion?.rotation(upper + 4, parent: lower, in: self, rate: 14, hold: hold)
+        let palm = Bone.basis(q ?? donor.orientation(1), size, pivot: end,
                               target: anchor ?? donor.camera(end, 1), scale: 1)
         transforms[upper + 4] = palm
         var index = base
@@ -148,7 +260,10 @@ extension Rig {
                 let child = source.transforms[index]
                 if child.active && (hand || j > 0) {
                     let pivot = hand ? EndAtlas.hand[i][digit][j] : EndAtlas.mtp[i][digit]
-                    parent = Bone.basis(child.orientation(1), size, pivot: pivot,
+                    transforms[index] = child
+                    let parentID = j == 0 ? upper + 4 : index - 1
+                    let rotation = motion?.rotation(index, parent: parentID, in: self, rate: 19, hold: hold)
+                    parent = Bone.basis(rotation ?? child.orientation(1), size, pivot: pivot,
                                         target: parent.camera(pivot, 1), scale: 1)
                 }
                 transforms[index] = parent

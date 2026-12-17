@@ -29,7 +29,7 @@ final class Application:NSObject,NSApplicationDelegate,NSWindowDelegate {
             let h=min(max(530,space.height*0.9),w*9/16+124)
             let frame=NSRect(x:0,y:0,width:w,height:h)
             let window=NSWindow(contentRect:frame,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
-            window.title="Transparency Mirror 14"
+            window.title="Transparency Mirror 15"
             window.titlebarAppearsTransparent=true
             window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none

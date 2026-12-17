@@ -78,6 +78,9 @@ import ImageIO
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
             checkPairedHead()
+            checkRearTurns()
+            checkAxisContinuity()
+            checkLimbMotion()
             try BrainChecks.main()
             checkCropContinuity()
             checkTurnScan()

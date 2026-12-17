@@ -5,7 +5,7 @@ import simd
 /// A camera can be missing its own face or its shoulders independently.
 struct PairedHead {
     let gape: Float
-    private let rotation: simd_quatf?
+    let rotation: simd_quatf?
 
     func projected(_ offset:Float) -> Self {
         let view=simd_quatf(angle:-offset,axis:CameraPoint(0,1,0))

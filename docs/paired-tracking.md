@@ -4,6 +4,46 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 15
+
+The calibrated mannequin now retains its last chest-centred pose and the
+angular velocities of the head, chest and pelvis. [Session](../Sources/Session.swift)
+updates this history when it selects a new camera sample. Drawing a second
+pane, changing a plate or redrawing a frozen frame consumes no extra time.
+A stall removes that camera's measurements. A fresh single view can keep
+updating the common heading until the second view returns.
+
+[PairedPose](../Sources/PairedPose.swift) predicts shoulder and hip directions
+separately across the ±180° boundary. It tests four possible left/right
+assignments against the recent direction and projected span. A broad,
+nearly face-on baseline carries little information about small turns.
+If the other baseline vanishes there, the filter continues recent motion
+briefly. The accepted side assignment follows each limb to the hand or foot.
+
+[SharedBody](../Sources/SharedBody.swift) limits angular speed and acceleration
+before rebuilding the column. Twist and inclination have separate bounds
+relative to the chest. The neck and trunk have bounded lengths and travel.
+An early profile detection can guide the head if it agrees with the previous
+pose. When a face vanishes, the head moves with the rib cage and gradually
+returns toward neutral. [Limb motion](../Sources/SharedLimbs.swift) carries
+an obscured joint with its parent for up to a quarter second. These are
+kinematic tracking constraints. Neither camera measures internal joint forces.
+
+[The rear turn replay](../Tests/RearTurnChecks.swift) crosses the rear heading
+in both directions, looks over one shoulder, injects incorrect side labels,
+briefly stalls each stream, then returns to the front. It checks the actual
+render transforms in both panes, including every cervical link. Both the
+final direction and the largest motion between frames matter. A smooth
+half-turn in the wrong direction still fails. [The limb replay](../Tests/LimbMotionChecks.swift)
+checks attachment, marker swaps, missed frames and responsive reaches.
+
+[The heading replay](../Tests/AxisContinuityChecks.swift) moves an eleven-frame
+failure across 75 points in a turn, in both directions and with four phone
+placements. It tests swapped labels in both views and collapsed shoulder
+and hip spans separately. A long swap in only one view near exact profile
+can still be ambiguous because that camera sees the joints cross at the
+same position.
+
 ## Mirror 14
 
 [Session](../Sources/Session.swift) aligns the two views on the Mac clock. The slower feed supplies its latest frame. The other offers its current frame and up to two previous frames within 150 ms. Selected frames must be within 100 ms of one another. The selected images, masks and observations stay together. Stale or multiple-person observations cannot supply a shared pose.
