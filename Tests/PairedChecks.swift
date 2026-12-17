@@ -394,7 +394,74 @@ enum PairedChecks {
         precondition(abs(position.x-760)<15,"Phone missed lateral travel")
     }
 
+    // The practice clock keeps advancing even when both cameras repeat
+    // their last image. Only fresh poses can establish stillness.
+    private static func domeAlignment(paired:Bool) {
+        enum Feed {case upright,repeated,empty}
+        let mac=Session()
+        mac.voice=false
+        if paired {mac.togglePhone()} // before .live, so no capture is started
+        let phone=mac.phone
+        mac.transition(.live)
+        phone?.transition(.live)
+        defer {mac.finish();mac.transition(.off)}
+        let front=ScanChecks.fixture(yaw:0,shoulders:142)
+        let side=ScanChecks.fixture(yaw:-Float.pi/2,shoulders:92)
+        func submit(_ time:Double,_ feed:Feed) {
+            func stamp(_ f:PoseFrame,_ t:Double)->PoseFrame {
+                if feed == .empty {return PoseFrame(pixelBuffer:f.pixelBuffer,time:t,personCount:0,joints:[:])}
+                return PoseFrame(pixelBuffer:f.pixelBuffer,time:t,personCount:1,joints:f.joints,
+                                 mask:f.mask,face:f.face,head:f.head,extremities:f.extremities)
+            }
+            phone?.accept(stamp(side,time-0.008))
+            mac.accept(stamp(front,time))
+        }
+        let setup=ProcessInfo.processInfo.systemUptime
+        for n in -72...0 {
+            submit(setup+Double(n)/30,.upright)
+            if paired && n == -55 {mac.calibrate()}
+        }
+        if paired {precondition(mac.calibrated && mac.stanceReading.paired,"Dome setup lost paired fit")}
+        mac.begin(.opening)
+        let start=ProcessInfo.processInfo.systemUptime
+        var tick=0,frame=0,lastTime=setup
+        func drive(_ feed:Feed,seconds:Int)->Float {
+            var gain:Float=0
+            for _ in 0..<(seconds*12) {
+                tick+=1
+                while frame<tick*30/12 {
+                    frame+=1
+                    if feed != .repeated {lastTime=start+Double(frame)/30}
+                    submit(lastTime,feed)
+                }
+                mac.practiceTick(start+Double(tick)/12)
+                gain=mac.exposure.illumination.alignment
+                precondition((0...1).contains(gain))
+                if let phone {
+                    precondition(phone.exposure(using:mac).illumination.alignment==gain,
+                                 "Dome response diverged between paired views")
+                }
+            }
+            return gain
+        }
+        let upright=drive(.upright,seconds:3)
+        if paired {precondition(mac.stanceReading.paired && phone?.exposure(using:mac).rig != nil)}
+        let stale=drive(.repeated,seconds:2)
+        let resumed=drive(.upright,seconds:3)
+        mac.freeze()
+        let frozen=drive(.upright,seconds:2)
+        mac.freeze()
+        let live=drive(.upright,seconds:3)
+        let empty=drive(.empty,seconds:2)
+        print("Dome alignment • paired",paired,"live",upright,resumed,live,"stale/frozen/empty",stale,frozen,empty)
+        precondition(mac.practice?.cue.stage == .widen && min(upright,resumed,live)>0.65,
+                     "A steady live pose failed to open the Dome")
+        precondition(max(stale,frozen,empty)<0.2,"A held or missing pose sustained the Dome")
+    }
+
     static func run() {
+        domeAlignment(paired:false)
+        domeAlignment(paired:true)
         scaleChecks()
         rollChecks()
         rotations(-1,cropped:true)

@@ -332,10 +332,13 @@ final class Session:ObservableObject {
     private var pendingCue=false
     private var practiceTimer:Timer?
     private var tick:Double=0
+    private var pillar=PillarResponse()
     private var priorView:(plate:Plate,visible:Bool,guides:Bool,focus:V2?)?
     var illumination:Illumination {
-        practice?.light(depth:Float(depth)) ?? Illumination(bearing,depth:Float(depth),
+        var light=practice?.light(depth:Float(depth)) ?? Illumination(bearing,depth:Float(depth),
             yaw:Float(pan)*Float.pi/180,pitch:Float(pitch)*Float.pi/180)
+        if running && light.usesPillar {light.alignment=pillar.value}
+        return light
     }
     @Published var spectrum=true
     var scanStatus:ScanStatus? {personal.scanStatus}
@@ -530,6 +533,7 @@ final class Session:ObservableObject {
         if held {freeze()}
         fixed=nil;guides=false;visible=true;plate = .radiant;focus=nil
         practice=Practice(chapter)
+        pillar=PillarResponse()
         tick=ProcessInfo.processInfo.systemUptime
         if !voice {captions=true}
         speak()
@@ -547,6 +551,32 @@ final class Session:ObservableObject {
         if reader==nil {reader=Reader()}
         if reader?.speak(p.cue.text) != true {captions=true}
     }
+    // Measure once on the controlling session. The phone renders the same
+    // response even when its view alone would hide a forward head offset.
+    private func observePillar(_ light:Illumination,_ now:Double,_ dt:Double) {
+        guard running,light.usesPillar else {pillar=PillarResponse();return}
+        func usable(_ m:Match)->Bool {
+            let f=m.frame
+            guard f.personCount==1,m.fit?.bridging==false,(-0.025...0.25).contains(now-f.time) else {return false}
+            let head=f.face != nil || f.head != nil || (f.joints["nose"]?.confidence ?? 0)>0.35
+            return head && ["left_shoulder","right_shoulder"].contains{(f.joints[$0]?.confidence ?? 0)>0.35}
+        }
+        var observation:PillarPose?
+        var stamp=now
+        if !held && fixed==nil && progress==nil && !sweeping {
+            if let pair,let body=lastBody,pair.offset != nil,
+               abs(body.time-max(pair.main.frame.time,pair.side.frame.time))<0.002,
+               usable(pair.main) || usable(pair.side) {
+                observation=body.pillar(light)
+                stamp=body.time
+            } else if let m=match,usable(m),
+                      let rig=candidate(m,controls:self,pose:nil,head:nil,portrait:false) {
+                observation=PillarPose(rig,light)
+                stamp=m.frame.time
+            }
+        }
+        pillar.update(observation,stamp:stamp,now:now,dt:dt)
+    }
     func practiceTick(_ now:Double) {
         let dt=now-tick
         tick=now
@@ -554,11 +584,13 @@ final class Session:ObservableObject {
         let previous=p.index
         // Do not skip ahead when the Mac sleeps or rendering stalls.
         p.advance(min(dt,0.35),speaking:reader?.busy ?? false)
+        observePillar(p.light(depth:Float(depth)),now,dt)
         practice=p
         if previous != p.index {speak()}
     }
     func move(_ delta:Int) {
         guard var p=practice else {return}
+        pillar=PillarResponse()
         p.jump(p.index+delta)
         reader?.stop();practice=p
         tick=ProcessInfo.processInfo.systemUptime
@@ -600,6 +632,7 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        pillar=PillarResponse()
         cancelSweep()
         if front?.sweeping==true {front?.finishSweep("Timing")}
         clearPair()
@@ -1076,6 +1109,7 @@ final class Session:ObservableObject {
         focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
     }
     func reset() {
+        pillar=PillarResponse()
         clearPair()
         cancelSweep()
         phone?.reset()

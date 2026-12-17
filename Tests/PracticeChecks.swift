@@ -72,18 +72,57 @@ enum PracticeChecks {
         let during=atlas.setup(window).0!
         precondition(before.scale==during.scale && before.transforms[1].baseX==during.transforms[1].baseX)
         let lens=CrownLens(during,Framing(view:window,source:window,focus:nil),full)
-        precondition(lens.center.y>window.x*0.5/tan(80*Float.pi/180))
+        precondition(lens.center.y+lens.vault.y>window.x*0.5/tan(80*Float.pi/180))
+        precondition(simd_distance(full.origin([]),CameraPoint(-0.65,-83,1224))<0.01)
+        precondition(Practice(.prayer).light(depth:0.82).origin([])==Illumination().origin([]))
+        let upright=PillarPose(during,full)!
+        precondition(upright.quality>0.99)
+        let crown=lens.center+lens.vault
+        let lamp=full.position(during,Framing(view:window,source:window,focus:nil))
+        let hit=lens.impact(lamp,1)
+        precondition(hit.x==lamp.x && abs(hit.y-crown.y)<0.01 && hit.w==1)
+        precondition(lens.impact(lamp+V4(2*lens.radius,0,0,0),1).w==0)
+        var shifted=during
+        // Same frontal pixels, but 10 cm off in depth. A front-only
+        // comparison of crown and source would reward the displacement.
+        shifted.transforms[1].depth.w+=100
+        let miss=PillarPose(shifted,full)!
+        precondition(miss.quality==0)
+        var response=PillarResponse()
+        for i in 1...96 {
+            let stamp=Double(i)/12
+            response.update(i>36 && i<=60 ? miss:upright,stamp:stamp,now:stamp,dt:1/12)
+            if i==36 || i==96 {precondition(response.value>0.97)}
+            if i==60 {precondition(response.value<0.01)}
+        }
+        // Tilt about the crown so the ray keeps hitting the same point.
+        // Either position is inside the angular tolerance, but moving
+        // back and forth between them should soften the light.
+        var swaying=during
+        for i in 97...132 {
+            swaying.transforms[1]=during.transforms[1].pivoted(crown,i%2==0 ? 0.13:-0.13,.zero)
+            let pose=PillarPose(swaying,full)!
+            precondition(pose.quality>0.99)
+            let stamp=Double(i)/12
+            response.update(pose,stamp:stamp,now:stamp,dt:1/12)
+        }
+        precondition(response.value<0.02)
+        var axis=Practice(.heart)
+        axis.jump(axis.cues.firstIndex{$0.aim == .axial}!)
+        axis.advance(0.5,speaking:false)
+        precondition(axis.light(depth:0.82).usesPillar && axis.light(depth:0.82).direction(during).y>0.99)
         opening.jump(opening.index+1)
         precondition(visibility(opening)==1)
         opening.advance(4,speaking:false)
         precondition(visibility(opening)>0 && visibility(opening)<1)
         opening.advance(6,speaking:false)
-        precondition(visibility(opening)==0)
+        precondition(visibility(opening)==0 && opening.light(depth:0.82).usesPillar)
         for chapter in [Chapter.heart,.prayer] {
             var other=Practice(chapter)
             while !other.complete && other.cue.chapter==chapter {
                 other.advance(other.cue.duration,speaking:true)
                 precondition(visibility(other)==0)
+                if chapter == .prayer {precondition(!other.light(depth:0.82).usesPillar)}
                 other.jump(other.index+1)
             }
         }

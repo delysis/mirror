@@ -142,10 +142,35 @@ The arrows step through the cues. Click the chapter at the left to enter
 at Room, Release, Heart, Opening or Stillness. Breastplate is a separate
 89-second recitation from St Patrick’s Breastplate.
 
-Opening begins with **Dome**. A narrow shaft of light rises from the
-heart to the clear lens at the crown. Over eight seconds, the projected
-cone opens to 160° around the head's upward axis. The lens turns with
-the skull and fades as the next cue, **Open**, surrounds the body.
+Opening begins with **Dome**. Imagine a fine shaft rising straight up
+from the back of the heart. The whole dome of the skull becomes a clear
+lens. The light passes through it and fans out at the crown.
+
+In the live mirror, let your crown settle over the light. As the shaft
+and crown come into line and the head and chest steady, the fan can
+open to 160°. The same alignment brightens the two-way column in **Axis**
+and brings out the returning threads of the fountain in **Surround**.
+Moving away or losing tracking softens the light. Both
+views share the same response. Keep the camera level, since the practice
+uses the camera's vertical. The image is a cue for attention. It doesn't
+measure posture quality. The practice keeps its pace throughout.
+
+In the camera-free atlas the fan opens over eight seconds. The lens
+fades as the next cue, **Open**, surrounds the body.
+
+### Where the light starts
+
+Camera Tech places the light near the midline inside the left atrium.
+In the resting atlas at the default depth, the light is about 9 mm
+forward of the back wall and 18 mm forward of the seventh thoracic
+vertebra. The shaft passes near the pons and midbrain and comes within
+5 mm of the high point of the crown. This straight path is imagined.
+
+The nearest gap between the outer atrium and that vertebra in the atlas
+is about 7.4 mm. For context, a [50-patient MRI study, Figure 1 and
+Table 2](https://pmc.ncbi.nlm.nih.gov/articles/PMC6033656/) reported
+mean minimum gaps of 4.8 and 7.1 mm in two groups of patients with
+atrial fibrillation. A camera fit cannot measure your own heart position.
 
 N toggles local playback of the Alba narration. The captions button hides the words during
 narration. Click a point on the gold progress line to return to a cue.
@@ -155,7 +180,7 @@ Escape or T closes the score and restores your previous plate.
 
 Drag the gold sun up or right for more light. Double-click it to reset.
 The chevron beside it opens the controls. Depth shifts the origin within
-the heart. The default position in the atlas is about 68 mm behind its
+the heart. In manual Radiance the default is about 68 mm behind its
 front surface at that cross-section. The source follows the heart through
 turns, lean and changes to the scanned chest shape. Ahead, Crown, Back,
 Root and Axis follow the body. Aim lets you turn and tilt the beam freely.

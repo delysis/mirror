@@ -221,6 +221,7 @@ struct SharedBody {
     private var headSpeed=CameraPoint.zero
     let time:Double
     func view(phone side:Bool)->Rig {(side ? phone:mac).project(world,plate)}
+    func pillar(_ light:Illumination)->PillarPose? {PillarPose(world,light)}
 
     // Horizontal image equations are x and x cos(phi) - z sin(phi).
     // The two vertical measurements constrain the same height. If a view

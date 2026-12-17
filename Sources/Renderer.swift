@@ -7,14 +7,17 @@ import SwiftUI
 struct Framing {
     let k:Float
     let offset:V2
-    init(view:V2, source:V2, focus:V2?, portrait:Float?=nil, paired:Bool=false, centerX:Float?=nil) {
-        let fit=min(view.x/source.x,view.y/source.y)
+    init(view:V2, source:V2, focus:V2?, portrait:Float?=nil, paired:Bool=false, centerX:Float?=nil,
+         headroom:Float=0) {
+        let height=view.y-(focus==nil ? headroom:0)
+        let fit=min(view.x/source.x,height/source.y)
         guard let focus else {
             // Fill a tall split pane with the sensor's full vertical field.
             // Keep a dead zone in the middle so the crop stays still at rest.
-            let scale=paired ? min(view.y/source.y,fit*2.1):fit
+            let scale=paired ? min(height/source.y,fit*2.1):fit
             k=scale
             var off=(view-source*scale)*0.5
+            off.y=max(off.y,headroom)
             if paired,off.x<0,let centerX {
                 let shift=(centerX-source.x*0.5)*scale
                 let dead=view.x*0.12
@@ -131,6 +134,13 @@ struct Exposure {
         return strokes
     }
 
+    // Reserve the same space throughout Camera Tech. Don't zoom when the
+    // aperture opens or chase a moving crown with the camera crop.
+    private func headroom(_ size:V2)->Float {
+        guard plate == .radiant,illumination.cameraTech else {return 0}
+        return min(size.y*0.18,size.x*0.5/tan(CrownLens.halfAngle)+size.y*0.01)
+    }
+
     func framing(_ size:V2,_ src:V2) -> Framing {
         if !scanning,plate == .head,let rig,rig.transforms[1].active {
             // Include the depth component, so nodding cannot shrink the
@@ -141,7 +151,9 @@ struct Exposure {
             return Framing(view:size,source:src,focus:rig.projected(center),
                            portrait:max(12,length*215))
         }
-        return Framing(view:size,source:src,focus:scanning ? nil:focus,paired:paired,centerX:rig.map{$0.pixel($0.transforms[0],0,1315).x})
+        return Framing(view:size,source:src,focus:scanning ? nil:focus,paired:paired,
+                       centerX:rig.map{$0.pixel($0.transforms[0],0,1315).x},
+                       headroom:frame != nil && !scanning ? headroom(size):0)
     }
 
     func setup(_ size: V2) -> (Rig?, V2) {
@@ -152,12 +164,12 @@ struct Exposure {
         var k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
         let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
         var origin=size*0.5 - V2(0,(1315-center)*k)
-        if plate == .radiant && illumination.reserveDomeSpace {
+        if plate == .radiant && illumination.cameraTech {
             // Frame the camera-free score once, with room for both outer
             // rays. Keep the feet anchored, even on very wide displays.
             let floor=center-height/2
-            let room=min(size.y*0.18,size.x*0.5/tan(CrownLens.halfAngle)+size.y*0.01)
-            let fit=(size.y-room)/(CrownLens.focusZ-floor)
+            let room=headroom(size)
+            let fit=(size.y-room)/(CrownLens.summit.z-floor)
             if fit<k {
                 k=fit
                 origin.y=size.y-(1315-floor)*k
@@ -178,7 +190,7 @@ private struct Uniforms {
     var beam,field,practice,axis:V4
     var leftReach,rightReach,perspective,coverReach:V4
     var verticalLens,aperture:V2
-    var dome:V4
+    var dome,pillar:V4
 }
 
 private struct Atlas {
@@ -344,8 +356,12 @@ final class Renderer {
         var lamp=rig.map{light.position($0,layout)} ?? V4.zero
         let power:Float=e.plate == .radiant && heart.active && !e.scanning ? e.power*light.strength:0
         lamp.w=power
-        let crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
-        let root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
+        var crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
+        var root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
+        if light.usesPillar {
+            crown.x=lamp.x
+            root.x=lamp.x
+        }
         func cover(_ i:Int)->V2 {
             guard let rig else {return .one}
             let residual=V2(rig.reach[i].x,rig.reach[i].y)
@@ -372,7 +388,8 @@ final class Renderer {
                        perspective:rig?.perspective ?? .zero,coverReach:V4(left.x,left.y,right.x,right.y),
                        verticalLens:rig?.verticalLens ?? V2(0,1),
                        aperture:V2(lens.radius,lens.visibility),
-                       dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y))
+                       dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y),
+                       pillar:lens.impact(lamp,light.alignment))
         if e.pinned,let markers=rig?.guides,markers.count==4 {
             u.controls.z=1
             u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)

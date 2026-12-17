@@ -77,28 +77,32 @@ import ImageIO
     /// Measure the emergent cone in the final mirrored image, independent
     /// of the renderer's lens uniforms. Use blank synthetic camera planes.
     static func domeChecks(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
-        let views:[(String,Int,Int,Float,Float,Float)]=[
-            ("front",1280,960,1.32,0,0),("profile",1280,960,1.32,.pi/2,0),
-            ("close",810,840,1.96,0,0),("tilted",960,840,1.15,-0.8,0.28)
+        let views:[(String,Int,Int,Float,Float)]=[
+            ("front",1280,960,1.32,0),("profile",1280,960,1.32,.pi/2),
+            ("close",810,840,2.12,0),("oblique",960,840,1.15,-0.8)
         ]
-        for (name,w,h,k,yaw,roll) in views {
+        for (name,w,h,k,yaw) in views {
             // A narrow feed leaves side margins. The outgoing light must
             // pass through both the silhouette and the image boundary.
-            let width=name=="tilted" ? 420:w
+            let width=name=="oblique" ? 420:w
             let buffer=ScanChecks.buffer(width,h,kCVPixelFormatType_32BGRA)
             precondition(CVPixelBufferLockBaseAddress(buffer,[])==0)
             memset(CVPixelBufferGetBaseAddress(buffer)!,12,CVPixelBufferGetBytesPerRow(buffer)*h)
             CVPixelBufferUnlockBaseAddress(buffer,[])
             let frame=PoseFrame(pixelBuffer:buffer,time:0,personCount:1,joints:[:])
-            let right=V2(cos(roll),sin(roll)),up=V2(right.y,-right.x)
+            let right=V2(1,0),up=V2(0,-1)
             let origin=V2(Float(width)*0.5,Float(h)*(name=="close" ? 0.82:0.75))
             let pose=Projection(origin:origin,right:k*right,down:(-k)*up)
             var model=Rig(pose,map:nil,trim:Trim(),plate:.radiant,idle:true,yaw:yaw)
-            if name=="tilted" {
+            if name=="oblique" {
                 model.transforms[1].side.z=0.78
                 model.finishSurfaces(.radiant)
             }
             var e=Exposure(frame:frame,rig:model,plate:.radiant,look:.cast,idle:false)
+            let size=V2(Float(w),Float(h)),src=V2(Float(width),Float(h))
+            e.paired=name=="oblique"
+            e.illumination=Practice(.room).light(depth:0.82)
+            let initial=e.framing(size,src)
             var step=Practice(.opening)
             step.advance(4,speaking:false)
             e.illumination=step.light(depth:0.82)
@@ -106,8 +110,16 @@ import ImageIO
             step.advance(5,speaking:false)
             e.illumination=step.light(depth:0.82)
             let pixels=try draw("dome-"+name,e,w,h)
-            let lift:Float=name=="tilted" ? 0.78:1
-            let focus=model.pixel(model.transforms[1],-0.65,1518+38*lift,y:-79)+V2(Float(w-width)*0.5,0)
+            let lift:Float=name=="oblique" ? 0.78:1
+            let tip=model.pixel(model.transforms[1],-0.65,1518+120*lift,y:-79)
+            let heart=model.pixel(model.transforms[2],-0.65,1224,y:-83)
+            let layout=e.framing(size,src)
+            precondition(initial.k==layout.k && initial.offset==layout.offset)
+            let focus=layout.offset+layout.k*V2(heart.x,tip.y)
+            precondition(focus.y>size.x*0.5/tan(80*Float.pi/180))
+            e.illumination.alignment=0
+            let moving=name=="front" ? try draw("dome-moving",e,w,h):nil
+            e.illumination.alignment=1
             func sample(_ image:[UInt32],_ delta:V2)->UInt32 {
                 let p=focus+delta
                 let x=w-1-Int(p.x),y=Int(p.y)
@@ -119,7 +131,7 @@ import ImageIO
                     for i in stride(from:356,through:start*4,by:-1) {
                         let angle=Float(i)*Float.pi/720
                         let ray=up*cos(angle)+right*(sign*sin(angle))
-                        let r=sample(image,ray*280)>>16 & 255
+                        let r=sample(image,ray*(name=="close" ? 200:280))>>16 & 255
                         if r>75 {return Float(i)/4}
                     }
                     return 0
@@ -128,10 +140,11 @@ import ImageIO
                 print("Dome",name,sign,degrees)
                 precondition(abs(degrees-80)<1.5)
                 if let half {precondition(abs(edge(half,30)-41)<3)}
+                if let moving {precondition(edge(moving,30)==0)}
             }
             // A clear, cool specular edge should track the top of the
             // cranium even when the height above the eyes is corrected.
-            let crown=sample(pixels,up*(k*82*lift))
+            let crown=sample(pixels,V2((tip.x-heart.x)*layout.k,0))
             precondition(crown & 255 > 205)
             if name=="front" {
                 step.toggle()
@@ -256,7 +269,11 @@ import ImageIO
             p.jump(p.index+1)
             p.advance(15,speaking:false)
             e.illumination=p.light(depth:0.82)
-            try save("surround",e,860,1060)
+            let surround=try save("surround",e,860,1060)
+            e.illumination.alignment=0
+            let soft=try save(nil,e,860,1060)
+            precondition(zip(surround,soft).filter{$0 != $1}.count>1500)
+            e.illumination.alignment=1
             e.plate = .breath
             e.excursion = -0.75
             let a=try save("exhale",e,710,750)

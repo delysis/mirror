@@ -11,7 +11,7 @@ struct View {
     float4 beam, field, practice, axis;
     float4 leftReach, rightReach, perspective, coverReach;
     float2 verticalLens, aperture;
-    float4 dome;
+    float4 dome, pillar;
 };
 struct Surface {
     float4 pos [[position]];
@@ -432,36 +432,38 @@ float3 throughDome(float3 rgb, float2 p, constant View &v) {
     float3 amber=float3(1.,.715,.32),sun=float3(1.,.94,.76),ice=float3(.66,.93,1.);
     float3 light=0.;
 
-    // A sheaf of parallel light from the moving heart to the lens.
-    float2 axis=v.dome.xy-v.lamp.xy;
-    float along=dot(p-v.lamp.xy,axis)/max(1.,dot(axis,axis));
-    float off=length(fromLens-axis*(along-1.))/radius;
-    float strand=exp(-off*off*650.)+.3*exp(-powr(abs(off-.077)*63.,2.));
-    float column=smoothstep(0.,.28,along)*(1.-smoothstep(.995,1.025,along));
-    light+=column*(sun*strand*1.4+amber*.66*exp(-off*off*31.));
-    float r=length(q);
-    light+=sun*1.60*exp(-r*r/(.023*radius*radius));
+    // The pencil runs straight through the clear dome to its outer surface.
+    float2 incident=p-v.pillar.xy;
+    float along=(v.lamp.y-p.y)/max(1.,v.lamp.y-v.pillar.y);
+    float off=abs(incident.x)/radius;
+    float strand=exp(-off*off*1100.)+.32*exp(-powr(abs(off-.055)*77.,2.));
+    float response=v.pillar.z, contact=v.pillar.w;
+    float column=smoothstep(0.,.28,along)*(1.-smoothstep(mix(.51,.994,contact),1.013,along));
+    light+=column*(sun*strand*1.52+amber*.69*exp(-off*off*54.));
+    float r=length(incident);
+    float energy=contact*mix(.15,1.,response);
+    light+=sun*energy*1.78*exp(-r*r/(.023*radius*radius));
 
-    if(q.y>-.18*height) {
+    if(q.y>-.18*height || incident.y<0.) {
         // The emergent fan opens from the incident shaft to ±80°.
-        float angle=atan2(q.x,max(.001,q.y));
-        float limit=mix(.04,v.field.w,v.field.y);
+        float angle=atan2(incident.x,max(.001,-incident.y));
+        float opening=v.field.y*mix(.19,1.,response);
+        float limit=mix(.04,v.field.w,opening);
         float gap=limit-abs(angle);
-        float softness=mix(.05,.017,smoothstep(.8,1.,v.field.y));
+        float softness=mix(.05,.017,smoothstep(.8,1.,opening));
         float clip=smoothstep(-softness,softness,gap);
         float feather=exp(-abs(gap)*14.);
         float boundary=exp(-abs(gap)*min(5.5/softness,r*.95));
         float2 local=q/float2(radius,height);
         float rho=length(local);
-        float outside=smoothstep(.92,1.05,rho);
         // The broad shafts open out. Keep fine filaments at fixed
         // angles so they cannot strobe at the practice clock's 12 Hz.
         float a=angle/mix(.38,1.,v.field.y);
         float rays=powr(.5+.5*cos(20.*a+1.26*sin(7.*a)),3.);
         float silk=powr(.5+.5*cos(53.*angle+1.32*sin(16.*angle)),8.)*smoothstep(38.,128.,r);
         float fine=powr(.5+.5*cos(139.*angle+1.8*sin(27.*angle)),9.)*smoothstep(160.,410.,r);
-        float fall=exp(-max(0.,r-radius)/max(4.3*radius,.43*v.dims.y));
-        float cone=smoothstep(0.,.09,local.y)*fall*mix(.35,1.,outside);
+        float fall=exp(-r/max(5.8*radius,.6*v.dims.y));
+        float cone=energy*smoothstep(0.,.06,-incident.y/height)*fall;
         float shine=exp(-abs(rho-1.055)*2.6);
         light+=cone*clip*(sun*(.43+.95*silk)*shine+.10*ice*powr(rays,3.));
         light+=cone*(amber*(clip*(.39+.38*rays+.24*silk)+.21*feather)
@@ -480,8 +482,8 @@ float3 throughDome(float3 rgb, float2 p, constant View &v) {
         float refl=exp(-abs(rho-.912)*78.);
         float inner=length((local-float2(.03,-.09))*float2(1.05,1.1));
         float crescent=exp(-abs(inner-1.)*48.)*smoothstep(.15,.82,local.y);
-        float caustic=exp(-abs(rho-.96)*100.)*smoothstep(.12,.94,rays);
-        light+=ice*seat*(.32*crescent+1.15*caustic*clip);
+        float caustic=exp(-abs(rho-.96)*100.)*smoothstep(.12,.94,.5+.5*cos(26.*local.x));
+        light+=ice*seat*(.32*crescent+1.15*caustic*energy);
         float glint=exp(-powr(abs(local.x-.52)*3.4,2.))+
                     .7*exp(-powr(abs(local.x+.78)*6.,2.));
         light+=seat*(ice*(1.89*rim+.81*fresnel+.11*refl)+
@@ -685,7 +687,7 @@ fragment float4 composite(float4 position [[position]],
             float column=axialLight(dir,(v.axis.zw-v.lamp.xy)/mm);
             if(p.y<v.lamp.y && v.aperture.y<1.)
                 column=mix(axialLight(dir,(v.axis.xy-v.lamp.xy)/mm),column,v.aperture.y);
-            radiance+=float3(.87,.88,.60)*v.field.x*column*.29;
+            radiance+=float3(.87,.88,.60)*v.field.x*column*mix(.085,.29,v.pillar.z);
         }
         if(v.field.z>0) {
             float open=v.field.z;
@@ -701,8 +703,11 @@ fragment float4 composite(float4 position [[position]],
             float inner=length(float2((distance-.162*open)/(.029+.168*open),y/(.56+.373*open)));
             float returnLight=exp(-70.*(inner-1.)*(inner-1.));
             float threads=powr(.5+.5*cos(79.*loop+3.*y),4.);
-            radiance+=open*(jade*.24*envelope+float3(.67,.89,.73)*silk*(.082+.039*threads)
-                         +float3(.75,.80,.49)*.075*returnLight);
+            // Keep a dim outline to follow. The fine return current appears
+            // as the same axis that opened the lens comes to rest.
+            radiance+=open*(jade*mix(.09,.24,v.pillar.z)*envelope
+                         +v.pillar.z*(float3(.67,.89,.73)*silk*(.082+.039*threads)
+                         +float3(.75,.80,.49)*.075*returnLight));
         }
         // Attenuate toward the edge of the real silhouette, but allow the
         // optical bloom to scatter into the space immediately around it.
