@@ -15,6 +15,8 @@ struct Trunk {
     var spineLength: Float
     var depth: [Float?]
     var support: Float
+    var levelObserved=false
+    var spatialLevel:Float?
     var pelvicRock:Float? = nil
     var pelvicDepth:Float? = nil
     var pairedChest:simd_quatf? = nil
@@ -34,6 +36,7 @@ struct Motion {
     private var lastDepth:Double = -.infinity
     private var hipDirection:Float?
     private var directionTime:Double = -.infinity
+    private var spatialLift:(time:Double,angle:Float,confirmed:Bool)?
 
     private var belt:TurnTracker.GarmentTexture?
     private var beltTime:Double = -.infinity
@@ -123,7 +126,8 @@ struct Motion {
 
     mutating func update(_ map:PoseMap,_ p:Projection,yaw:Float,time t:Double,mask:Silhouette?,
                          shape:ScanShape?,spatial:SpatialPose?,raw:[String:Landmark],source:PoseFrame?=nil,
-                         pairedYaw:Float?=nil,pairedHip:Float?=nil,pairedRoll:Float?=nil) -> Trunk {
+                         pairedYaw:Float?=nil,pairedHip:Float?=nil,pairedRoll:Float?=nil,
+                         liveLandmarks:Bool=false) -> Trunk {
         let frame=map.frameSize, k=simd_length(p.right), width=max(1,k*320)
         let u=unit(p.right),v=perpendicular(u)
         let dt=t-time
@@ -148,7 +152,7 @@ struct Motion {
             guard s.quality>0.15,t-s.time >= -0.01,t-s.time<0.28,
                   simd_distance(s.shoulders,p.origin)<width*0.32,
                   (0.57...1.65).contains(s.span/width),s.length.isFinite,
-                  s.pitch.isFinite,s.torsoYaw.isFinite,s.pelvisYaw.isFinite else {return nil}
+                  s.pitch.isFinite,s.torsoYaw.isFinite,s.pelvisYaw.isFinite,s.pelvisRoll.isFinite else {return nil}
             return s
         }
         let quality=clipped(evidence?.quality ?? 0,0,1)
@@ -190,6 +194,9 @@ struct Motion {
                 } else {projected=0}
             }
         }
+        let levelObserved=liveLandmarks && abs(yaw)<0.68 && confidence==1 &&
+            (0.25...0.92).contains(projected ?? 0) && abs(hipRoll)<0.61
+        var spatialLevel:Float?
         var garment:Float?
         if let projected,confidence==1 {
             let square=evidence.map{abs($0.pelvisYaw)<0.14} ?? (abs(yaw)<0.15 && abs(nearHip)<0.18)
@@ -269,7 +276,26 @@ struct Motion {
             let turnWeight=consistent ? 0.64*certainty:0.13*certainty
             heading += clipped(s.torsoYaw-yaw,-0.54,0.54)*turnWeight
             hipYaw += (s.pelvisYaw-hipYaw)*min(0.94,certainty*1.05)
-            hipRoll += clipped(s.pelvisRoll-hipRoll,-0.24,0.24)*certainty*0.23
+            // A nearly horizontal 2D pair can be a detector default, even
+            // through a sustained lift. Let independent, fresh 3D samples
+            // override that default, never a reprojected copy of one frame.
+            var weight:Float=certainty*0.23
+            if levelObserved {
+                if abs(s.pelvisRoll)<0.035 {weight=0}
+                if abs(hipRoll)<0.052, (0.060...0.48).contains(abs(s.pelvisRoll)),
+                   abs(s.pelvisYaw)<0.50,abs(s.torsoYaw)<0.55,quality>0.55,
+                   simd_distance(s.hips,center)<width*0.17,t-s.time<0.16 {
+                    let last=spatialLift
+                    if s.time != last?.time {
+                        let consistent=last.map {s.time>$0.time && s.time-$0.time<0.24 &&
+                            s.pelvisRoll*$0.angle>0 && abs(s.pelvisRoll-$0.angle)<0.10} ?? false
+                        spatialLift=(s.time,s.pelvisRoll,consistent)
+                    }
+                    weight=spatialLift?.confirmed==true ? min(0.96,certainty):0
+                    if weight>0 {spatialLevel=hipRoll+(s.pelvisRoll-hipRoll)*weight}
+                } else {spatialLift=nil}
+            } else {spatialLift=nil}
+            hipRoll=spatialLevel ?? (hipRoll+clipped(s.pelvisRoll-hipRoll,-0.24,0.24)*weight)
             pitch=clipped(s.pitch,-1.08,1.08)*min(1,certainty*1.35)
             let lateral=simd_dot(s.spine-(s.shoulders+s.hips)*0.5,axis)/width
             if abs(lateral)<0.19 {waist += (lateral-waist)*certainty*0.57}
@@ -325,7 +351,8 @@ struct Motion {
         if let pairedYaw {heading=pairedYaw}
         var state=Trunk(center:center,chestRoll:roll,chestYaw:heading,pitch:pitch,
                         hipRoll:hipRoll,hipYaw:pairedHip ?? clipped(hipYaw,-1.49,1.49),hipScale:size,
-                        waist:waist,spineLength:fittedLength*width,depth:depth,support:confidence)
+                        waist:waist,spineLength:fittedLength*width,depth:depth,support:confidence,
+                        levelObserved:levelObserved,spatialLevel:spatialLevel)
         let posture=Bone.rotation(roll,heading,pitch)
         for i in 0...1 {
             let side=i==0 ? "right_":"left_",sign:Float=i==0 ? -1:1

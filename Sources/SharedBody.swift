@@ -36,6 +36,8 @@ struct SharedBody {
         let k:Float
         let reach:[V4]
         var origin:CameraPoint
+        var headZoom:Float=1
+        var faceTime:Double?
         init(_ rig:Rig,angle:Float) {
             k=rig.scale
             reach=rig.reach
@@ -54,8 +56,65 @@ struct SharedBody {
             let model=body.transforms[1].camera(SharedBody.eye,1)
             origin=view.transforms[1].camera(SharedBody.eye,k)-rotation.act(model)*k
         }
-        func project(_ body:Rig)->Rig {
+        // A close face and the shoulder plane are at different ranges.
+        // Only accept a larger apparent eye span when the face rectangle
+        // corroborates it. A profile, jaw opening or a single bad landmark
+        // cannot independently resize the shared skeleton.
+        mutating func focus(_ frame:PoseFrame,body:Rig,breadth:Float,trim:Trim,prior:Lens?,dt:Float) {
+            var gain:Float=1
+            if let f=frame.face,let box=frame.head,abs(f.yaw)<0.65,abs(f.pitch)<0.45,
+               box.center.y>0.5*box.size.y,box.center.y+0.5*box.size.y<Float(frame.height) {
+                let scale=k/Float(trim.width)
+                let eyes=simd_distance(f.leftEye,f.rightEye)/(60.84*breadth*scale*cos(f.yaw))
+                let extent=box.size.y/(152*scale)
+                if (0.8...1.55).contains(eyes),abs(eyes-extent)<0.15 {
+                    // At a distance, keep the exact weak-perspective map.
+                    let near=clipped((box.size.y/Float(frame.height)-0.12)/0.08,0,1)
+                    gain=1+clipped(eyes-1,0,0.36)*near
+                    faceTime=frame.time
+                }
+            }
+            // The pose detector can keep both eyes through a brief gap in
+            // dense landmarks. Carry the last verified lens ratio only.
+            if frame.face==nil,let prior,let t=prior.faceTime,(0...0.36).contains(frame.time-t),
+               let l=frame.joints["left_eye"],let r=frame.joints["right_eye"],
+               min(l.confidence,r.confidence)>0.4,l.x>r.x {
+                headZoom=prior.headZoom
+                faceTime=t
+                return
+            }
+            let previous=prior?.headZoom ?? 1
+            headZoom=previous+(gain-previous)*(1-exp(-dt/0.09))
+            // An arm lift can move the inferred sternum down in a chest
+            // crop. Recenter this lens only by the vertical residual common
+            // to the observed shoulder pair and the eyes, never one alone.
+            guard gain>1,let face=frame.face,trim.y==0 else {return}
+            let axes=BodyAxes(frame)
+            guard axes.hip.middle==nil,axes.chest.quality>0.4,let center=axes.chest.middle else {return}
+            func y(_ index:Int,_ p:CameraPoint)->Float {
+                rotation.act(body.transforms[index].camera(p,1)).y*k+origin.y
+            }
+            let joint=y(1,Rig.discs[0])
+            let eyes=joint+(y(1,SharedBody.eye)-joint)*headZoom
+            let sockets=(y(28,Rig.glenohumeral[0])+y(29,Rig.glenohumeral[1]))*0.5
+            let a=(face.leftEye.y+face.rightEye.y)*0.5-eyes,b=center.y-sockets
+            if a*b>0 {origin.y += copysign(min(abs(a),abs(b),14*k),a)*min(1,(headZoom-1)/0.08)}
+        }
+        func project(_ body:Rig,_ plate:Plate)->Rig {
             var rig=body.converted(to:k,rotation:rotation,translation:origin)
+            if headZoom>1.001,rig.transforms[1].active {
+                let top=Rig.discs[0]
+                let pivot=rig.transforms[1].point(top.x,top.z,y:top.y)
+                // Project the skull and hinged jaw together about C1.
+                // World dimensions and the other lens remain unchanged.
+                for i in [1,25] {
+                    let b=rig.transforms[i]
+                    var projected=b.pivoted(pivot,0,.zero,headZoom)
+                    projected.side.z=b.side.z
+                    rig.transforms[i]=projected
+                }
+            }
+            rig.finishSurfaces(plate)
             let bones=rig.transforms
             func image(_ i:Int,_ p:CameraPoint)->V2 {bones[i].point(p.x,p.z,y:p.y)}
             rig.guides=[image(28,Rig.glenohumeral[0]),image(29,Rig.glenohumeral[1]),
@@ -82,12 +141,13 @@ struct SharedBody {
     }
 
     private let world:Rig
+    private let plate:Plate
     private let mac,phone:Lens
     private var chestSpeed=CameraPoint.zero
     private var hipSpeed=CameraPoint.zero
     private var headSpeed=CameraPoint.zero
     let time:Double
-    func view(phone side:Bool)->Rig {(side ? phone:mac).project(world)}
+    func view(phone side:Bool)->Rig {(side ? phone:mac).project(world,plate)}
 
     // Horizontal image equations are x and x cos(phi) - z sin(phi).
     // The two vertical measurements constrain the same height. If a view
@@ -171,6 +231,7 @@ struct SharedBody {
         guard abs(sin(offset))>0.70,main.scale>0.01,side.scale>0.01,
               main.transforms[0].active,side.transforms[0].active else {return nil}
         var left=Lens(main,angle:0),right=Lens(side,angle:offset)
+        self.plate=plate
         let stamp=max(front.time,other.time)
         let elapsed=stamp-(previous?.time ?? stamp)
         let old=elapsed >= -0.1 && elapsed<0.65 ? previous?.world:nil
@@ -226,6 +287,7 @@ struct SharedBody {
         let useB=sb.active && (other.face != nil || other.head != nil || other.joints["left_eye"] != nil)
         let best=useA || (!useB && sa.active) ? sa:sb
         let neckBase=thorax.camera(Rig.discs[7],1)
+        let breadth=1+0.30*(clipped((shape?.headWidth ?? 174.0/320)*320/174,0.86,1.14)-1)
         var top=thorax.camera(Rig.discs[0],1),headQ=chestQ
         if best.active || old?.transforms[1].active==true {
             let lastHead=old.flatMap { $0.transforms[1].active ? $0.transforms[1].orientation(1):nil }
@@ -253,9 +315,8 @@ struct SharedBody {
                 headQ=Self.joint(chestQ,next,twist:1.57,bend:1.06)
             }
             let k=headFactor/Float(trim.width)
-            let breadth=clipped((shape?.headWidth ?? 174.0/320)*320/174,0.86,1.14)
             let depth=clipped((shape?.headDepth ?? 218.0/320)*320/218,0.78,1.22)
-            let size=CameraPoint(1+0.30*(breadth-1),1+0.56*(depth-1),1)*k
+            let size=CameraPoint(breadth,1+0.56*(depth-1),1)*k
             let wa=useA ? qa:0,wb=useB ? qb:0
             var neck=Rig.discs[0]-Rig.discs[7]
             if wa+wb>0 && credible {
@@ -300,7 +361,12 @@ struct SharedBody {
         }
         model.transforms[24]=model.transforms[109]
         model.mergeLimbs(a,b,offset:offset,front:front,side:other,previous:old,dt:max(0,Float(elapsed)))
-        model.finishSurfaces(plate)
+        if frontBody && model.transforms[1].active {
+            left.focus(front,body:model,breadth:breadth,trim:trim,prior:old==nil ? nil:previous?.mac,dt:dt)
+        }
+        if sideBody && model.transforms[1].active {
+            right.focus(other,body:model,breadth:breadth,trim:trim,prior:old==nil ? nil:previous?.phone,dt:dt)
+        }
         if !frontBody && useA {left.registerEyes(main,model)}
         if !sideBody && useB {right.registerEyes(side,model)}
         self.mac=left

@@ -80,6 +80,7 @@ private struct GuideStrip:View {
             cell("Head",angle(reading.head))
             cell("Chest",angle(reading.chest))
             cell("Hips",angle(reading.hips))
+                .help("Hip turn relative to this camera • Level and Rock appear in the standing check")
             if reading.linked {
                 Image(systemName:"link").foregroundStyle(patina)
                     .accessibilityLabel("Shared 3D pose")
@@ -432,7 +433,7 @@ private struct StandingBar:View {
                  "Next standing cue • →"){index=(index+1)%cues.count}
                 .keyboardShortcut(.rightArrow,modifiers:[])
             Divider().frame(height:30)
-            measure("Level",reading.level,"Higher hip • Uses the clearest available view",level:true)
+            measure("Level",reading.level,"Higher hip • Face the camera with both hips visible",level:true)
             if s.dual {
                 measure(reading.relative ? "Δ Lean":"Lean",reading.lean,"Shoulder over hip in profile • Positive is forward • Δ from scan")
                 measure(reading.relative ? "Δ Head":"Head",reading.head,"Ear over shoulder in profile • Positive is forward • Δ from scan")
@@ -443,8 +444,10 @@ private struct StandingBar:View {
                         .foregroundStyle(reading.shift==nil ? boneWhite.opacity(0.46):patina)
                 }.frame(width:60,alignment:.leading)
                     .help("Hips relative to shoulders • Positive is forward • Percent of shoulder span since scan")
-                measure("Δ Rock",reading.rock,"Estimated change from the back outline or waistband since scan • Positive is front down")
             }
+            measure("Δ Rock",reading.rock,s.dual
+                    ? "Estimated change from the back outline or waistband since scan • Positive is front down"
+                    : "Complete the full scan and return to the same side view • Estimated change since scan • Positive is front down")
             Tool("xmark","Close standing check • D"){s.stance=false}
         }.padding(.horizontal,16).frame(height:62).background(midnight)
     }

@@ -214,8 +214,14 @@ struct HeadEnvelope {
             let h=simd_dot(narrow-edge,normal)
             guard h>width*1.10,h<width*1.83 else {return nil}
             let approximate=fit.head.map{$0.size.y < 0.83*width} ?? true
-            let incomplete=fit.face == nil || approximate
             let line=clipped(h*0.511-above,-width*0.085,width*0.105)
+            // Losing the dense face alone does not invalidate the body eyes.
+            // While both still agree with the outline, keep the same optical
+            // scale instead of measuring jaw height from a hand or a collar.
+            let reliableEyes=fit.face == nil && p.joint("left_eye",0.55) != nil &&
+                p.joint("right_eye",0.55) != nil && abs(orbitalWidth-width)<0.16*orbitalWidth &&
+                (0.43...0.75).contains(orbitalWidth/span) && abs(line)<0.08*width
+            let incomplete = !reliableEyes && (fit.face == nil || approximate)
             let center=mid+normal*(line*0.89)
             let eyesToChin=clipped(simd_dot(narrow-center,normal)-0.024*width,width*0.55,width*0.715)
             let jaw=center+normal*eyesToChin+axis*clipped(simd_dot(narrow-center,axis),-0.08*width,0.08*width)
@@ -357,7 +363,9 @@ struct Rig {
                 let span=simd_distance(l,r)/(60.84*cos(angle))
                 axis=unit(l-r)
                 eyes=(l+r)*0.5
-                k=clipped(span*0.84+scale*0.16,0.85*scale,1.40*scale)
+                // When the outline independently confirmed the body eyes,
+                // the box expiring must not change their scale a second time.
+                k=clipped(m.envelope == nil ? span*0.84+scale*0.16:span,0.85*scale,1.40*scale)
             } else {
                 axis=u
                 k=clipped(box.size.y/153,0.81*scale,1.45*scale)
@@ -368,7 +376,8 @@ struct Rig {
             eyes=(l+r)*0.5
             angle=trunkAngle
             pitch=0
-            k=clipped(simd_distance(l,r)/(60.84*max(0.45,cos(angle))),0.72*scale,1.24*scale)
+            let limit:Float=m.envelope == nil ? 1.24:1.40
+            k=clipped(simd_distance(l,r)/(60.84*max(0.45,cos(angle))),0.72*scale,limit*scale)
         } else {
             // No landmark fit on this frame. Keep a restrained skull on the
             // cervical axis if a head is visible in the segmentation.

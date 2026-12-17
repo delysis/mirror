@@ -58,6 +58,8 @@ struct Exposure {
     var excursion:Float=0
     var paired=false
     var profileTravel:Float?
+    var showLevel=false
+    var showRock=false
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -83,11 +85,13 @@ struct Exposure {
             }
             if plate != .head {
                 let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:f.joints)
-                if paired,plate.showsLimbs,b[130].active {
+                if plate.showsLimbs,b[130].active {
                     // Two projected axes make translation and rock legible
                     // even when both hip sockets coincide in profile.
                     let hip=b[130]
-                    line(hip.point(-87,811,y:-80),hip.point(87,811,y:-80),0)
+                    if paired || showLevel {
+                        line(hip.point(-87,811,y:-80),hip.point(87,811,y:-80),0)
+                    }
                     let from=hip.point(0,848,y:-154),to=hip.point(0,848,y:1)
                     if let travel=profileTravel,simd_length(from-to)>rig.scale*105 {
                         // Dashed neutral axis follows the shoulder frame,
@@ -99,7 +103,11 @@ struct Exposure {
                         let tick=V2(0,25*rig.scale)
                         line(neutral-tick,neutral+tick,3)
                         line(from,to,4)
-                    } else {line(from,to,0)}
+                    } else if showRock {
+                        let mid=(from+to)*0.5,half=V2(simd_distance(from,to)*0.5,0)
+                        line(mid-half,mid+half,3)
+                        line(from,to,4)
+                    } else if paired {line(from,to,0)}
                 }
                 for i in 0...1 {
                     let name=i==0 ? "right_":"left_"

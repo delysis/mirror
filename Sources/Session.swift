@@ -222,7 +222,7 @@ final class Session:ObservableObject {
         // A close crop can still supply face evidence when neither body
         // detector reports a skeleton.
         let head=PairedHead.solve(f.face,g.face,offset:fusion.offset)
-        if let tracked=a.fit,let sideFit=b.fit,let body=a.trunk,
+        if let tracked=a.fit,let sideFit=b.fit,var body=a.trunk,
            f.personCount==1,g.personCount==1 {
             let widths=V2(simd_length(tracked.projection.right),simd_length(sideFit.projection.right))*320
             let hipRatio=shape?.hipSpan ?? 174.0/320
@@ -231,7 +231,13 @@ final class Session:ObservableObject {
                 extra=room.rig.evidence(time:f.time,primary:role,
                     ratio:shape?.torsoLength ?? torsoRatio ?? 503.0/320,hipRatio:hipRatio)
             }
-            fusion.update(BodyAxes(f),BodyAxes(g),widths:widths,hipRatio:hipRatio,body:body,extra:extra,head:head)
+            // Use the selected side frame, which can precede the newest
+            // phone frame. A valid contour does not require a second copy
+            // of the hip or shoulder from the standing check.
+            body.pelvicRock=b.trunk?.pelvicRock
+            fusion.update(BodyAxes(f,spatialLevel:body.spatialLevel),
+                          BodyAxes(g,spatialLevel:b.trunk?.spatialLevel),
+                          widths:widths,hipRatio:hipRatio,body:body,extra:extra,head:head)
             pose=fusion.current(max(f.time,g.time))
         }
         snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head,previous:lastBody)
@@ -250,6 +256,18 @@ final class Session:ObservableObject {
         contour=HipContour()
         measuringRock=false
     }
+    /// Use only this frame's evidence, never the matte held for a fade.
+    /// The reference lives for this camera session and profile direction.
+    private func profileRock(_ f:PoseFrame,_ fit:TrackingFit?,reference:Bool)->Float? {
+        if reference {measuringRock=true}
+        guard measuringRock else {return nil}
+        let seam=belt.update(f,fit,reference:reference)
+        let outline=contour.update(f,fit,reference:reference)
+        guard !reference else {return nil}
+        // A flat outline cannot veto a clearly rotating waistband.
+        if let seam,let outline,abs(seam-outline)<0.10 {return seam*0.82+outline*0.18}
+        return seam ?? outline
+    }
     private var torsoRatio:Float?
     private weak var front:Session?
     @Published var stance=false
@@ -259,6 +277,11 @@ final class Session:ObservableObject {
             value.paired=true
             value.turn=pose.hipsObserved ? pose.hips:nil
             value.level=pose.levelObserved ? pose.hipRoll:nil
+            value.rock=pose.rock
+        } else if !dual {
+            let body=shown?.trunk
+            value.level=body?.levelObserved==true ? body?.hipRoll:nil
+            value.rock=body?.pelvicRock
         }
         return value
     }
@@ -271,7 +294,7 @@ final class Session:ObservableObject {
     private var turns=TurnTracker()
     private var motion=Motion()
     private var expansion=Excursion()
-    private static let profileKey="mirror.profile.v19"
+    private static let profileKey="mirror.profile.v20"
     private let preferences:UserDefaults?
     private var personal:PersonalFit
     private var lastMask:(pixels:CVPixelBuffer,time:Double)?
@@ -390,10 +413,10 @@ final class Session:ObservableObject {
         self.preferences=preferences
         if let prefs=preferences {
             // Import only known values, once. Forget must not restore a prior scan.
-            if !prefs.bool(forKey:"mirror.migrated.v19") {
-                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror18") {
+            if !prefs.bool(forKey:"mirror.migrated.v20") {
+                if let old=prefs.persistentDomain(forName:"org.unlatching.transparencymirror19") {
                     if prefs.data(forKey:Self.profileKey)==nil,
-                       let data=old["mirror.profile.v18"] as? Data,PersonalFit(saved:data).calibrated {
+                       let data=old["mirror.profile.v19"] as? Data,PersonalFit(saved:data).calibrated {
                         prefs.set(data,forKey:Self.profileKey)
                     }
                     for key in ["mirror.power","mirror.light.depth","mirror.scapula","mirror.narration","mirror.sweepAudio"] {
@@ -402,7 +425,7 @@ final class Session:ObservableObject {
                         }
                     }
                 }
-                prefs.set(true,forKey:"mirror.migrated.v19")
+                prefs.set(true,forKey:"mirror.migrated.v20")
             }
             power=clipped(prefs.object(forKey:"mirror.power") as? Double ?? 1,0,2.3)
             depth=clipped(prefs.object(forKey:"mirror.light.depth") as? Double ?? 0.82,0,1)
@@ -421,6 +444,7 @@ final class Session:ObservableObject {
     }
     private func replacePhone(_ enabled:Bool) {
         clearPair()
+        clearRock()
         cancelSweep()
         if pairedScan {personal.cancelCalibration()}
         standing=Standing()
@@ -640,7 +664,7 @@ final class Session:ObservableObject {
     func calibrate(frontOnly:Bool=false) {
         if sweeping {dismissSweep();return}
         cancelSweep()
-        if progress != nil {personal.cancelCalibration();standing=Standing();phone?.clearRock()}
+        if progress != nil {personal.cancelCalibration();standing=Standing();clearRock();phone?.clearRock()}
         else if hasFrame && !held && fixed == nil {
             let priorScale=guideScale
             let phoneScale=phone?.guideScale
@@ -676,6 +700,7 @@ final class Session:ObservableObject {
         let f=isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
+            clearRock()
             clearPair()
             fixed=nil;dragStart=nil
             if front?.sweeping==true {front?.finishSweep("Multiple")}
@@ -733,10 +758,20 @@ final class Session:ObservableObject {
             torsoRatio=last+clipped(ratio-last,-0.10,0.10)*0.12
         }
         let paired=pairedScan
+        let sideHold = !dual && scanStatus?.stage == .side
         let before=scanStatus?.count ?? 0
         if sampling {
             personal.scanFrame(f,tracked:tracked,sideFrame:side?.frame,
                                sideFit:side?.currentMask == true ? side?.fit:nil)
+            if !dual && !isPhone {
+                // Only a side sample accepted by the neutral scan can
+                // establish zero. Discard interrupted and failed holds.
+                if personal.failed || (sideHold && scanStatus?.stage == .side &&
+                    (scanStatus?.count ?? 0)<before) {clearRock()}
+                if sideHold && ((scanStatus?.count ?? 0)>before || scanStatus?.stage == .returning) {
+                    _=profileRock(f,tracked,reference:true)
+                }
+            }
         }
         if sampling && personal.progress==nil && !personal.failed,let data=personal.saved {
             preferences?.set(data,forKey:Self.profileKey)
@@ -786,7 +821,8 @@ final class Session:ObservableObject {
                 return motion.update(m,pose.projection,yaw:pose.yaw,time:f.time,mask:mask,
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
                                      pairedYaw:shared.map{$0.chest+viewOffset},
-                                     pairedHip:shared.map{$0.hips+viewOffset},pairedRoll:shared?.hipRoll)
+                                     pairedHip:shared.map{$0.hips+viewOffset},pairedRoll:shared?.hipRoll,
+                                     liveLandmarks:!pose.bridging && f.personCount==1)
             }
         } else {motion=Motion();expansion=Excursion()}
         if guides,practice == nil,fixed == nil {
@@ -796,20 +832,9 @@ final class Session:ObservableObject {
         if isPhone {
             // Evaluate every new phone observation, even if the front view
             // lost a hip. The renderer's carried matte is never a measurement.
-            if f.personCount>1 {clearRock()}
             let reference=front?.pairedScan == true
-            if reference {measuringRock=true}
-            if measuringRock && (shared.map { abs(cos($0.hips+viewOffset))<0.46 } ?? true) {
-                let seam=belt.update(f,tracked,reference:reference)
-                let outline=contour.update(f,tracked,reference:reference)
-                if !reference {
-                    // The seam already passed a signed contrast, coverage
-                    // and reference check. A flat silhouette carries no
-                    // contrary evidence about a visible waistband rotation.
-                    if let seam,let outline,abs(seam-outline)<0.10 {
-                        trunk?.pelvicRock=seam*0.82+outline*0.18
-                    } else {trunk?.pelvicRock=seam ?? outline}
-                }
+            if shared.map({abs(cos($0.hips+viewOffset))<0.46}) ?? true {
+                trunk?.pelvicRock=profileRock(f,tracked,reference:reference)
             }
             if var body=trunk {
                 if let sample {
@@ -822,6 +847,9 @@ final class Session:ObservableObject {
                 trunk=body
             }
         } else {
+            if !dual,!sampling,measuringRock {
+                trunk?.pelvicRock=profileRock(f,tracked,reference:false)
+            }
             let accepted = !paired || (scanStatus?.count ?? 0)>before || (progress==nil && !personal.failed)
             if f.personCount>1 || (side?.frame.personCount ?? 0)>1 || (paired && before>0 && scanStatus?.count==0) {
                 standing=Standing()
@@ -1063,12 +1091,15 @@ final class Session:ObservableObject {
            let shift=controls.stanceReading.shift {
             travel=shift*sample.direction*sample.scale
         }
+        let single = !controls.dual && !scanning && fixed==nil
         return Exposure(frame:match?.frame,rig:rig,plate:plate,look:controls.look,
                         guides:guides || fixed != nil,idle:!running && source == .mac,
                         opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
                         light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,
                         excursion:!scanning && fixed==nil ? (pair?.excursion ?? expansion.value):0,paired:controls.dual,
-                        profileTravel:travel)
+                        profileTravel:travel,
+                        showLevel:single && match?.trunk?.levelObserved==true,
+                        showRock:single && match?.trunk?.pelvicRock != nil)
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
         guard let f=match?.frame,let p=activeFit,progress==nil else {return}

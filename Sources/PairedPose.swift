@@ -11,7 +11,7 @@ struct BodyAxes {
     }
     let chest,hip:Axis
     let time:Double
-    init(_ frame:PoseFrame) {
+    init(_ frame:PoseFrame,spatialLevel:Float?=nil) {
         let size=V2(Float(frame.width),Float(frame.height))
         func point(_ name:String)->(V2,Float)? {
             guard frame.personCount==1,let j=frame.joints[name],j.confidence>=0.28,
@@ -25,7 +25,13 @@ struct BodyAxes {
             return Axis(middle:(l.0+r.0)*0.5,line:l.0-r.0,quality:min(l.1,r.1))
         }
         chest=line("shoulder","neck")
-        hip=line("hip","root")
+        let observed=line("hip","root")
+        // A confirmed frontal lift can replace a flattened vertical
+        // component. Keep the measured center, signed width and confidence
+        // for the turn solve. Never manufacture an absent hip pair.
+        if let spatialLevel,let d=observed.line,d.x>0,abs(d.y)<0.06*d.x {
+            hip=Axis(middle:observed.middle,line:V2(d.x,d.x*tan(spatialLevel)),quality:observed.quality)
+        } else {hip=observed}
         time=frame.time
     }
 

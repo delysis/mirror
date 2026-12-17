@@ -4,6 +4,41 @@
 
 A person facing the Mac turns toward the phone, pauses halfway, then finishes facing the phone. Through the whole movement, both panes must show the same person in the same pose from their respective viewpoints. The camera with the clearest view of each joint changes continuously. The body keeps its calibrated dimensions.
 
+## Mirror 20
+
+The [paired close-up replay](../Tests/PairedCloseChecks.swift) moves the
+head and chest toward the Mac while the phone sees lateral travel.
+At close range the nearer face occupies more pixels per unit of length
+than the chest. Projecting both with the chest scale left the rendered
+eyes too close together. Mirror now estimates the difference from eye
+spacing and face height when the face is near frontal and fully in frame.
+It applies a bounded correction to that camera's projection of the skull
+and jaw about the top of the neck. The two views retain one world pose,
+one set of skull dimensions and one jaw hinge. This approximates local
+perspective without a calibrated focal length for either camera.
+
+The [arm sweep](../Tests/ArmSweepChecks.swift) moves each arm across,
+behind and above the body, including a hand near the temple during a
+brief loss of face landmarks. With the Mac alone, a reliable pair of
+eye points supported by the head outline can preserve the scale. With
+both cameras, the close-up correction can persist for up to 360 ms
+while the body detector still sees the eyes. The test measures the rib
+and skull axes across the sweep and checks a real approach and return.
+
+The [Level replay](../Tests/MacLevelChecks.swift) checks the line through
+the rendered hip sockets. When a broad frontal pair stays almost flat,
+two distinct, consistent spatial observations can supply a lift. Both
+cameras use the same vertical evidence in the paired solve. Repeated
+copies of one depth estimate cannot confirm a lift.
+
+The [Rock replay](../Tests/MacRockChecks.swift) changes only the shape
+of the lower back in profile, with no visible seam. The Mac can now learn
+this reference from accepted side samples during a full single-camera
+scan. The paired solve uses the contour or waistband measurement from
+the time-matched phone frame, even if the front view loses the hips.
+Rock estimates change relative to that side hold. A frontal image alone
+cannot establish this angle.
+
 ## Mirror 19
 
 In the Mac-only [reach replay](../Tests/ForwardReachChecks.swift), two

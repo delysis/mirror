@@ -154,25 +154,27 @@ import CoreImage
         }
         // Compare identical head/shoulder positions with zero, one and two
         // hands joining the head outline. Include a lean and a real approach.
-        for (k,s):(Float,Float) in [(1,1),(1.28,1),(1.28,1.28)] {
+        // Close to the lens the eyes project larger than the back of the
+        // skull. Losing the dense face must not switch to the smaller scale.
+        for (k,s,outline):(Float,Float,Float) in [(1,1,1),(1.08,1,1),(1.28,1,1.28),(1.28,1.28,1.28)] {
             let p=Projection(origin:eye+V2(0,207)*s,right:V2(s,0),down:V2(0,s))
             let line=V2(30.42,0)*k
             let joints=["left_eye":joint(eye+line),"right_eye":joint(eye-line),
                         "left_shoulder":joint(p.origin+p.right*160),"right_shoulder":joint(p.origin-p.right*160)]
-            for detected in [true,false] {
+            var reference:Bone?
+            for (detected,boxed) in [(true,true),(false,true),(false,false)] {
                 let face=detected ? FaceFit(leftEye:eye+line,rightEye:eye-line,chin:eye+V2(0,96)*k,yaw:0,pitch:0):nil
-                let box=detected ? HeadBox(center:eye+V2(0,37)*k,size:V2(repeating:152*k),yaw:0,pitch:0):nil
+                let box=boxed ? HeadBox(center:eye+V2(0,37)*k,size:V2(repeating:152*k),yaw:0,pitch:0):nil
                 let fit=TrackingFit(projection:p,joints:joints,yaw:0,partial:true,bridging:false,opacity:1,face:face,head:box)
-                var baseline:Bone?
                 for count in 0...2 {
                     CVPixelBufferLockBaseAddress(mask,[])
                     let stride=CVPixelBufferGetBytesPerRow(mask)
                     let ptr=CVPixelBufferGetBaseAddress(mask)!
                     memset(ptr,0,stride*720)
                     for y in 0..<720 {
-                        let dy=Float(y-197)/k
-                        let half=Int((dy < -125 ? 0:dy < 101 ? 87:dy < 170 ? 56:204)*k)
-                        let palm=abs(dy)<90 ? Int((k>s ? 126:101)*k):half
+                        let dy=Float(y-197)/outline
+                        let half=Int((dy < -125 ? 0:dy < 101 ? 87:dy < 170 ? 56:204)*outline)
+                        let palm=abs(dy)<90 ? Int((k>s ? 126:101)*outline):half
                         let left=count>1 ? palm:half,right=count>0 ? palm:half
                         memset(ptr+y*stride+480-left,255,left+right)
                     }
@@ -190,10 +192,12 @@ import CoreImage
                         Rig(p,map:map,trim:Trim(),plate:.bones,mask:$0).transforms[1]
                     }
                     check(abs(simd_length(skull.dx)/k-1)<0.025,"Head stopped following approach")
-                    if let baseline {
-                        check(abs(simd_length(skull.dz)/simd_length(baseline.dz)-1)<0.02,"Palm changed skull height")
-                        check(simd_distance(skull.point(0,1518,y:-161),baseline.point(0,1518,y:-161))<2,"Palm displaced eyes")
-                    } else {baseline=skull}
+                    if let reference {
+                        check(abs(simd_length(skull.dz)/simd_length(reference.dz)-1)<0.02,
+                              "Hand or loss of dense face changed skull height")
+                        check(simd_distance(skull.point(0,1518,y:-161),reference.point(0,1518,y:-161))<2,
+                              "Hand or loss of dense face displaced eyes")
+                    } else {reference=skull}
                 }
             }
         }

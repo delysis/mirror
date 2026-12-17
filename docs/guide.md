@@ -1,4 +1,4 @@
-# Transparency Mirror 19
+# Transparency Mirror 20
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
@@ -101,11 +101,22 @@ the contact of both feet, leave a little freedom in the knees and see how
 little effort it takes to let your crown rise. Try the same turn or first
 step before and after. Keep whichever version feels easier.
 
-The Level arrows identify the higher hip. When linked, the view with
-the widest visible hip separation carries more weight. The separate G strip shows rotation. From the side, Lean follows
+The Level arrows identify the higher hip. In Bones, turn on **G** to see
+the line between the hip sockets. Face the Mac with both hips in view.
+The separate **Hips** angle in the corner shows how far the pelvis turns.
+
+With the Mac alone, use **K** for a full front, side and return scan.
+Return to the same side view to see **Δ Rock**. Keep your lower back
+and upper thighs in frame. A dashed line gives a horizontal reference
+for the solid pelvis line. The side reference lasts for the current
+tracking session. Resetting tracking or changing cameras clears it.
+The seated scan skips the side reference.
+
+When linked, the view with the widest visible hip separation carries
+more weight for Level. From the side, Lean follows
 the shoulder relative to the hip and Head follows the ear relative to
 the shoulder. Positive angles mean farther forward. A delta means change
-from the paired scan. Keep the cameras in place for this comparison.
+from the scan. Keep the cameras in place for this comparison.
 
 Shift follows the hips relative to the shoulders in profile. Moving the
 hips toward the Mac gives a positive change, expressed as a percentage
@@ -167,8 +178,8 @@ in view. Repeat with more of the body visible to add lower-body measurements.
 
 A completed scan replaces the previous profile. K or Escape cancels an
 unfinished scan. The profile consists of numbers stored on this Mac.
-Use A and Forget to clear it. Camera frames stay in memory. Version 19
-imports a valid v18 scan and saved controls once, then keeps its own settings.
+Use A and Forget to clear it. Camera frames stay in memory. Version 20
+imports a valid v19 scan and saved controls once, then keeps its own settings.
 
 ## Check the fit
 
@@ -305,7 +316,7 @@ https://yoga.ayush.gov.in/uploads/assets/cyp/CYP_Book_English_2026.pdf#page=24
 With Xcode and its Metal toolchain installed, run from the repository root.
 
     ./scripts/build.sh
-    open "build/Transparency Mirror 19.app"
+    open "build/Transparency Mirror 20.app"
 
 The offline build uses the bundled mesh. The app is signed locally with
 the camera entitlement. macOS may prompt for permission on first use.
