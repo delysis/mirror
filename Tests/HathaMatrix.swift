@@ -156,6 +156,30 @@ extension HathaChecks {
                               maxVelocityError:5000)
     }
 
+    // The middle pair straddles 20 ms of camera skew by one
+    // microsecond. The endpoints test the same return at coarser phase.
+    private static let sleeveLeads:[Float]=[6.75,6.906,6.907,7].map{$0/1000}
+    private static let sleeveWindow=85...101
+    private static func checkSleeve(_ result:Metrics,_ audit:LimbAudit) {
+        precondition(result.fit && result.linked && result.frames==120 && result.detached==0)
+        // Bound both sides at every exposure, including the phone-only
+        // updates. The right hand is still far off early in the descent.
+        audit.validateArm(side:0,maxWristStep:190,maxForearmAngle:85,maxUpperAngle:85,
+                          bounds:(490,145))
+        audit.validateArm(side:1,maxWristStep:140,maxForearmAngle:35,maxUpperAngle:35,
+                          bounds:(260,70))
+        // Require actual recovery by the time the arm passes the shoulder.
+        result.validateWindow(93...98,["right_elbow","right_wrist"],under:135,
+                              maxVelocityError:2200)
+    }
+
+    private static func sleeveTrial(_ seed:UInt64)->Trial {
+        Trial(path:.moving,build:.standard,outfit:.fitted,separation:86,yaw:2,
+              pitch:V2(0,-1),focal:V2(785,731),phoneFPS:19,macFPS:30,noise:1.85,
+              selfOcclusion:true,seed:seed,name:"sleeve",scan:.field,lensBias:-0.055,
+              phoneLead:0.00675,salute:.sleeve)
+    }
+
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         var tests=matrix(seed:seed)
@@ -165,9 +189,9 @@ extension HathaChecks {
         let holding=Holding.allCases.first { only?.hasSuffix($0.rawValue)==true }
         if let holding,let only {selected=String(only.dropLast(holding.rawValue.count))}
         if let only=selected,let suffix=only.range(of:"-lead-",options:.backwards),
-           let lead=Int(only[suffix.upperBound...]),(0...32).contains(lead) {
+           let lead=Float(only[suffix.upperBound...]),(0...32).contains(lead) {
             selected=String(only[..<suffix.lowerBound])
-            phoneLead=Float(lead)/1000
+            phoneLead=lead/1000
         }
         // A named course may also vary the phone rate. Keep the seed
         // and motion fixed. Each new exposure still draws fresh noise.
@@ -184,6 +208,9 @@ extension HathaChecks {
                          pitch:V2(7,-4),focal:V2(741,788),phoneFPS:15,macFPS:30,noise:2.35,
                          selfOcclusion:true,seed:seed,name:selected,scan:.field,
                          salute:selected=="salute" ? .ordinary:.drift)]
+        }
+        if selected=="sleeve" {
+            tests=[sleeveTrial(seed)]
         }
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
@@ -204,6 +231,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (_,_,"sleeve"):
+                window=sleeveWindow;region = .arms
             case (2317029,_,"mac-center-phone-sensor26-l-field") where test.phoneFPS != base.phoneFPS &&
                 wristRayTrials.contains(where:{String($0.noise)==noise && $0.hz==test.phoneFPS}):
                 window=wristRayWindow;region = .arms
@@ -269,6 +298,14 @@ extension HathaChecks {
                 if test.path == .moving && test.phoneLead==base.phoneLead {
                     result.validateWindow(332...342,["left_knee","left_ankle"],under:150)
                 }
+            }
+            if test.salute == .sleeve {
+                precondition(result.frames==120 || !result.fit)
+                if seed==43984107,test.phoneFPS==19,sleeveLeads.contains(test.phoneLead) {
+                    guard let audit else {preconditionFailure("Missing sleeve audit")}
+                    checkSleeve(result,audit)
+                }
+                continue
             }
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
@@ -461,6 +498,13 @@ extension HathaChecks {
                     result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
                                           maxVelocityError:4500)
                     if only==nil {
+                        var sleeve=sleeveTrial(43984107)
+                        for lead in sleeveLeads {
+                            sleeve.phoneLead=lead
+                            let probe=LimbAudit(window:sleeveWindow,region:.arms)
+                            let descent=replay(sleeve,record:false,limbAudit:probe)
+                            checkSleeve(descent,probe)
+                        }
                         for trial in wristRayTrials {
                             var variant=matrix(seed:seed,noiseOverride:trial.noise)[i]
                             precondition(variant.label==test.label)

@@ -230,7 +230,7 @@ extension HathaChecks {
         func checkCoverage(_ trial:Trial,sideTick:Int) {
             let start=Float(window.lowerBound)/trial.macFPS,end=Float(window.upperBound)/trial.macFPS
             let expected=(1..<sideTick).lazy.filter {
-                (start...end).contains(Float($0)/trial.phoneFPS-trial.phoneLead)
+                (start...end).contains(trial.phoneTime($0))
             }.count
             precondition(macCount==window.count && phoneCount==expected,"Incomplete exposure audit in \(window)")
         }
@@ -322,7 +322,9 @@ extension HathaChecks {
             let label=region == .arms ? "HathaArm":"HathaLeg"
             let names=region == .arms ? ["upper","forearm"]:["thigh","shin"]
             print("\(label),course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at,position_max_mm,position_at,unprojected_n,image_max_px,image_at")
-            let base=[label,trial.label,String(Int((trial.phoneLead*1000).rounded())),
+            let lead=trial.phoneLead*1000
+            let ms=trial.salute == .sleeve ? String(lead):String(Int(lead.rounded()))
+            let base=[label,trial.label,ms,
                       String(window.lowerBound),String(window.upperBound),String(macCount),String(phoneCount)]
             for (i,s) in links.enumerated() {
                 var row=base+[i<4 ? "mac":"phone",i%2==0 ? "right":"left",names[i%4/2]]

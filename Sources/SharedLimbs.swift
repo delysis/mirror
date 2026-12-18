@@ -681,12 +681,21 @@ private struct LimbViews {
         guard !(phone ? reverseSideArms:reverseFrontArms),let p=frame.joints[name] else {return nil}
         let xy=V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
         guard let (origin,axis)=ray(xy,phone:phone) else {return nil}
-        // A noisy wrist just beyond reach can still locate a straight
-        // arm. A stale observation during a fold can reverse that arm.
-        if let wrist,abs(front.time-side.time)<=0.020,
-           simd_distance(start,wrist.point)>length+wrist.length,
+        // With more than 20 ms skew a wrist can overstate reach as
+        // the arm passes behind the head. Only let it reverse the carried
+        // bend on a clear forward reach. Both the local elbow (checked
+        // by the caller) and this independent wrist estimate must put
+        // the elbow across the shoulder plane, away from tangency.
+        if let wrist,simd_distance(start,wrist.point)>length+wrist.length,
            let elbow=straightElbow(start,wrist.point,upper:length,lower:wrist.length,origin:origin,axis:axis,prior:expected) {
-            return (elbow,wrist.point)
+            let view=phone ? CameraPoint(s,0,c) : CameraPoint(0,0,1)
+            let depth=simd_dot(elbow-start,view)
+            let forward=chestBasis.act(CameraPoint(0,-1,0))
+            let margin=0.20*length
+            let crossed=depth*simd_dot(expected-start,view)<0 && abs(depth)>margin
+            if abs(front.time-side.time)<=0.020 || (crossed && simd_dot(elbow-start,forward)>margin) {
+                return (elbow,wrist.point)
+            }
         }
         return link(key:name,origin:origin,ray:axis,phone:phone,root:start,length:length,
                     expected:expected,wrist:wrist,forearm:forearm).map{($0,nil)}

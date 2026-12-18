@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 out="${1:-build/tests}"
 seed="${2:-21}"
 case_name="${3:-}"
-if [[ ! "$seed" =~ ^[0-9]+$ || ! "$case_name" =~ ^[a-z0-9-]*$ ]]; then
+if [[ ! "$seed" =~ ^[0-9]+$ || ! "$case_name" =~ ^[a-z0-9-]*(-lead-[0-9]+\.[0-9]+)?$ ]]; then
     echo "usage: $0 [output [unsigned-seed [trial-name]]]" >&2
     exit 2
 fi

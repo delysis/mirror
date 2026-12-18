@@ -1165,3 +1165,7 @@ In the [paired wrist replay](hatha-v21.32.md), the two checks on elbow depth now
 ## Mirror 21.33 • When the wrist rays disagree
 
 The [profile wrist study](hatha-v21.33.md) follows the arm down from an overhead reach through the next 50 display ticks. Across 84 simulated timing cases the worst wrist miss fell from 960 to 245 mm. No arm link reversed in that window. A broader test still found errors when the phone reported an old or incorrect wrist. The elbow also sometimes settled less accurately after the descent.
+
+## Mirror 21.34 • When a sleeve hides the elbow
+
+A microsecond of camera timing could move the elbow by 341 mm during a forward reach. The [paired exposure test](hatha-v21.34.md) now checks both absolute placement and agreement between nearby timings. In 288 additional runs, arm errors of at least 350 mm fell from 10,861 to 8,621. The tracker still makes abrupt corrections after holding a pose. The full matrix remained at 75.14% within 100 mm.
