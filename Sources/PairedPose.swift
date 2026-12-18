@@ -154,6 +154,27 @@ struct BodyAxes {
         return (V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height)),min(1,Float(j.confidence)))
     }
 
+    // A cropped profile can still see the near shoulder and eye. During
+    // a deep forward bend the head is level with the shoulders in front
+    // and extends forward in profile. This can support the last measured
+    // direction, but never establish a new bend or measure its pitch.
+    func supportsBend(front:PoseFrame,side:PoseFrame,offset:Float)->Bool {
+        guard abs(front.time-side.time)<0.09,abs(cos(offset))<0.56,
+              hip.middle==nil,Self.point(front,"left_hip")==nil,Self.point(front,"right_hip")==nil,
+              Self.point(side,"left_hip")==nil,Self.point(side,"right_hip")==nil,
+              chest.quality>0.55,let span=chest.line,let top=chest.middle,
+              span.x>minimumSpan,abs(span.y)<0.25*span.x,
+              let l=Self.point(front,"left_eye"),let r=Self.point(front,"right_eye"),
+              min(l.1,r.1)>0.5,l.0.x>r.0.x,
+              abs((l.0.y+r.0.y)*0.5-top.y)<0.32*span.x else {return false}
+        let near=offset<0 ? "left_":"right_"
+        guard let eye=Self.point(side,near+"eye"),let shoulder=Self.point(side,near+"shoulder"),
+              min(eye.1,shoulder.1)>0.5 else {return false}
+        let delta=eye.0-shoulder.0
+        let forward=delta.x*sin(offset)
+        return forward>24 && abs(delta.y)<forward*0.55
+    }
+
     private static func line(_ frame:PoseFrame,_ lens:CameraOptics?,_ part:String,_ center:String?=nil)->Axis {
         guard let l=point(frame,"left_"+part),let r=point(frame,"right_"+part) else {
             return Axis(middle:center.flatMap{point(frame,$0)?.0},line:nil,quality:0)

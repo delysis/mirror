@@ -241,6 +241,17 @@ extension HathaChecks {
             }
         }
 
+        func validateBend(profile:Bool) {
+            precondition(macCount==window.count && phoneCount>0)
+            for i in 0..<(profile ? 2:1) {
+                // In the original fold the phone loses its torso for up
+                // to 42 ticks. It must return during the scoring window.
+                precondition(absentAxis[i]<=(i==0 ? 0:84))
+                precondition((axisError[i].value ?? .infinity)<15,
+                             "Wrong thorax in \(window), lens \(i): \(axisError[i].fields)")
+            }
+        }
+
         func validateHandoff() {
             precondition(absentAxis[0]==0 && absentAxis[1]<=83)
             for i in 0...1 {

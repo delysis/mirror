@@ -136,6 +136,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (1367111277,"96974832","mac-center-phone-crop-r-field"),
+                 (4168267070,"668150806","mac-1080-phone-crop-r-field"):window=1229...1283
             case (4050290423,"174236390","mac-center-phone-crop-r-field"):window=1329...1353
             case (3630361793,"2637904321","mac-1080-phone-crop-r-field"):window=568...583
             case (2317029,"8930145","mac-720-phone-sensor-r-field"):window=1336...1355
@@ -246,6 +248,28 @@ extension HathaChecks {
             } else if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 1367111277,4168267070:
+                    // Cropping both hips used to straighten the torso
+                    // and displace the first returning ankle by over 1 m.
+                    guard holding==nil else {break}
+                    audit.validateBend(profile:true)
+                    let leg=["left_hip","left_knee","left_ankle"]
+                    if seed==4168267070 {
+                        result.validateWindow(1271...1274,leg,under:330,maxVelocityError:4000)
+                        if test.phoneLead==0.017 {result.validateWindow(1269...1270,leg,under:220)}
+                    } else {
+                        // At some phases the profile returns one tick later.
+                        result.validateWindow(1272...1274,leg,under:420,maxVelocityError:4000)
+                        if test.phoneLead==0.009 {
+                            result.validateWindow(1271...1271,leg,under:360)
+                            var rise=test
+                            rise.riseFromLunge=true
+                            let control=LimbAudit(window:1260...1281)
+                            let standing=replay(rise,record:false,limbAudit:control)
+                            precondition(standing.fit && standing.linked && standing.detached==0)
+                            control.validateBend(profile:false)
+                        }
+                    }
                 case 4050290423,3630361793:
                     // A hip returns with an ankle but no knee. Both depth
                     // branches can give the correct frontal ankle pixel.

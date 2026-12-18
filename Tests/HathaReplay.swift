@@ -34,6 +34,7 @@ extension HathaChecks {
             }
         }
         var legProbe:LegProbe?
+        var riseFromLunge=false
         var label:String {name.isEmpty ? path.rawValue:name}
         func lenses(_ frame:Float)->(Lens,Lens) {
             let ramp=min(1,frame/24),phase=frame*0.021
@@ -90,6 +91,9 @@ extension HathaChecks {
                          noiseState:inout UInt64)->PoseFrame {
             let raw=lens.frame(body,t,pitch,gap)
             var hidden=selfOcclusion ? HathaVisibility.hidden(lens,body):Set<String>()
+            if riseFromLunge,(1229.5..<1270.5).contains((t-4)*Double(macFPS)) {
+                hidden.formUnion(["right_hip","left_hip"])
+            }
             if legProbe == .tuck {
                 // This field scan ends at 4 s. Simulate a detector losing
                 // both legs, then inferring one hip and ankle in the Mac.
@@ -213,7 +217,16 @@ extension HathaChecks {
             print("Rejected neutral scan",trial.label,metrics.scanFailure)
             return metrics
         }
+        if trial.riseFromLunge {
+            precondition(start==4 && trial.macFPS==30 && poses[25].name=="Right lunge")
+        }
         func at(_ frame:Float)->Pose {
+            // Same enrollment, grounded feet, noise and camera path. At
+            // the end of Right lunge, rise in 850 ms instead of folding.
+            if trial.riseFromLunge,frame>=823 {
+                let rise=Pose("Crescent lunge",590,450,0,5,feet:poses[25].feet)
+                return poses[25].blend(rise,clipped((frame-823)/17,0,1))
+            }
             let i=max(0,min(poses.count-1,Int(ceil(frame/32))-1))
             return poses[max(0,i-1)].blend(poses[i],clipped((frame-Float(i*32))/23,0,1))
         }

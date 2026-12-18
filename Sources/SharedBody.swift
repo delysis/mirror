@@ -199,6 +199,8 @@ struct SharedBody {
     // Keep the measured axis. Feeding a rate-limited display rotation
     // back into the ray selection can erase the very bend it is following.
     private var bend:(time:Double,axis:CameraPoint)?
+    // A head observation may corroborate a bend but cannot refresh its pitch.
+    private var bendSupport:Double?
     // One observation per Mac exposure. The user's proportions do not
     // depend on motion or frame rate. Resist a burst of misplaced hips
     // just before crop without slowing pose or training on predictions.
@@ -467,18 +469,33 @@ struct SharedBody {
                 bendWidth.record(sample.corrected,at:front.time)
             }
         } else if frontBody,let previous,let prior=previous.bend,
-                  (0...0.45).contains(stamp-prior.time),profile.profileChord(offset)==nil,
+                  stamp>=prior.time,
+                  (0...0.45).contains(stamp-max(prior.time,previous.bendSupport ?? prior.time)),
+                  profile.profileChord(offset)==nil,
                   let k=left.calibrated {
+            // The two head baselines can keep identifying a near-
+            // horizontal fold, but cannot determine its exact pitch.
+            // Remove the stale angular detail after a short gap. An
+            // arbitrary timeout to upright would manufacture a turn.
+            let age=clipped(Float(stamp-prior.time-0.45)/1.5,0,1)
+            let direction=age>0 ? simd_normalize(prior.axis*(1-age)+CameraPoint(0,0,-age)):prior.axis
             if axes.hip.quality<=0.5 {
                 // The profile can lose a hip one exposure before the
                 // front acquires it. Keep the branch history, without
                 // advancing its timestamp or inventing a measurement.
                 bend=prior
                 bendWidth=previous.bendWidth
-            } else if let solution=Self.frontalHinge(axes,k,prior:prior.axis,length:ratio*320) {
+                bendSupport=previous.bendSupport
+                if prior.axis.z < -0.90,axes.supportsBend(front:front,side:other,offset:offset) {
+                    bendSupport=min(front.time,other.time)
+                    hinge=direction
+                    constrainedBend=true
+                }
+            } else if let solution=Self.frontalHinge(axes,k,prior:direction,length:ratio*320) {
                 hinge=solution.axis
                 bend=prior
                 bendWidth=previous.bendWidth
+                bendSupport=previous.bendSupport
                 // Only fresh bilateral evidence can renew the branch.
                 // Ambiguous rays also require a 3:1 residual advantage
                 // and one pixel of margin from the learned hip width.

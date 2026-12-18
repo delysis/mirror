@@ -636,6 +636,7 @@ private extension LimbViews {
                     localKnee:CameraPoint?,lastKnee:CameraPoint?,lastAnkle:CameraPoint?,
                     oppositeAnkle:CameraPoint?,span:CameraPoint,folded:Bool,allowProfile:Bool)
                     ->(knee:CameraPoint?,ankle:CameraPoint?)? {
+        var allowFlexion=false,allowExtension=false
         let lone=confidence(name+"ankle") == .zero
         // When a fold places the hip well behind the chest, a carried
         // knee can be on the wrong depth branch after a phone dropout.
@@ -645,21 +646,23 @@ private extension LimbViews {
             if lone {
                 guard lastKnee==nil || folded else {return nil}
             } else {
-                // The hip is hidden and the shin is nearly end-on. A short
-                // shin alone also fits a lunge. To start without history,
-                // require a collapsed thigh and both feet on similar rows.
+                // The frontal hip is hidden and the shin nearly end-on.
+                // Extension needs either recent depth or a collapsed local
+                // thigh with both ankles on similar rows.
                 let knee=confidence(name+"knee"),foot=confidence(name+"ankle")
                 let pixels=shin*single.lens.scale
                 guard knee.x>0.5,foot.x>0.5,knee.y==0,foot.y==0,confidence(name+"hip").x==0,
                       let k=pixel(front,name+"knee"),let a=pixel(front,name+"ankle"),
                       simd_distance(k,a)<0.5*pixels else {return nil}
-                if let lastAnkle {
-                    guard lastAnkle.z-hip.z>=0.5*(thigh+shin) else {return nil}
-                } else {
-                    let peer=name=="right_" ? "left_ankle":"right_ankle"
-                    guard let localKnee,simd_distance(localKnee,hip)<0.5*thigh,
-                          let opposite=pixel(front,peer),abs(a.y-opposite.y)<0.2*pixels else {return nil}
-                }
+                let peer=name=="right_" ? "left_ankle":"right_ankle"
+                let level=pixel(front,peer).map{abs(a.y-$0.y)<0.2*pixels} ?? false
+                // A deep fold can leave the thigh nearly vertical and
+                // the shin pointing straight away. Require level feet
+                // and validate that geometry on the solved rays below.
+                allowFlexion=folded && level && (lastKnee.map{($0-hip).y>0.65*thigh} ?? true)
+                allowExtension=lastAnkle.map{$0.z-hip.z>=0.5*(thigh+shin)}
+                    ?? (level && (localKnee.map{simd_distance($0,hip)<0.5*thigh} ?? false))
+                guard allowExtension || allowFlexion else {return nil}
             }
         }
         if lone {
@@ -683,6 +686,15 @@ private extension LimbViews {
             // With just a knee, compare both roots. With both rays and
             // evidence of extension, test only the far intersections.
             guard let projection else {
+                if allowFlexion,key=="knee",let lastKnee {
+                    // Depth along a tangent ray is ill conditioned. Project
+                    // the previous knee onto this ray, giving the new root
+                    // weight in proportion to the observed radial slope.
+                    let t=simd_dot(lastKnee-closest,ray)
+                    let gain=min(1,simd_length(d)/length)
+                    let adjusted=closest+gain*d+(1-gain)*t*ray
+                    if abs(simd_distance(root,adjusted)-length)<0.10*length {return [(adjusted,0)]}
+                }
                 if !lone {return [(closest+d,0)]}
                 return [(closest-d,0),(closest+d,0)]
             }
@@ -840,10 +852,13 @@ private extension LimbViews {
                 // knee flexion has a positive moment about the hip line.
                 // Use this as a soft vote, alongside travel and abduction.
                 let bend=simd_dot(simd_cross(a,b),lateral)/(thigh*shin)
-                // Oblique rays must still give two links pointing away
-                // from the lens and a plausible bend at the knee.
+                // The extension and flexion hypotheses require different
+                // orientations. Both must satisfy the same knee polarity.
                 if projection==nil {
-                    guard a.z>0,b.z>0,simd_dot(a,b)>0,bend > -0.10 else {continue}
+                    let flexed=allowFlexion && a.y>0.7*thigh && b.z>0.7*shin && bend>0.6
+                        && abs(simd_length(a)-thigh)<0.10*thigh
+                    let extended=allowExtension && a.z>0 && b.z>0 && simd_dot(a,b)>0 && bend > -0.10
+                    guard flexed || extended else {continue}
                 }
                 let travel=(lastKnee.map{simd_distance(knee,$0)} ?? 0)
                           + (lastAnkle.map{simd_distance(ankle,$0)} ?? 0)

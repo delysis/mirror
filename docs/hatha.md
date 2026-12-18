@@ -1121,3 +1121,7 @@ An [experiment with the age of wrist observations](hatha-wrist-trial.md) improve
 ## Mirror 21.22 • A leg pointing toward or away from the camera
 
 [Results and replay commands](hatha-v21.22.md) cover the Low Cobra depth error, a hidden hip in Plank and controls with tucked knees. Across two synthetic challenges, knee and ankle samples over a meter off fell from 1,003 to 154 without losing a previously located sample. Overall accuracy across the wider 2,760 trials changed very little. A lunge during a camera gap still produces a large error.
+
+## Mirror 21.23 • When both views lose the hips
+
+[Results and replay commands](hatha-v21.23.md) cover the transition from a forward lunge to Plank and an alternate rise. Across two crops and 33 camera timings each, left ankle misses over one meter fell from 540 to zero at identical coverage. In 72 held-out courses, large thorax errors fell from 681 to 550. A newly exposed wrist ambiguity and a separate ankle reversal remain.
