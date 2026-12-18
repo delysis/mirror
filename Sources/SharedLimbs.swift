@@ -309,14 +309,16 @@ private struct LimbViews {
     }
 
     // A raised arm can pass through tangency and inherit the wrong
-    // depth sign. When the Mac alone sees the arm, the wrist still
-    // constrains which elbow can reach it.
+    // depth sign. The Mac wrist and elbow share an exposure, so
+    // reach still constrains depth if the phone sees just the wrist
+    // but the two wrist rays do not agree on a 3D point.
     private func overheadReturn(_ key:String,phone:Bool,carried:CameraPoint,
                                 current:CameraPoint,alternate:CameraPoint,
                                 roots:(current:CameraPoint,alternate:CameraPoint),forearm:Float?)->Bool {
         guard !phone,!reverseSideArms,key.hasSuffix("elbow") else {return false}
         let distal=key.hasPrefix("left_") ? "left_wrist":"right_wrist"
-        guard let p=pixel(front,distal),pixel(side,key)==nil,pixel(side,distal)==nil else {return false}
+        guard let p=pixel(front,distal),pixel(side,key)==nil else {return false}
+        let profile=pixel(side,distal)
         let local=chestBasis.inverse
         let prior=local.act(carried)
         guard prior.z>0.84 else {return false}
@@ -334,11 +336,24 @@ private struct LimbViews {
             // Avoid committing to a depth from a contradictory wrist.
             let margin=0.04*forearm
             let other=excess(roots.alternate)
-            if other<=margin,excess(roots.current)>other+margin {return true}
+            if other<=margin,excess(roots.current)>other+margin {
+                guard let profile else {return true}
+                // A height disagreement can prevent triangulation even
+                // when the profile gives useful depth. Require the closest
+                // point on the Mac ray to agree with the alternate elbow.
+                guard abs(front.time-side.time)<=0.050 else {return false}
+                let (q,v)=projection.ray(pixel:profile,side:true)
+                let u=ray-v*simd_dot(v,ray)
+                let separation=simd_length_squared(u)
+                guard separation>0.25 else {return false}
+                let wrist=origin+ray*(simd_dot(q-origin,u)/separation)
+                return simd_length(simd_cross(wrist-q,v))<0.5*forearm &&
+                    abs(simd_distance(roots.alternate,wrist)-forearm)<=margin
+            }
         }
-        // With no decisive reach evidence, prefer flexion only when
-        // both solutions are overhead near the sagittal plane.
-        return abs(prior.x)<0.36 &&
+        // Only infer flexion from posture when the entire arm is
+        // hidden in profile. A visible wrist may still contradict it.
+        return profile==nil && abs(prior.x)<0.36 &&
             local.act(current).y>0.08 && other.y<0 && other.z>0.78
     }
 
@@ -1651,8 +1666,10 @@ extension Rig {
                 let depth = simd_dot(measured-start,ray)
                 let disagrees = depth*simd_dot(expected-start,ray) < 0 && abs(depth) > 0.20*a
                 let wrist = disagrees || abs(views.front.time-views.side.time) <= 0.020 ? stereo : nil
+                // Do not use the reach fallback to reintroduce a stereo
+                // wrist deliberately withheld for timing.
                 let arm = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected,
-                                          wrist:wrist.map{($0,b)},forearm:b)
+                                          wrist:wrist.map{($0,b)},forearm:stereo==nil ? b:nil)
                 let corrected = arm?.point ?? (measured + simd_dot(expected-measured,ray)*ray)
                 if let wrist=arm?.wrist {tip=wrist}
                 if simd_distance(corrected,start) > 1 { measured = corrected }

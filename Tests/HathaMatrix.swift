@@ -145,6 +145,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (2317029,"8930145","mac-center-phone-sensor26-l-field"):
+                window=1040...1088;region = .arms
             case (566687046,"3560165385","mac-center-phone-sensor26-l-stress"):
                 window=1804...1853;region = .arms
             case (821420183,_,"salute"),(821420183,_,"salute-drift"):
@@ -367,6 +369,14 @@ extension HathaChecks {
                         // no frontal hip and no usable second projection.
                         result.validateWindow(1270...1314,["right_knee","right_ankle"],under:480,maxVelocityError:4800)
                     }
+                case 2317029 where test.label=="mac-center-phone-sensor26-l-field":
+                    // On descent the profile loses the elbow, then the wrist.
+                    // Rejected stereo used to block even the single-view
+                    // reach check. The right wrist went nearly a metre astray.
+                    audit.validateArm(side:0,maxWristStep:180,maxForearmAngle:30,maxUpperAngle:40,
+                                      bounds:(210,75))
+                    result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
+                                          maxVelocityError:4500)
                 case 2317029:
                     // In lunge, losing both frontal hips used to unwind
                     // the hinge. In Low Cobra the far ankle then returned

@@ -1149,3 +1149,7 @@ The [paired wrist tests](hatha-v21.28.md) caught two competing depth estimates a
 ## Mirror 21.29 • Lowering a raised arm
 
 The [overhead return tests](hatha-v21.29.md) check both possible elbow depths against the wrist. The original arm reversal disappeared at all 33 camera timings, and peak wrist error fell from 1,064 to 340 mm. The wrist can still jump during a handoff. Reversing direction with the hand hidden remains difficult.
+
+## Mirror 21.30 • When only the wrist stays visible in profile
+
+The [overhead return replay](hatha-v21.30.md) now uses the phone wrist to check which elbow position is reachable. On the original field case, peak wrist error fell from 972 to 183 mm. All 33 timings at 15 Hz avoided arm reversals. Overall accuracy barely changed. The report isolates a remaining 20 Hz reversal and a broad-body case where wrist error improved but the arm moved farther into the reference torso.
