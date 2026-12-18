@@ -44,6 +44,15 @@ REVERSAL = (
     (217019, "mac-1080-phone-ultra13-r-stress", None, "left_wrist", 336, 356),
     (211266, "mac-1080-phone-main26-r-stress", 712483, "left_wrist", 1560, 1586),
 )
+# One missing elbow and a returning wrist, plus two fold controls.
+CARRY = (
+    (217019, "mac-center-phone-sensor-r-field", None, "left_wrist", 1734, 1754),
+    (217912, "mac-center-phone-ultra13-l-stress", 984251, "right_wrist", 1830, 1848),
+    (219203, "mac-720-phone-sensor26-r-field", 394529, "left_wrist", 1523, 1542),
+    (218306, "mac-720-phone-sensor-r-field", 482671, "left_wrist", 1580, 1590),
+    (218306, "mac-1080-phone-crop-r-field", 482671, "left_wrist", 327, 338),
+    (217019, "mac-center-phone-main26-r-stress", None, "left_wrist", 336, 356),
+)
 POSITION = ("error_mm", "error_px")
 MOTION = ("step_error_mm", "velocity_error_mm_s", "planted_step_mm")
 
@@ -92,9 +101,11 @@ if __name__ == "__main__":
     selection.add_argument("--split", action="store_true", help="test the split visibility windows")
     selection.add_argument("--recovery", action="store_true", help="test the limb recovery windows")
     selection.add_argument("--reversal", action="store_true", help="test depth reversals and rebound")
+    selection.add_argument("--carry", action="store_true", help="test extended arms with one elbow")
     args = parser.parse_args()
     leads = range(33) if args.lead is None else [args.lead]
-    cases = REVERSAL if args.reversal else SPLIT if args.split else RECOVERY if args.recovery else CASES
+    cases = (CARRY if args.carry else REVERSAL if args.reversal else
+             SPLIT if args.split else RECOVERY if args.recovery else CASES)
     trials = [(case, lead) for case in cases for lead in leads]
     with ThreadPoolExecutor(args.workers) as pool:
         writer = None

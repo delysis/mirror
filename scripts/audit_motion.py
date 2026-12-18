@@ -3,6 +3,7 @@
 Default: joint accuracy, changes in residual velocity, excess 200 ms travel
 and reappearance after missing reconstruction. --pairs: bilateral reversals.
 --links: backward reach relative to the true shoulder or hip direction.
+--crossings: wrists on the wrong side of both true and fitted shoulder axes.
 --match requires the same inputs in every trace. See docs/hatha.md for units.
 """
 import argparse
@@ -199,6 +200,56 @@ def reversals(left, right, link=False):
                 peak_mm=peak, integral_mm_s=area, longest_s=longest, first=first, last=end, support=support)
 
 
+def crossings(wrist, own, other):
+    """Score only clear side errors. Crossing the midline can be intentional."""
+    def axis(a, b):
+        span = math.dist(a, b)
+        return tuple((x-y)/span for x, y in zip(a, b)) if span > 1 else None
+
+    def offset(p, a, b, direction):
+        return sum((x - (l+r)/2)*d for x, l, r, d in zip(p, a, b, direction))
+
+    uncertain = missing = uncrossed = crossed = spurious = missed = 0
+    peak, at = 0., None
+    if len(wrist) != len(own) or len(wrist) != len(other):
+        raise ValueError("incomplete wrist or shoulder track")
+    for w, a, b in zip(wrist, own, other):
+        if not w.frame == a.frame == b.frame:
+            raise ValueError("unmatched wrist and shoulder frames")
+        actual = axis(a.truth, b.truth)
+        if not actual:
+            raise ValueError("coincident truth shoulders")
+        target = offset(w.truth, a.truth, b.truth, actual)
+        if abs(target) <= 100:
+            uncertain += 1
+            continue
+        if target > 0:
+            uncrossed += 1
+        else:
+            crossed += 1
+        if w.world is None or a.world is None or b.world is None:
+            missing += 1
+            continue
+        fitted = axis(a.world, b.world)
+        if not fitted:
+            missing += 1
+            continue
+        # Use a common estimated midpoint to cancel whole-body translation.
+        # Require agreement so a heading error alone cannot create a hit.
+        sign = -1 if target > 0 else 1
+        depth = min(sign * offset(w.world, a.world, b.world, d) for d in (actual, fitted))
+        if depth > 50:
+            if target > 0:
+                spurious += 1
+            else:
+                missed += 1
+            if depth > peak:
+                peak, at = depth, w.frame
+    return dict(ticks=len(wrist), ambiguous=uncertain, own_side=uncrossed, across=crossed,
+                unscored=missing, false_crossings=spurious, missed_crossings=missed,
+                peak_mm=peak, peak_frame=at)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("trace", type=Path, nargs="+")
@@ -210,6 +261,7 @@ def main():
     mode.add_argument("--scope", choices=["all", "recovery", *SUPPORT.values()])
     mode.add_argument("--pairs", action="store_true")
     mode.add_argument("--links", action="store_true")
+    mode.add_argument("--crossings", action="store_true")
     args = ap.parse_args()
     baseline = None
     results = []
@@ -226,6 +278,13 @@ def main():
             window = slice(args.start-1, args.end)
             for lens in LENSES:
                 if args.lens and lens != args.lens:
+                    continue
+                if args.crossings:
+                    for side, other in (("left", "right"), ("right", "left")):
+                        name = side+"_wrist"
+                        results.append(dict(trace=str(path), lens=lens, joint=name, **crossings(
+                            data[lens, name][window], data[lens, side+"_shoulder"][window],
+                            data[lens, other+"_shoulder"][window])))
                     continue
                 for name in PARTS if args.pairs else ENDS if args.links else JOINTS:
                     row = dict(trace=str(path), lens=lens, joint=name)

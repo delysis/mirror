@@ -266,6 +266,19 @@ private struct LimbViews {
         return wrist
     }
 
+    // With one elbow, there can be two wrist depths on its camera ray.
+    // Check the transported depth against the other camera's wrist ray.
+    // Pitch error can make both targets miss. Keep continuity unless the
+    // local fit wins by more than a quarter of the forearm length.
+    func preferCarry(_ key:String,otherIsPhone:Bool,carried:CameraPoint,local:CameraPoint?,length:Float)->Bool {
+        guard let projection,let local,let p=pixel(otherIsPhone ? side:front,key) else {return true}
+        let (origin,axis)=projection.ray(pixel:p,side:otherIsPhone)
+        func miss(_ point:CameraPoint)->Float {
+            simd_length(simd_cross(axis,point-origin))
+        }
+        return miss(carried) <= miss(local) + 0.25*length
+    }
+
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
                    expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil)
                    ->(point:CameraPoint,wrist:CameraPoint?)? {
@@ -1237,7 +1250,9 @@ extension Rig {
                     }
                 }
                 if (!isolated || simd_distance(expected,start)>0.95*(a+b)),
-                   let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected) {
+                   let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected),
+                   !isolated || views.preferCarry(name+"wrist",otherIsPhone:joint.x>0,carried:tracked.point,
+                                                  local:tip,length:b) {
                     tip=tracked.point
                 }
             }

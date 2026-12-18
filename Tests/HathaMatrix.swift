@@ -77,6 +77,37 @@ extension HathaChecks {
         return tests
     }
 
+    // Score the wrist on both display ticks and intervening phone exposures.
+    // A returning wrist can contradict the transported depth while its
+    // elbow remains hidden in that camera. The last three trials cover
+    // the earlier motion that can put Half Lift on the wrong branch.
+    private struct WristReturn {
+        let window:ClosedRange<Int>
+        let side:Int
+        let position,velocity,step:Float
+
+        static func sample(_ seed:UInt64,_ noise:String?,_ course:String)->Self? {
+            switch (seed,noise,course) {
+            case (217019,nil,"mac-center-phone-sensor-r-field"):
+                return Self(window:1734...1754,side:1,position:400,velocity:6200,step:190)
+            case (217912,"984251","mac-center-phone-ultra13-l-stress"):
+                return Self(window:1830...1848,side:0,position:430,velocity:3900,step:130)
+            case (219203,"394529","mac-720-phone-sensor26-r-field"):
+                // Count missing positions 1523–1529 in the full replay.
+                // Require a continuous track from the first return onward.
+                return Self(window:1530...1542,side:1,position:220,velocity:3400,step:110)
+            case (218306,"482671","mac-720-phone-sensor-r-field"):
+                return Self(window:1580...1590,side:1,position:430,velocity:8500,step:260)
+            case (216513,"671503","mac-1080-phone-sensor-l-field"),
+                 (216513,"671503","mac-1080-phone-sensor-l-stress"):
+                return Self(window:118...132,side:0,position:160,velocity:1200,step:40)
+            case (217356,"851287","mac-center-phone-sensor26-r-stress"):
+                return Self(window:219...233,side:1,position:180,velocity:1200,step:50)
+            default:return nil
+            }
+        }
+    }
+
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         let tests=matrix(seed:seed)
@@ -121,7 +152,9 @@ extension HathaChecks {
             case (172313,nil,"mac-center-phone-crop-l-stress"):window=1210...1230
             default:window=nil
             }
-            let audit=window.map {LimbAudit(window:$0,region:region)}
+            let wrist=WristReturn.sample(seed,noise,test.label)
+            let audit=wrist.map {LimbAudit(window:$0.window,region:.arms)}
+                ?? window.map {LimbAudit(window:$0,region:region)}
             let result=replay(test,record:only != nil,limbAudit:audit)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
@@ -148,7 +181,13 @@ extension HathaChecks {
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")
             // The recorded failure windows belong to their exact inputs.
-            if let audit {
+            if let wrist,let audit {
+                if test.phoneLead==base.phoneLead {
+                    audit.validateArm(side:wrist.side,maxWristStep:wrist.step)
+                    let joint=wrist.side==0 ? "right_wrist":"left_wrist"
+                    result.validateWindow(wrist.window,[joint],under:wrist.position,maxVelocityError:wrist.velocity)
+                }
+            } else if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
                 case 2317029:

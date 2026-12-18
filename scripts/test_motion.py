@@ -1,5 +1,5 @@
 import unittest
-from audit_motion import Point, JOINTS, LENSES, traces, report, reversals
+from audit_motion import Point, JOINTS, LENSES, traces, report, reversals, crossings
 
 
 def sample(f, x, truth=0, support="both", anchor=False, parent="mac"):
@@ -75,6 +75,30 @@ class Motion(unittest.TestCase):
         tip = [sample(1,300,100), sample(2,200,100)._replace(world=(200,100,0)), sample(3,120,100)]
         r = reversals(tip,root,True)
         self.assertEqual((r["reversed_ticks"],r["peak_mm"],r["integral_mm_s"]), (1,80,8))
+
+    def test_crossings(self):
+        # A common translation cancels. The negative target is a real cross.
+        w = [sample(1, 200, 220), sample(2, 600, -220), sample(3, 200, -220),
+             sample(4, 600, 100), sample(5, None, 220), sample(6, 350, 220)]
+        a = [sample(i, 550, 150) for i in range(1, 7)]
+        b = [sample(i, 250, -150) for i in range(1, 7)]
+        r = crossings(w, a, b)
+        self.assertEqual((r["false_crossings"], r["missed_crossings"]), (1, 1))
+        self.assertEqual((r["own_side"], r["across"], r["ambiguous"], r["unscored"]), (3, 2, 1, 1))
+        self.assertEqual((r["peak_mm"], r["peak_frame"]), (200, 1))
+        # Yaw the entire scene by a quarter turn. A room-X rule fails here.
+        def rotate(track):
+            def turn(p):
+                return None if p is None else (p[2], p[1], -p[0])
+            return [x._replace(truth=turn(x.truth), world=turn(x.world)) for x in track]
+        self.assertEqual(crossings(*map(rotate, (w,a,b))), r)
+        # A reversed shoulder estimate by itself cannot implicate the wrist.
+        swapped_a = [y._replace(world=x.world) for x,y in zip(b,a)]
+        swapped_b = [y._replace(world=x.world) for x,y in zip(a,b)]
+        self.assertEqual(crossings(w, swapped_a, swapped_b)["false_crossings"], 0)
+        with self.assertRaises(ValueError):
+            crossings(w, a[1:], b)
+        self.assertEqual(crossings(w, a, [y._replace(world=x.world) for x,y in zip(a,b)])["unscored"], 5)
 
     def test_data_checks(self):
         rows = frame()

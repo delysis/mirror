@@ -1108,4 +1108,8 @@ python3 scripts/audit_motion.py --links --start 1325 --end 1353 build/tests/hath
 
 ### Follow-up on wrist timing
 
-An [experiment with the age of wrist observations](hatha-wrist-trial.md) improved four targeted replays, but displaced the wrist by more than a meter in two other Half Lift trials. The shipping solver remains 21.18. Three additional regression windows now check the transition on both sides and after noisy calibration.
+An [experiment with the age of wrist observations](hatha-wrist-trial.md) improved four targeted replays, but displaced the wrist by more than a meter in two other Half Lift trials. That change was withheld. Three additional regression windows now check the transition on both sides and after noisy calibration.
+
+## Mirror 21.20 • Check wrist depth against the returning view
+
+[Results, tradeoffs and replay commands](hatha-v21.20.md) cover seven wrist transitions at each camera update, a new false-crossing score, 2,070 repeated courses, 132 occlusion and timing challenges and 138 new scene trials. The worst Chair wrist error in the targeted 15 Hz replay fell from 937 to 339 mm. The false-crossing count stayed at 226 in the separate challenge.
