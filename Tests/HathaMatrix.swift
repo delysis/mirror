@@ -110,7 +110,7 @@ extension HathaChecks {
 
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
-        let tests=matrix(seed:seed)
+        var tests=matrix(seed:seed)
         // Shift the phone through one Mac interval while preserving exposure
         // order and thus the per-camera noise sequence. Keep enrollment fixed.
         var selected=only,phoneLead:Float?
@@ -120,6 +120,15 @@ extension HathaChecks {
            let lead=Int(only[suffix.upperBound...]),(0...32).contains(lead) {
             selected=String(only[..<suffix.lowerBound])
             phoneLead=Float(lead)/1000
+        }
+        // Keep the ordinary matrix and its RNG stream unchanged. This pair
+        // replays an independent high reach with the left wrist cropped
+        // by the phone, with and without correlated camera landmark drift.
+        if let selected,selected=="salute" || selected=="salute-drift" {
+            tests=[Trial(path:.walk,build:.tall,outfit:.fitted,separation:-103,yaw:7,
+                         pitch:V2(7,-4),focal:V2(741,788),phoneFPS:15,macFPS:30,noise:2.35,
+                         selfOcclusion:true,seed:seed,name:selected,scan:.field,
+                         salute:selected=="salute" ? .ordinary:.drift)]
         }
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
@@ -136,6 +145,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (821420183,_,"salute"),(821420183,_,"salute-drift"):
+                window=1802...1806;region = .arms
             case (3388549661,"237551890","mac-720-phone-sensor26-r-field"):
                 window=1537...1580;region = .arms
             case (2145684592,"1675192644","mac-center-phone-crop-l-field"):
@@ -237,11 +248,21 @@ extension HathaChecks {
                 result.validateWindow(310...357,["left_elbow"],under:220,maxVelocityError:3000)
                 result.validateWindow(310...357,["left_wrist"],under:390,maxVelocityError:4000)
             }
+            if test.salute != nil {
+                if let audit,holding==nil,test.phoneLead==0.017 || test.phoneLead==0.018 {
+                    audit.validateArm(side:1,maxWristStep:100,maxForearmAngle:25)
+                    result.validateWindow(audit.window,["left_wrist"],under:175)
+                    precondition(result.detached==0)
+                }
+                continue
+            }
             if seed==3388549661,let audit {
                 // At a 2 ms phone lead the right forearm used to reverse
                 // during Tabletop to Downward Dog. Check every exposure
                 // for either arm held low as well as the bilateral raise.
-                audit.validateArm(side:0,maxWristStep:170,maxForearmAngle:45)
+                for side in 0...1 {
+                    audit.validateArm(side:side,maxWristStep:170,maxForearmAngle:45)
+                }
                 result.validateWindow(audit.window,["right_elbow"],under:180,maxVelocityError:5200)
                 result.validateWindow(audit.window,["right_wrist"],under:210,maxVelocityError:5200)
                 precondition(result.detached==0)
@@ -440,6 +461,12 @@ extension HathaChecks {
                     result.validateWindow(336...356,["left_wrist"],under:210,maxVelocityError:2400)
                 case (217019,nil,"mac-center-phone-main26-r-stress"):
                     result.validateWindow(336...356,["left_wrist"],under:230,maxVelocityError:2400)
+                // An elbow crossing the phone's depth plane just before
+                // the Mac loses it left the wrist on the wrong side.
+                case (211266,"712483","mac-1080-phone-sensor26-l-stress"):
+                    result.validateWindow(982...1041,["right_elbow"],under:190,maxVelocityError:3500)
+                    result.validateWindow(982...1041,["right_wrist"],under:320,maxVelocityError:5000)
+                    result.validateWindow(1028...1041,["right_wrist"],under:220,maxVelocityError:900)
                 case (211266,"712483","mac-1080-phone-main26-r-stress"):
                     result.validateWindow(1560...1586,["left_wrist"],under:110,maxVelocityError:1200)
                 // Lowering a straight arm crosses a depth ambiguity.

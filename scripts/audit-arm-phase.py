@@ -91,7 +91,7 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--history", choices=HISTORIES, help="run one approach to the floor pose")
     parser.add_argument("--verify", action="store_true",
-                        help="flag lost right arm joints, shifts over 300 mm or a shift over 100 mm at the 2–3 ms repro")
+                        help="require both arms, limit shifts to 150 mm and the two regression windows to 100 mm")
     args = parser.parse_args()
     rows = list(sweep(args.check.resolve(), args.workers, [args.history] if args.history else HISTORIES))
     writer = csv.DictWriter(sys.stdout, list(rows[0]), lineterminator="\n")
@@ -100,10 +100,13 @@ if __name__ == "__main__":
     if args.verify:
         failures = []
         for row in rows:
-            if row["joint"].startswith("right_") and (
-                row["compared"] != len(WINDOW) or row["above300"]
-                or (row["start_ms"] == 2 and row["frame1561_mm"] > 100)
-            ):
-                failures.append(f"{row['history']} {row['view']} {row['joint']} at {row['start_ms']}–{row['end_ms']} ms")
+            # Check the entire transition. A change in the forearm can
+            # move the peak to an earlier frame or to the opposite side.
+            limit = 100 if row["start_ms"] in (2, 14) else 150
+            if row["compared"] != len(WINDOW) or row["peak_mm"] > limit:
+                failures.append(f"{row['history']} {row['view']} {row['joint']} at "
+                                f"{row['start_ms']}–{row['end_ms']} ms "
+                                f"(peak {row['peak_mm']} mm at {row['peak_frame']}, "
+                                f"{row['compared']}/{len(WINDOW)} compared)")
         if failures:
             sys.exit("Arm depth lost or unstable in " + ", ".join(failures))

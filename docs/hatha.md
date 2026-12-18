@@ -1133,3 +1133,7 @@ The [Downward Dog regression](hatha-v21.24.md) uses the visible part of a croppe
 ## Mirror 21.25 • Using the second view when absolute depth fails
 
 In the [right forearm replay](hatha-v21.25.md), shifting the phone exposure by 1 ms moved the wrist by less than 6 mm at the failure frame, down from 405 mm. Errors of at least 400 mm fell from 594 to zero across 33 timings. When both arms rose earlier in the sequence, a separate 1 ms comparison worsened to 197 mm. The replay includes that open case and a large depth error when the entire far arm disappears.
+
+## Mirror 21.26 • Keeping the arm steady as the wrist leaves one view
+
+The [arm timing and cropped wrist tests](hatha-v21.26.md) caught a large change in elbow depth when a raised hand passed above the phone image. In the Downward Dog replay, moving the phone exposure by 1 ms caused 152 differences over 100 mm across the two views. That fell to four. In 20 unseen courses, wrist error steps of at least 100 mm fell from 1,662 to 1,584. Large jumps during almost stationary motion rose from 54 to 62. The report preserves the worst examples for follow-up.

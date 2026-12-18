@@ -36,6 +36,8 @@ extension HathaChecks {
         var legProbe:LegProbe?
         var riseFromLunge=false
         var slideLeftHand=false
+        enum Salute {case ordinary,drift}
+        var salute:Salute?
         var label:String {name.isEmpty ? path.rawValue:name}
         func lenses(_ frame:Float)->(Lens,Lens) {
             let ramp=min(1,frame/24),phase=frame*0.021
@@ -103,6 +105,40 @@ extension HathaChecks {
                                  abs(simd_distance(body[9],body[11])-377*build.proportions.leg)<0.01)
                 }
             }
+            if salute != nil {
+                // Continuous independent arm motion sampled at each camera exposure.
+                // Free salutes become a high reach and a delayed short reach,
+                // alternating by side. Preserve the hand contacts during floor work.
+                let seconds=frame/20
+                for i in 0...1 {
+                    let sign:Float=i==0 ? -1:1
+                    let g=build.proportions.arm
+                    let start=body[i],wrist=body[i+4]
+                    let initial=body[i+2]
+                    let phase=seconds*1.2+sign*1.35
+                    let drive=(1+sin(phase))*0.5
+                    let x=clipped((pose.elevation[i]-8)/125,0,1)
+                    let weight=x*x*(3-2*x)*(1-pose.reach.x)
+                    var e=initial,w=wrist
+                    if weight>0 {
+                        let a=(pose.elevation[i]-weight*(12+71*drive))*rad
+                        let l=g*(502-weight*(65+135*drive))
+                        let spread=g*sign*(63+80*weight*(1-drive))
+                        let lateral=simd_quatf(angle:pose.sideBend*rad,axis:P(0,0,1))
+                        let target=start+lateral.act(P(spread,l*cos(a),-l*sin(a)))
+                        (e,w)=limb(start,target,280*g,236*g,-1)
+                        precondition(simd_distance(w,target)<0.01)
+                    }
+                    let swivel=(sign*(weight*(15+45*drive)+pose.reach.x*(24+18*sin(phase))))*rad
+                    let joint=start+simd_quatf(angle:swivel,axis:simd_normalize(w-start)).act(e-start)
+                    body[i+2]=joint
+                    body[i+4]=w
+                    precondition(abs(simd_distance(joint,w)-236*g)<0.01 &&
+                                 abs(simd_distance(joint,start)-280*g)<0.01)
+                    if pose.reach.x==1 {precondition(w==wrist)}
+                    precondition(joint.y<0 && w.y<0)
+                }
+            }
             guard path == .walk else {return body}
             // Relative translation at a fixed camera pair. Keep the room's
             // floor plane fixed. This is a moving platform, not a gait model.
@@ -147,7 +183,16 @@ extension HathaChecks {
             }
             // Draw for every joint in stable order, even across occlusion.
             for key in names {
-                let dx=jitter()/1280,dy=jitter()/720
+                var dx=jitter()/1280,dy=jitter()/720
+                // Shift each phone arm coherently after enrollment. Hide and
+                // crop using the same geometry and jitter draws as the control.
+                if salute == .drift,t>4,abs(lens.yaw)>Float.pi/4,
+                   key.hasSuffix("_wrist") || key.hasSuffix("_elbow") || key.hasSuffix("_shoulder") {
+                    let phase=(t-4)*3.1+(key.hasPrefix("right") ? 0.3:2.7)
+                    let amplitude=(1-cos((t-4)*1.8))*0.5
+                    dx+=amplitude*17*sin(phase)/1280
+                    dy+=amplitude*21*cos(phase)/720
+                }
                 if hidden.contains(key) {points[key]=nil;continue}
                 guard let p=points[key] else {continue}
                 let x=p.x+dx,y=p.y+dy
