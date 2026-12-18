@@ -136,6 +136,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (3388549661,"237551890","mac-720-phone-sensor26-r-field"):
+                window=1537...1580;region = .arms
             case (2145684592,"1675192644","mac-center-phone-crop-l-field"):
                 window=760...860;region = .arms
             case (1367111277,"96974832","mac-center-phone-crop-r-field"),
@@ -234,6 +236,16 @@ extension HathaChecks {
                test.phoneLead==base.phoneLead || test.phoneLead==0.026 {
                 result.validateWindow(310...357,["left_elbow"],under:220,maxVelocityError:3000)
                 result.validateWindow(310...357,["left_wrist"],under:390,maxVelocityError:4000)
+            }
+            if seed==3388549661,let audit {
+                // At a 2 ms phone lead the right forearm used to reverse
+                // during Tabletop to Downward Dog. Check every exposure
+                // for either arm held low as well as the bilateral raise.
+                audit.validateArm(side:0,maxWristStep:170,maxForearmAngle:45)
+                result.validateWindow(audit.window,["right_elbow"],under:180,maxVelocityError:5200)
+                result.validateWindow(audit.window,["right_wrist"],under:210,maxVelocityError:5200)
+                precondition(result.detached==0)
+                continue
             }
             if holding != nil {
                 // The other regression windows assume a bilateral lift.

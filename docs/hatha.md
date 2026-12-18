@@ -1129,3 +1129,7 @@ An [experiment with the age of wrist observations](hatha-wrist-trial.md) improve
 ## Mirror 21.24 • When only the elbow stays in frame
 
 The [Downward Dog regression](hatha-v21.24.md) uses the visible part of a cropped forearm to check its depth. Across 33 camera timings, left wrist errors over 400 mm fell from 146 to zero with unchanged coverage. A different right forearm reversal remains when both cameras see the hand but cannot agree on its 3D location. The replay commands include both failures.
+
+## Mirror 21.25 • Using the second view when absolute depth fails
+
+In the [right forearm replay](hatha-v21.25.md), shifting the phone exposure by 1 ms moved the wrist by less than 6 mm at the failure frame, down from 405 mm. Errors of at least 400 mm fell from 594 to zero across 33 timings. When both arms rose earlier in the sequence, a separate 1 ms comparison worsened to 197 mm. The replay includes that open case and a large depth error when the entire far arm disappears.

@@ -268,6 +268,34 @@ private struct LimbViews {
             local.act(current).y>0.08 && other.y<0 && other.z>0.78
     }
 
+    // If absolute triangulation failed, a shared offset at the shoulder
+    // or elbow can still leave the link direction well observed. Anchor
+    // the other view at its own parent pixel at the fitted parent's depth.
+    private func relativeArm(_ key:String,phone:Bool,root:CameraPoint,plane:CameraPoint,
+                             ray:CameraPoint)->(depth:Float,error:Float)? {
+        guard let projection,!reverseFrontArms,!reverseSideArms,front.personCount==1,side.personCount==1,
+              abs(front.time-side.time)<=0.050 else {return nil}
+        let frame=phone ? front:side
+        let prefix=key.hasPrefix("left_") ? "left_":"right_"
+        let distal=key.hasSuffix("wrist")
+        let base=prefix+(distal ? "elbow":"shoulder")
+        // Require the whole chain. A suspect palm can still score 0.63.
+        guard confidence(prefix+"wrist").min()>=0.70,confidence(prefix+"shoulder").min()>=0.50,
+              confidence(prefix+"elbow").min()>=(distal ? 0.50:0.70),
+              let parent=pixel(frame,base),let target=pixel(frame,key) else {return nil}
+        let p=projection.ray(pixel:parent,side:!phone)
+        let t=projection.ray(pixel:target,side:!phone)
+        let anchor=atDepth(root,origin:p.origin,ray:p.direction,phone:!phone)
+        // Minimize distance from anchor + plane + x*ray to the target
+        // sightline. Reject nearly parallel views (sin² below 30°).
+        let n=simd_cross(t.direction,ray)
+        let denom=simd_length_squared(n)
+        guard denom>0.25 else {return nil}
+        let y=simd_cross(t.direction,t.origin-anchor-plane)
+        let x=simd_dot(n,y)/denom
+        return (x,simd_length(y-x*n))
+    }
+
     // Even when a wrist leaves the image, the visible forearm can
     // distinguish two wrist depths. Follow each candidate from the
     // measured elbow to the crop, using only the other exposure.
@@ -349,6 +377,18 @@ private struct LimbViews {
                 let limit=length*(crop ? 0.15:overhead ? 0.20:0.32)
                 axis=clipped(other,predicted-limit,predicted+limit)
             }
+        }
+        if wrist==nil,let partner=relativeArm(key,phone:phone,root:root,plane:plane,ray:ray),
+           // Keep the existing branch if the proposed depth change
+           // is smaller than the disagreement between the two rays.
+           partner.error<abs(partner.depth-axis),partner.error<0.30*length,
+           abs(hypot(radius,partner.depth)-length)<0.30*length {
+            // Bound the target by the two roots, allowing a small depth
+            // cue near tangency. Also bound the change from carried depth.
+            let limit=0.15*length
+            let bound=max(h,limit)
+            let depth=clipped(partner.depth,-bound,bound)
+            axis=clipped(depth,predicted-limit,predicted+limit)
         }
         let target=plane+ray*axis
         guard simd_length(target)>1 else {return nil}
