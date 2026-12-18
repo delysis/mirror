@@ -244,8 +244,10 @@ import ImageIO
     static func main() throws {
         let args=CommandLine.arguments
         if args.dropFirst().first=="--ankles" {
-            guard args.count==3 else {fatalError("Expected --ankles file")}
-            try HathaChecks.ankles(URL(fileURLWithPath:args[2]))
+            guard args.count==3 || (args.count==4 && args[3]=="--split") else {
+                fatalError("Expected --ankles file [--split]")
+            }
+            try HathaChecks.ankles(URL(fileURLWithPath:args[2]),split:args.count==4)
             return
         }
         if args.dropFirst().first=="--wrists" {

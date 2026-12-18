@@ -37,6 +37,13 @@ SPLIT = (
     (211266, "mac-720-phone-sensor26-r-stress", 712483, "left_ankle", 1550, 1584),
     (213719, "mac-1080-phone-main24-r-stress", 11033915, "left_wrist", 1063, 1076),
 )
+# An ankle returning without a knee, plus two rapid wrist reversals.
+REVERSAL = (
+    (217356, "mac-center-phone-crop-r-stress", 851287, "left_ankle", 1325, 1353),
+    (217356, "mac-center-phone-crop-r-field", 851287, "left_ankle", 1325, 1353),
+    (217019, "mac-1080-phone-ultra13-r-stress", None, "left_wrist", 336, 356),
+    (211266, "mac-1080-phone-main26-r-stress", 712483, "left_wrist", 1560, 1586),
+)
 POSITION = ("error_mm", "error_px")
 MOTION = ("step_error_mm", "velocity_error_mm_s", "planted_step_mm")
 
@@ -84,9 +91,10 @@ if __name__ == "__main__":
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--split", action="store_true", help="test the split visibility windows")
     selection.add_argument("--recovery", action="store_true", help="test the limb recovery windows")
+    selection.add_argument("--reversal", action="store_true", help="test depth reversals and rebound")
     args = parser.parse_args()
     leads = range(33) if args.lead is None else [args.lead]
-    cases = SPLIT if args.split else RECOVERY if args.recovery else CASES
+    cases = REVERSAL if args.reversal else SPLIT if args.split else RECOVERY if args.recovery else CASES
     trials = [(case, lead) for case in cases for lead in leads]
     with ThreadPoolExecutor(args.workers) as pool:
         writer = None

@@ -256,6 +256,21 @@ extension HathaChecks {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // Each cycle the near crop brings one ankle back without
+                // a knee. A hip-depth guess put the leg through the torso.
+                case (217356,"851287","mac-center-phone-crop-r-stress"),
+                     (217356,"851287","mac-center-phone-crop-r-field"):
+                    for window in [557...585,1325...1353] {
+                        result.validateWindow(window,["left_knee","left_ankle"],under:410,maxVelocityError:1600)
+                    }
+                // One view of the elbow and two noisy wrist rays during
+                // extension. Include the correction after losing a wrist.
+                case (217019,nil,"mac-1080-phone-ultra13-r-stress"):
+                    result.validateWindow(336...356,["left_wrist"],under:210,maxVelocityError:2400)
+                case (217019,nil,"mac-center-phone-main26-r-stress"):
+                    result.validateWindow(336...356,["left_wrist"],under:230,maxVelocityError:2400)
+                case (211266,"712483","mac-1080-phone-main26-r-stress"):
+                    result.validateWindow(1560...1586,["left_wrist"],under:110,maxVelocityError:1200)
                 // Lowering a straight arm crosses a depth ambiguity.
                 // Overweighting the previous elbow here sent the returning
                 // wrist a metre behind its target on the way to Mountain.
@@ -264,6 +279,9 @@ extension HathaChecks {
                 case (213719,"881609","mac-1080-phone-main24-r-field"):
                     result.validateWindow(1056...1088,["left_wrist"],under:240,maxVelocityError:4700)
                 case (218306,"482671","mac-1080-phone-crop-r-field"):
+                    // With one visible elbow a small disagreement in
+                    // wrist height used to alternate between two depths.
+                    result.validateWindow(327...338,["left_wrist"],under:75,maxVelocityError:1500)
                     result.validateWindow(1824...1850,["left_wrist"],under:180,maxVelocityError:3600)
                 // Partial profile arms during the two transitions between
                 // half lift and chair. Test the complete exchange of depth,

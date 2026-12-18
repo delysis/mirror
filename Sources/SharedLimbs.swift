@@ -235,12 +235,35 @@ private struct LimbViews {
         return result
     }
 
-    func stereoWrist(_ name:String)->CameraPoint? {
+    // At full extension the wrist fixes the elbow. Check both total reach
+    // and the elbow's perpendicular distance from its own observed ray.
+    private func straightElbow(_ start:CameraPoint,_ wrist:CameraPoint,upper:Float,lower:Float,
+                               origin:CameraPoint,axis:CameraPoint,prior:CameraPoint?=nil)->CameraPoint? {
+        let span=simd_distance(start,wrist)
+        guard span>1 else {return nil}
+        let elbow=start+(wrist-start)*(upper/span)
+        let miss=simd_length(simd_cross(elbow-origin,axis))
+        // Tighten the fit before replacing a substantially different
+        // elbow bend. A noisy wrist alone can otherwise flip the elbow.
+        let disagrees = prior.map {simd_distance($0,elbow)>0.35*upper} ?? false
+        let tolerance:Float = disagrees ? 0.15:0.20
+        return hypot(span-upper-lower,miss)<tolerance*upper ? elbow:nil
+    }
+
+    func stereoWrist(_ name:String,quality:V2,start:CameraPoint,upper:Float,lower:Float)->CameraPoint? {
         guard let projection,abs(front.time-side.time)<=0.050,
               !reverseFrontArms,!reverseSideArms,confidence(name+"wrist").min()>0.5,
-              let a=front.joints[name+"wrist"],let b=side.joints[name+"wrist"] else {return nil}
-        return projection.locate(V2(Float(a.x)*Float(front.width),Float(a.y)*Float(front.height)),
-                                 V2(Float(b.x)*Float(side.width),Float(b.y)*Float(side.height)))
+              let a=pixel(front,name+"wrist"),let b=pixel(side,name+"wrist") else {return nil}
+        if let wrist=projection.locate(a,b) {return wrist}
+        // A profile pitch error can separate the two wrist rays vertically.
+        // Let the elbow's independent ray corroborate a near-straight reach.
+        let phone=quality.y>quality.x
+        guard abs(front.time-side.time)<=0.020,quality.max()>0.5,
+              let p=pixel(phone ? side:front,name+"elbow"),
+              let wrist=projection.locate(a,b,verticalTolerance:0.40*lower) else {return nil}
+        let (origin,axis)=projection.ray(pixel:p,side:phone)
+        guard straightElbow(start,wrist,upper:upper,lower:lower,origin:origin,axis:axis) != nil else {return nil}
+        return wrist
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
@@ -252,17 +275,12 @@ private struct LimbViews {
         guard !(phone ? reverseSideArms:reverseFrontArms),let p=frame.joints[name] else {return nil}
         let xy=V2(Float(p.x)*Float(frame.width),Float(p.y)*Float(frame.height))
         guard let (origin,axis)=ray(xy,phone:phone) else {return nil}
-        // A noisy stereo wrist just beyond reach can still locate a
-        // straight arm. Require the elbow ray to agree with that fit.
-        // A stale wrist in a fold can otherwise reverse the entire arm.
-        if let wrist,abs(front.time-side.time)<=0.020 {
-            let span=simd_distance(start,wrist.point)
-            let excess=span-length-wrist.length
-            if excess>0 {
-                let elbow=start+(wrist.point-start)*(length/span)
-                let miss=simd_length(simd_cross(elbow-origin,axis))
-                if hypot(excess,miss)<0.15*length {return (elbow,wrist.point)}
-            }
+        // A noisy wrist just beyond reach can still locate a straight
+        // arm. A stale observation during a fold can reverse that arm.
+        if let wrist,abs(front.time-side.time)<=0.020,
+           simd_distance(start,wrist.point)>length+wrist.length,
+           let elbow=straightElbow(start,wrist.point,upper:length,lower:wrist.length,origin:origin,axis:axis,prior:expected) {
+            return (elbow,wrist.point)
         }
         return link(origin:origin,ray:axis,phone:phone,root:start,length:length,
                     expected:expected,wrist:wrist).map{($0,nil)}
@@ -350,31 +368,44 @@ private extension LimbViews {
         return V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height))
     }
 
-    // If the ankle is nearly on the hip ray after losing the entire leg,
-    // a flat image fit implies extreme flexion. When the profile sees
-    // only the nearer, extended leg, test extension away from the chest.
-    // Its projected direction must agree with both visible links.
-    // A tucked foot can share the ray direction but miss this test.
-    func foreshortenedAnkle(_ i:Int,hip:CameraPoint,span:CameraPoint,reach:Float,
-                          local:CameraPoint?) -> CameraPoint? {
+    // A local ankle without a knee inherits hip depth. During a fold
+    // that puts a distant foot close to the chest. Test extension on
+    // the measured ray, away from the chest, only on first acquisition.
+    func extendedAnkle(_ i:Int,hip:CameraPoint,span:CameraPoint,reach:Float,
+                       local:CameraPoint,obstructed:Bool)->CameraPoint? {
         let own=i==0 ? "right_":"left_",peer=i==0 ? "left_":"right_"
         let q=confidence(own+"ankle")
         let phone=q.x==0
-        let profile=phone ? front:side,view=phone ? 0:1
-        guard let projection,let local,simd_distance(hip,local)<0.35*reach,
-              abs(front.time-side.time)<=0.05,q.min()==0,q.max()>=0.5,
-              confidence(own+"hip")[view]==0 else {return nil}
-        guard let h=pixel(profile,peer+"hip"),let k=pixel(profile,peer+"knee"),
-              let a=pixel(profile,peer+"ankle"),let foot=pixel(phone ? side:front,own+"ankle") else {return nil}
+        guard let projection,abs(front.time-side.time)<=0.05,
+              q.min()==0,q.max()>=0.5,
+              let foot=pixel(phone ? side:front,own+"ankle") else {return nil}
         let (o,d)=projection.ray(pixel:foot,side:phone)
         let mid=o+d*simd_dot(hip-o,d)
         let miss=simd_distance(mid,hip)
-        guard miss<0.24*reach else {return nil}
+        guard miss<reach else {return nil}
+        let endpoint=mid+d*copysign(sqrt(reach*reach-miss*miss),simd_dot(d,hip))
+        let link=endpoint-hip
+        if obstructed, simd_dot(link,simd_normalize(hip))>0.50*reach,
+           abs(simd_dot(link,simd_normalize(span)))<0.35*reach {return endpoint}
+
+        // If the foot projects inward toward the other hip, the visible
+        // leg is a poor guide to a potentially tucked leg. Use the raw
+        // image for this test so an incorrect depth cannot justify itself.
+        let image=phone ? side:front
+        if let h=pixel(image,own+"hip"),let other=pixel(image,peer+"hip") {
+            let width=h-other
+            if simd_dot(foot-h,width) < -0.35*simd_length_squared(width) {return nil}
+        }
+        // Otherwise require a short local fit and a profile where the
+        // projected extension agrees with both links of the nearer leg.
+        let profile=phone ? front:side,view=phone ? 0:1
+        guard simd_distance(hip,local)<0.35*reach,miss<0.24*reach,
+              confidence(own+"hip")[view]==0,
+              let h=pixel(profile,peer+"hip"),let k=pixel(profile,peer+"knee"),
+              let a=pixel(profile,peer+"ankle") else {return nil}
         let lens=phone ? projection.mac:projection.phone
         let (_,v)=projection.ray(pixel:h,side:!phone)
         guard simd_dot(span,v)>0.5*simd_length(span),simd_distance(a,h)>0.72*reach*lens.scale else {return nil}
-        let endpoint=mid+d*copysign(sqrt(reach*reach-miss*miss),simd_dot(d,hip))
-        let link=endpoint-hip
         let u=phone ? link:CameraPoint(c*link.x-s*link.z,link.y,s*link.x+c*link.z)
         let axis=V2(u.x,u.y)-(h-lens.principal)/lens.focal*u.z
         let direction=simd_normalize(axis*lens.focal)
@@ -1080,8 +1111,9 @@ extension Rig {
                           let observed=views.splitAnkle(name,lastKnee:lastKnee,lastAnkle:lastAnkle,shin:b),
                           simd_distance(observed,lastAnkle)<=motion.jumpLimit {
                     tip=observed
-                } else if !swapped,joint == .zero,thigh==nil,
-                          let target=views.foreshortenedAnkle(i,hip:start,span:span,reach:a+b,local:tip) {
+                } else if !swapped,joint == .zero,thigh==nil,let foot=tip,
+                          let target=views.extendedAnkle(i,hip:start,span:span,reach:a+b,local:foot,
+                              obstructed:foldsIntoRibs(start,foot,a,b,pelvis)) {
                     tip=target
                 } else if !swapped,joint == .zero,thigh==nil,(tip==nil || start.y<0),
                           let recovered=views.ankleReturn(i,hip:start,span:span,reach:a+b,shin:b) {
@@ -1140,7 +1172,8 @@ extension Rig {
         transforms[upper] = Bone()
         transforms[lower] = Bone()
         if var measured = middle, simd_distance(measured, start) > 1 {
-            let stereo = hand && joint.min() == 0 && joint.max() > 0 ? views.stereoWrist(name) : nil
+            let stereo = hand && joint.min() == 0 && joint.max() > 0
+                ? views.stereoWrist(name,quality:joint,start:start,upper:a,lower:b) : nil
             // The remaining camera has no measurement along its optical
             // axis. Carry that component of the elbow in the moving upper
             // body frame instead of accepting a new monocular depth guess.
@@ -1174,9 +1207,13 @@ extension Rig {
                 if simd_distance(corrected,start) > 1 { measured = corrected }
             }
             var bend = start + simd_normalize(measured - start) * a
+            // Without stereo agreement the isolated second wrist cannot
+            // supply depth. Keep the ray connected to the observed elbow.
+            let isolated = hand && joint.min()==0 && joint.max()>0.5 && distal.min()>0.5 &&
+                views.projection != nil && stereo == nil && !views.reverseFrontArms && !views.reverseSideArms
             if hand,!inferredElbow,let wrist = views.wrist(i, quality: distal, elbow: bend, length: b) {
                 tip = wrist
-            } else if hand,!inferredElbow,distal.min()==0 {
+            } else if hand,!inferredElbow,distal.min()==0 || isolated {
                 // A profile wrist can disappear above the image, then
                 // return before the front view sees it. Carry forearm
                 // direction with the upper arm, never across the chest.
@@ -1199,7 +1236,8 @@ extension Rig {
                         }
                     }
                 }
-                if let tracked=views.singleArm(name+"wrist",quality:distal,start:bend,length:b,expected:expected) {
+                if (!isolated || simd_distance(expected,start)>0.95*(a+b)),
+                   let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected) {
                     tip=tracked.point
                 }
             }
@@ -1402,6 +1440,25 @@ extension Rig {
                 index += 1
             }
         }
+    }
+
+    // Test the same hinge the unobserved knee would use. Expand the
+    // fitted rib ellipsoid by the approximate 50 mm thigh radius in
+    // atlas space, then find the closest point along the thigh segment.
+    private func foldsIntoRibs(_ hip:CameraPoint,_ foot:CameraPoint,_ thigh:Float,
+                               _ shin:Float,_ pelvis:simd_quatf)->Bool {
+        // An ankle below the hip along the trunk axis is compatible
+        // with a crouch even when the thigh grazes the expanded ribs.
+        guard simd_dot(foot-hip,hip)<0,
+              let knee=Self.hingePosition(hip,foot,upper:thigh,lower:shin,previous:nil,
+                                         preferred:pelvis.act(CameraPoint(0,-1,0))) else {return false}
+        let (q,center,rib)=ribFrame()
+        guard rib.min()>1 else {return false}
+        let radii=rib+50
+        let p=q.inverse.act(hip-center)/radii
+        let d=q.inverse.act(knee-hip)/radii
+        let t=clipped(-simd_dot(p,d)/simd_length_squared(d),0,1)
+        return simd_length_squared(p+t*d)<1
     }
 
     private func ribFrame()->(simd_quatf,CameraPoint,CameraPoint) {
