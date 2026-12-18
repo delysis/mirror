@@ -314,7 +314,7 @@ private struct LimbViews {
     // but the two wrist rays do not agree on a 3D point.
     private func overheadReturn(_ key:String,phone:Bool,carried:CameraPoint,
                                 current:CameraPoint,alternate:CameraPoint,
-                                roots:(current:CameraPoint,alternate:CameraPoint),forearm:Float?)->Bool {
+                                roots:(current:CameraPoint,alternate:CameraPoint),upper:Float,forearm:Float?)->Bool {
         guard !phone,!reverseSideArms,key.hasSuffix("elbow") else {return false}
         let distal=key.hasPrefix("left_") ? "left_wrist":"right_wrist"
         guard let p=pixel(front,distal),pixel(side,key)==nil else {return false}
@@ -323,20 +323,25 @@ private struct LimbViews {
         let prior=local.act(carried)
         guard prior.z>0.84 else {return false}
         let other=local.act(alternate)
-        // A noisy wrist must not send a descending arm back through
-        // vertical. Refine depth only within the same direction of bend.
-        if let forearm,let projection,local.act(current).y*other.y>0 {
+        // The provisional direction already favors one root. Use
+        // the transported bend instead, unless it is within the link
+        // fit uncertainty of vertical. A near-zero sign on its own
+        // cannot justify reversing an arm moving through the apex.
+        let tolerance:Float=0.04
+        let bend=abs(prior.y)>tolerance ? prior.y:local.act(current).y
+        if let forearm,let projection,bend*other.y>0 {
             let (origin,ray)=projection.ray(pixel:p,side:false)
             // The distance to the wrist ray is a lower bound. Both
             // reachable roots cost zero, even when one is much closer.
             func excess(_ elbow:CameraPoint)->Float {
                 max(0,simd_length(simd_cross(elbow-origin,ray))-forearm)
             }
-            // A large error at both roots points to bad registration.
-            // Avoid committing to a depth from a contradictory wrist.
-            let margin=0.04*forearm
+            // Both link lengths affect absolute reach. Combine their
+            // fit tolerances in quadrature, but keep the tighter forearm
+            // margin for comparing roots and checking the profile wrist.
+            let margin=tolerance*forearm
             let other=excess(roots.alternate)
-            if other<=margin,excess(roots.current)>other+margin {
+            if other<=tolerance*hypot(upper,forearm),excess(roots.current)>other+margin {
                 guard let profile else {return true}
                 // A height disagreement can prevent triangulation even
                 // when the profile gives useful depth. Require the closest
@@ -522,7 +527,7 @@ private struct LimbViews {
             // point is damped near tangency and can lie inside the sphere.
             let overhead=overheadReturn(key,phone:phone,carried:(expected-root)/length,
                                         current:(plane+ray*axis)/length,alternate:(plane+ray*other)/length,
-                                        roots:(root+plane-ray*other,alternate),forearm:forearm)
+                                        roots:(root+plane-ray*other,alternate),upper:length,forearm:forearm)
             // Compare the actual transported prediction with the other
             // root only while its depth sign is uncertain. Testing the
             // full intersection instead can reject an accurate carry.

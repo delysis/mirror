@@ -108,18 +108,38 @@ extension HathaChecks {
         }
     }
 
+    // At 20 Hz a one-millisecond change in phone lead used to flip
+    // the elbow depth during the return from Salute. Test both views
+    // after every input, including intermediate phone-only submissions.
+    private static func checkStaggeredDescent(_ result:Metrics,_ audit:LimbAudit,lead:Float) {
+        let nearSwitch=lead==0.008 || lead==0.009
+        let limit:Float=nearSwitch ? 225:375
+        precondition(result.fit && result.linked && result.detached==0)
+        audit.validateArm(side:0,maxWristStep:220,maxForearmAngle:35,maxUpperAngle:50,
+                          bounds:(limit,nearSwitch ? 75:130))
+        result.validateWindow(audit.window,["right_elbow","right_wrist"],under:limit,
+                              maxVelocityError:7000)
+    }
+
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         var tests=matrix(seed:seed)
         // Shift the phone through one Mac interval while preserving exposure
         // order and thus the per-camera noise sequence. Keep enrollment fixed.
-        var selected=only,phoneLead:Float?
+        var selected=only,phoneLead:Float?,phoneFPS:Float?
         let holding=Holding.allCases.first { only?.hasSuffix($0.rawValue)==true }
         if let holding,let only {selected=String(only.dropLast(holding.rawValue.count))}
         if let only=selected,let suffix=only.range(of:"-lead-",options:.backwards),
            let lead=Int(only[suffix.upperBound...]),(0...32).contains(lead) {
             selected=String(only[..<suffix.lowerBound])
             phoneLead=Float(lead)/1000
+        }
+        // A named course may also vary the phone rate. Keep the seed
+        // and motion fixed. Each new exposure still draws fresh noise.
+        if let only=selected,let suffix=only.range(of:"-fps-",options:.backwards),
+           let rate=Int(only[suffix.upperBound...]),(1...60).contains(rate) {
+            selected=String(only[..<suffix.lowerBound])
+            phoneFPS=Float(rate)
         }
         // Keep the ordinary matrix and its RNG stream unchanged. This pair
         // replays an independent high reach with the left wrist cropped
@@ -139,6 +159,10 @@ extension HathaChecks {
             // Keep the original test identity for all regression checks.
             var test=base
             if let phoneLead {test.phoneLead=phoneLead}
+            if let phoneFPS {
+                precondition(test.phoneLead*phoneFPS<1,"Phone lead must be less than one exposure interval")
+                test.phoneFPS=phoneFPS
+            }
             let label=only ?? test.label
             // Inspect every exposure, including the phone update between
             // two Mac frames. Keep the display-tick metrics comparable.
@@ -209,6 +233,16 @@ extension HathaChecks {
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")
+            // Timing-specific bounds below apply to the stock camera
+            // profile. Exercise the same real solver at alternate rates.
+            if test.phoneFPS != base.phoneFPS {
+                precondition(result.detached==0)
+                if let audit,holding==nil,test.phoneFPS==20,seed==2317029,
+                   noise=="8930145",test.label=="mac-center-phone-sensor26-l-field" {
+                    checkStaggeredDescent(result,audit,lead:test.phoneLead)
+                }
+                continue
+            }
             // Follow the first usable sample through the end of the
             // transition. Earlier losses still count in the full score.
             if test.phoneLead==base.phoneLead {
@@ -377,6 +411,16 @@ extension HathaChecks {
                                       bounds:(210,75))
                     result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
                                           maxVelocityError:4500)
+                    if only==nil {
+                        var staggered=test
+                        staggered.phoneFPS=20
+                        for lead:Float in [0.008,0.009] {
+                            staggered.phoneLead=lead
+                            let probe=LimbAudit(window:audit.window,region:.arms)
+                            let descent=replay(staggered,record:false,limbAudit:probe)
+                            checkStaggeredDescent(descent,probe,lead:lead)
+                        }
+                    }
                 case 2317029:
                     // In lunge, losing both frontal hips used to unwind
                     // the hinge. In Low Cobra the far ankle then returned
