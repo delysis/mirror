@@ -484,6 +484,17 @@ private extension LimbViews {
         return V2(Float(j.x)*Float(frame.width),Float(j.y)*Float(frame.height))
     }
 
+    // Signed distance inside the image at the shoulder scale.
+    // An out-of-range depth cannot provide evidence of a crop.
+    private func margin(_ point:CameraPoint,inPhone:Bool)->Float? {
+        guard let projection else {return nil}
+        let lens=inPhone ? projection.phone:projection.mac
+        let frame=inPhone ? side:front
+        let local=inPhone ? CameraPoint(c*point.x-s*point.z,point.y,s*point.x+c*point.z):point
+        guard let p=lens.image(local) else {return nil}
+        return min(p.x,p.y,Float(frame.width)-p.x,Float(frame.height)-p.y)/lens.scale
+    }
+
     // A local ankle without a knee inherits hip depth. During a fold
     // that puts a distant foot close to the chest. Test extension on
     // the measured ray, away from the chest, only on first acquisition.
@@ -512,10 +523,20 @@ private extension LimbViews {
             let width=h-other
             if simd_dot(foot-h,width) < -0.35*simd_length_squared(width) {return nil}
         }
-        // Otherwise require a short local fit and a profile where the
-        // projected extension agrees with both links of the nearer leg.
+        // A low image residual can hide a leg folded back on itself.
+        // Prefer extension away from the chest if it explains the crop,
+        // the opposite endpoint is well inside, and a tucked heel halfway
+        // along the extension would still have been in frame.
+        let localReach=simd_distance(hip,local)
+        if localReach<0.4*reach,miss<0.32*reach,simd_dot(link,simd_normalize(hip))>0.60*reach,
+           abs(simd_dot(link,simd_normalize(span)))<0.50*reach,
+           let center=margin((hip+endpoint)*0.5,inPhone:!phone),center>0,
+           let far=margin(endpoint,inPhone:!phone),far < -0.025*reach,
+           let near=margin(2*mid-endpoint,inPhone:!phone),near>0.10*reach {return endpoint}
+
+        // Otherwise require agreement with both links of the nearer leg.
         let profile=phone ? front:side,view=phone ? 0:1
-        guard simd_distance(hip,local)<0.35*reach,miss<0.24*reach,
+        guard localReach<0.35*reach,miss<0.24*reach,
               confidence(own+"hip")[view]==0,
               let h=pixel(profile,peer+"hip"),let k=pixel(profile,peer+"knee"),
               let a=pixel(profile,peer+"ankle") else {return nil}
@@ -619,7 +640,28 @@ private extension LimbViews {
         // When a fold places the hip well behind the chest, a carried
         // knee can be on the wrong depth branch after a phone dropout.
         // Recheck both solutions of the Mac ray.
-        guard projection != nil || (lone && (lastKnee==nil || folded) && single?.phone==false) else {return nil}
+        if projection==nil {
+            guard let single,!single.phone else {return nil}
+            if lone {
+                guard lastKnee==nil || folded else {return nil}
+            } else {
+                // The hip is hidden and the shin is nearly end-on. A short
+                // shin alone also fits a lunge. To start without history,
+                // require a collapsed thigh and both feet on similar rows.
+                let knee=confidence(name+"knee"),foot=confidence(name+"ankle")
+                let pixels=shin*single.lens.scale
+                guard knee.x>0.5,foot.x>0.5,knee.y==0,foot.y==0,confidence(name+"hip").x==0,
+                      let k=pixel(front,name+"knee"),let a=pixel(front,name+"ankle"),
+                      simd_distance(k,a)<0.5*pixels else {return nil}
+                if let lastAnkle {
+                    guard lastAnkle.z-hip.z>=0.5*(thigh+shin) else {return nil}
+                } else {
+                    let peer=name=="right_" ? "left_ankle":"right_ankle"
+                    guard let localKnee,simd_distance(localKnee,hip)<0.5*thigh,
+                          let opposite=pixel(front,peer),abs(a.y-opposite.y)<0.2*pixels else {return nil}
+                }
+            }
+        }
         if lone {
             let knee=confidence(name+"knee")
             guard knee.x>=0.5,knee.y==0,
@@ -638,19 +680,16 @@ private extension LimbViews {
             let radius2=length*length-simd_distance_squared(closest,root)
             guard radius2 > -0.65*length*length else {return []}
             let d=ray*sqrt(max(0,radius2))
-            // A knee may reappear first in the Mac after the visual
-            // hold expires. Test both roots of the current ray. No crop
-            // evidence is available until the other camera returns.
-            guard let projection else {return [(closest-d,0),(closest+d,0)]}
+            // With just a knee, compare both roots. With both rays and
+            // evidence of extension, test only the far intersections.
+            guard let projection else {
+                if !lone {return [(closest+d,0)]}
+                return [(closest-d,0),(closest+d,0)]
+            }
             // Prefer an explanation for the dropout when one solution
             // leaves the other frame and the alternative stays well inside.
-            let other=phone ? projection.mac:projection.phone
             let f=phone ? front:side
-            func margin(_ v:CameraPoint)->Float {
-                let a=phone ? v:CameraPoint(c*v.x-s*v.z,v.y,s*v.x+c*v.z)
-                guard let xy=other.image(a) else {return .infinity}
-                return min(xy.x,xy.y,Float(f.width)-xy.x,Float(f.height)-xy.y)/other.scale
-            }
+            func margin(_ v:CameraPoint)->Float {self.margin(v,inPhone:!phone) ?? .infinity}
             let near=margin(closest-d),far=margin(closest+d)
             let crop=min(near,far)<20 && confidence(name+key).min()==0
             // For an off-axis joint, the optical axis is a poor proxy
@@ -801,6 +840,11 @@ private extension LimbViews {
                 // knee flexion has a positive moment about the hip line.
                 // Use this as a soft vote, alongside travel and abduction.
                 let bend=simd_dot(simd_cross(a,b),lateral)/(thigh*shin)
+                // Oblique rays must still give two links pointing away
+                // from the lens and a plausible bend at the knee.
+                if projection==nil {
+                    guard a.z>0,b.z>0,simd_dot(a,b)>0,bend > -0.10 else {continue}
+                }
                 let travel=(lastKnee.map{simd_distance(knee,$0)} ?? 0)
                           + (lastAnkle.map{simd_distance(ankle,$0)} ?? 0)
                 let across=abs(simd_dot(a,lateral))+abs(simd_dot(b,lateral))
@@ -997,12 +1041,12 @@ private struct LimbMotion {
     // large step at the tip. Give the entire chain one travel budget in
     // the chest or pelvis frame, so turning the torso does not slow a reach.
     func limitChain(_ rig:inout Rig, _ upper:Int, hand:Bool,
-                    root:CameraPoint, mid:CameraPoint, end:CameraPoint) {
+                    root:CameraPoint, mid:CameraPoint, end:CameraPoint, hipTransfer:simd_quatf?=nil) {
         let lower=upper+2,parent=hand ? 0:130
         guard rig.transforms[lower].active, prior.transforms[lower].active,
               prior.transforms[upper].active, prior.transforms[parent].active else {return}
         let pivot=rig.transforms[upper].camera(root,1)
-        let transfer=rig.transforms[parent].orientation(1)*prior.transforms[parent].orientation(1).inverse
+        let transfer=hipTransfer ?? (rig.transforms[parent].orientation(1)*prior.transforms[parent].orientation(1).inverse)
         let expected=pivot+transfer.act(prior.transforms[lower].camera(end,1)-prior.transforms[upper].camera(root,1))
         let step=simd_distance(expected,rig.transforms[lower].camera(end,1))
         // A short interval between different cameras can resolve depth
@@ -1125,7 +1169,7 @@ extension Rig {
         var middle = views.point(upper, mid, support: &joint, pairedElbow: pairedElbow)
         var tip = views.point(lower, end, support: &distal, pairedElbow: pairedElbow)
         let folded = !hand && start.z>0.75*simd_length(start)
-        var hipTransfer:simd_quatf?
+        var heldHipTransfer:simd_quatf?, observedHipTransfer:simd_quatf?
         var carriedAnkle: (point:CameraPoint, basis:simd_quatf)?
         var inferredElbow=false
         var upperBasis:simd_quatf?,lowerBasis:simd_quatf?
@@ -1166,7 +1210,7 @@ extension Rig {
                     if views.confidence(name+"hip").min()>=0.5 {
                         transfer=simd_quatf(from:old[130].orientation(1).act(lateral),to:pelvis.act(lateral))
                     } else {transfer=simd_quatf(angle:0,axis:lateral)}
-                    hipTransfer=transfer
+                    heldHipTransfer=transfer
                 }
                 let origin=old[130].camera(root,1)
                 func offset(_ id:Int,_ point:CameraPoint)->CameraPoint? {
@@ -1205,6 +1249,11 @@ extension Rig {
                     span:span,folded:folded,allowProfile:!swapped && tip==nil) {
                     middle=solve.knee
                     tip=solve.ankle
+                    // The recovered leg is constrained in camera space.
+                    // Do not add the hidden pelvis pitch to either limit.
+                    if views.projection==nil,tip != nil {
+                        observedHipTransfer=simd_quatf(angle:0,axis:CameraPoint(1,0,0))
+                    }
                     // Two legal link rotations can add up to a large
                     // foot jump. Limit the combined correction when a
                     // stereo ankle has no knee, or a single view must
@@ -1513,15 +1562,16 @@ extension Rig {
                             basis:transforms[id].orientation(1),width:lowerSize.x,scale:1)
                     }
                 }
+                let transfer = hold ? heldHipTransfer : observedHipTransfer
                 let q = motion.rotation(id, parent: parent, in: self, rate: rate, hold: hold && !projected,
-                                        axis: axes[j], hipTransfer: j == 0 && hold ? hipTransfer : nil)
+                                        axis: axes[j], hipTransfer: j == 0 ? transfer : nil)
                 let pivot = j == 0 ? root : mid
                 let base = transforms[parent].camera(pivot, 1)
                 let size = limbs[id-10]
                 transforms[id] = Bone.link(pivot, pivot + axes[j], base, base + q.act(axes[j]) * size.w,
                                            basis: q, width: size.x, scale: 1)
             }
-            motion.limitChain(&self,upper,hand:hand,root:root,mid:mid,end:end)
+            motion.limitChain(&self,upper,hand:hand,root:root,mid:mid,end:end,hipTransfer:observedHipTransfer)
             anchor = transforms[lower].active ? transforms[lower].camera(end, 1) : nil
         }
 

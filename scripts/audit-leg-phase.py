@@ -16,6 +16,8 @@ CASES = ((23, "mac-center-phone-sensor26-r-stress", "left", None),
 RECOVERY = ((218901, "mac-720-phone-crop-r-field", "right", 97462),
             (214137, "mac-1080-phone-sensor26-l-stress", "right", None),
             (172313, "mac-center-phone-crop-l-stress", "left", None))
+EXTENSION = ((4050290423, "mac-center-phone-crop-r-field", "left", 174236390),
+             (3630361793, "mac-1080-phone-crop-r-field", "left", 2637904321))
 COURSE = ("worst_mm", "unlocated", "world_pck100", "hip_axis_p95_deg", "thorax_p95_deg",
           "scale_p95", "planted_step_max_mm", "velocity_error_max_mm_s")
 
@@ -38,8 +40,8 @@ def score(check, seed, course, side, noise, lead):
         ):
             raise ValueError(f"Incomplete exposure audit for {label}")
         output = dict(seed=seed, course=course, lead_ms=lead, first=first, last=last)
-        recovery = (seed, course, side, noise) in RECOVERY
-        if recovery:
+        detailed = noise is not None
+        if detailed:
             output.update(side=side, noise=noise)
         output.update((key, summary[key]) for key in COURSE)
         with (Path(folder) / (label + ".csv")).open(newline="") as source:
@@ -61,7 +63,7 @@ def score(check, seed, course, side, noise, lead):
                 report, = (r for r in reports if (r["lens"], r["side"], r["link"]) == (lens, side, link))
                 for key in ("missing_n", "over45_n", "over90_n", "angle_max_deg", "step_max_mm"):
                     output[prefix+key] = round(float(report[key]), 2) if report[key] else ""
-                if recovery and joint == "knee":
+                if detailed and joint == "knee":
                     for key in ("axis_missing_n", "axis_max_deg"):
                         output[lens+"_"+key] = round(float(report[key]), 2) if report[key] else ""
         return output
@@ -71,12 +73,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", type=Path, help="test executable from scripts/test-render.sh")
     parser.add_argument("--workers", type=int, default=3)
-    parser.add_argument("--recovery", action="store_true", help="exercise the crop, chair and lunge handoffs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--recovery", action="store_const", dest="suite", const=RECOVERY,
+                      help="exercise the crop, chair and lunge handoffs")
+    mode.add_argument("--extension", action="store_const", dest="suite", const=EXTENSION,
+                      help="exercise foreshortened legs and genuine bends")
+    parser.set_defaults(suite=CASES)
     args = parser.parse_args()
     if "MIRROR_HATHA_NOISE_SEED" in os.environ:
         parser.error("these windows set the noise sequence per case")
     cases = [(args.check.resolve(), *case, lead) for lead in range(33)
-             for case in (RECOVERY if args.recovery else CASES)]
+             for case in args.suite]
     with ThreadPoolExecutor(args.workers) as pool:
         writer = None
         for row in pool.map(lambda case: score(*case), cases):

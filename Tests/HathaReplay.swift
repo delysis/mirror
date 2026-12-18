@@ -23,6 +23,17 @@ extension HathaChecks {
         var reframing=false
         var lensBias:Float=0
         var phoneLead:Float=0.008
+        enum LegProbe:CaseIterable {
+            case lift,tuck,shortStep,partialStep
+            var step:Float? {
+                switch self {
+                case .shortStep:return 325
+                case .partialStep:return 680
+                default:return nil
+                }
+            }
+        }
+        var legProbe:LegProbe?
         var label:String {name.isEmpty ? path.rawValue:name}
         func lenses(_ frame:Float)->(Lens,Lens) {
             let ramp=min(1,frame/24),phase=frame*0.021
@@ -54,7 +65,20 @@ extension HathaChecks {
         }
 
         func model(_ pose:Pose,_ frame:Float)->[P] {
-            let body=mannequin(pose,build:build)
+            var body=mannequin(pose,build:build)
+            if let legProbe,legProbe.step==nil {
+                // Rotate only the left shin around its knee. Use exposure
+                // time so the held phone view does not anticipate the Mac.
+                let tick=frame*macFPS/20
+                let t=clipped(min((tick-1296)/32,(1376-tick)/29),0,1)
+                if t>0 {
+                    let angle:Float=legProbe == .lift ? 45:35
+                    let bend=simd_quatf(angle:angle*rad*t*t*(3-2*t),axis:P(1,0,0))
+                    body[11]=body[9]+bend.act(body[11]-body[9])
+                    precondition(body[11].y <= -35 &&
+                                 abs(simd_distance(body[9],body[11])-377*build.proportions.leg)<0.01)
+                }
+            }
             guard path == .walk else {return body}
             // Relative translation at a fixed camera pair. Keep the room's
             // floor plane fixed. This is a moving platform, not a gait model.
@@ -65,7 +89,30 @@ extension HathaChecks {
         func observation(_ lens:Lens,_ body:[P],_ t:Double,_ pitch:Float,_ gap:Bool,
                          noiseState:inout UInt64)->PoseFrame {
             let raw=lens.frame(body,t,pitch,gap)
-            let hidden=selfOcclusion ? HathaVisibility.hidden(lens,body):Set<String>()
+            var hidden=selfOcclusion ? HathaVisibility.hidden(lens,body):Set<String>()
+            if legProbe == .tuck {
+                // This field scan ends at 4 s. Simulate a detector losing
+                // both legs, then inferring one hip and ankle in the Mac.
+                // Keep the ordinary crop, noise and original silhouette.
+                let tick=(t-4)*Double(macFPS)
+                if (1260..<1354.5).contains(tick) {
+                    hidden.formUnion(["left_knee","right_knee","left_ankle","right_ankle"])
+                    if tick>=1327.5,abs(lens.yaw)<Float.pi/4 {
+                        hidden.subtract(["left_hip","left_ankle"])
+                    }
+                }
+            }
+            if legProbe?.step != nil {
+                // A short step back leaves the knee flexed. Keep ordinary
+                // self-occlusion when the frontal detector recovers.
+                let tick=(t-4)*Double(macFPS)
+                if (1220..<1296.5).contains(tick) {
+                    let mac=abs(lens.yaw)<Float.pi/4
+                    if mac {hidden.insert("right_hip")}
+                    let onset:Double=legProbe == .shortStep ? 1275:1269
+                    if !mac || tick<onset-0.5 {hidden.formUnion(["right_knee","right_ankle"])}
+                }
+            }
             var points=raw.joints
             func jitter()->Double {
                 noiseState=noiseState &* 6364136223846793005 &+ 1442695040888963407
@@ -146,7 +193,16 @@ extension HathaChecks {
         defer {mac.transition(.off)}
         mac.plate = .bones
         mac.guides=true
-        let poses=sequence(holding:holding)
+        var poses=sequence(holding:holding)
+        if trial.legProbe == .tuck {
+            precondition(poses[27].name=="Low cobra" && poses[28].name=="Tabletop")
+            poses[27]=poses[28]
+        }
+        if let step=trial.legProbe?.step {
+            precondition(poses[26].name=="Plank" && poses[28].name=="Tabletop")
+            poses[26].feet.x=step
+            poses[27]=poses[28]
+        }
         let start=enroll(trial,neutral:trial.model(poses[0],0),mac:mac,phone:phone)
         var metrics=Metrics(),noiseState=trial.seed,evidence=Evidence()
         metrics.fit=mac.calibrated
@@ -207,6 +263,30 @@ extension HathaChecks {
         audit?.checkCoverage(trial,sideTick:sideTick)
         if record {audit?.report(trial)}
         return metrics
+    }
+
+    // The same loss of a knee and one ankle view can hide either a
+    // nearly extended leg in Cobra or a tucked heel in Tabletop.
+    static func checkBentReturn(_ trial:Trial) {
+        precondition(trial.scan == .field && trial.macFPS==30)
+        for probe in Trial.LegProbe.allCases {
+            var t=trial
+            t.legProbe=probe
+            let result=replay(t,record:false)
+            precondition(result.fit && result.linked && result.detached==0)
+            if probe == .shortStep {
+                result.validateWindow(1275...1296,["right_knee","right_ankle"],under:200,maxVelocityError:4000)
+                continue
+            }
+            if probe == .partialStep {
+                // When both shins look short, extending the bent knee
+                // kept it wrong long after the first ambiguous sample.
+                result.validateWindow(1285...1296,["right_knee","right_ankle"],under:420,maxVelocityError:1200)
+                continue
+            }
+            result.validateWindow(1328...1354,["left_ankle"],under:350,maxVelocityError:3000)
+            result.validateWindow(1328...1354,["left_knee"],under:500,maxVelocityError:2600)
+        }
     }
 
     static var controls:[Trial] {

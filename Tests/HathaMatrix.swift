@@ -136,6 +136,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (4050290423,"174236390","mac-center-phone-crop-r-field"):window=1329...1353
+            case (3630361793,"2637904321","mac-1080-phone-crop-r-field"):window=568...583
             case (2317029,"8930145","mac-720-phone-sensor-r-field"):window=1336...1355
             case (211266,"712483","mac-720-phone-sensor26-r-stress"):window=1565...1577
             case (213719,"11033915","mac-1080-phone-main24-r-stress"):
@@ -157,6 +159,10 @@ extension HathaChecks {
             let wrist=WristReturn.sample(seed,noise,test.label)
             let audit=wrist.map {LimbAudit(window:$0.window,region:.arms)}
                 ?? window.map {LimbAudit(window:$0,region:region)}
+            if seed==4050290423,noise=="174236390",
+               test.label=="mac-center-phone-crop-r-field",test.phoneLead==base.phoneLead,holding==nil {
+                checkBentReturn(test)
+            }
             let result=replay(test,record:only != nil,limbAudit:audit,holding:holding)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
@@ -240,6 +246,19 @@ extension HathaChecks {
             } else if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 4050290423,3630361793:
+                    // A hip returns with an ankle but no knee. Both depth
+                    // branches can give the correct frontal ankle pixel.
+                    audit.validate(side:1,thighUnder:55,shinUnder:55,maxAnkleStep:50)
+                    result.validateWindow(audit.window,["left_ankle","left_knee"],under:360,maxVelocityError:2500)
+                    if seed==4050290423 {
+                        if standard {
+                            result.validateWindow(1328...1328,["left_ankle","left_knee"],under:240)
+                        }
+                        // Earlier, a foreshortened shin reappears with
+                        // no frontal hip and no usable second projection.
+                        result.validateWindow(1270...1314,["right_knee","right_ankle"],under:480,maxVelocityError:4800)
+                    }
                 case 2317029:
                     // In lunge, losing both frontal hips used to unwind
                     // the hinge. In Low Cobra the far ankle then returned

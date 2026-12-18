@@ -1117,3 +1117,7 @@ An [experiment with the age of wrist observations](hatha-wrist-trial.md) improve
 ## Mirror 21.21 • A raised arm returns to view
 
 [Depth choices and replay commands](hatha-v21.21.md) cover a raised arm reappearing above a crop, an arm hidden by the nearer one, and a backward swing when both possible elbow positions fit the camera outline. In the 132-course synthetic challenge, false crossings fell from 226 to 96 wrist samples with the same number located. A separate moving-camera trial still misses a returning wrist by over a meter.
+
+## Mirror 21.22 • A leg pointing toward or away from the camera
+
+[Results and replay commands](hatha-v21.22.md) cover the Low Cobra depth error, a hidden hip in Plank and controls with tucked knees. Across two synthetic challenges, knee and ankle samples over a meter off fell from 1,003 to 154 without losing a previously located sample. Overall accuracy across the wider 2,760 trials changed very little. A lunge during a camera gap still produces a large error.
