@@ -161,6 +161,7 @@ func checkLimbMotion() {
     }
     checkSocketClearance(surface!,marks)
     checkPocketOcclusion(surface!)
+    checkIsolatedWrist()
     print("PASS rear turn, swapped sides, limb gaps, wrist spin, fast reach and time discontinuity")
 }
 
@@ -309,6 +310,72 @@ private func checkSocketClearance(_ image:CVPixelBuffer,_ marks:[String:Landmark
                 }
             }
             previous=rig
+        }
+    }
+}
+
+// One elbow disappears in profile. The wrist is still visible there,
+// but 100 mm of height disagreement precludes a stereo intersection.
+// Rotate a reaching forearm across 95% extension, then repeat starting
+// just below it. Freezing the previous wrist misses by ≥23 mm per tick.
+private func checkIsolatedWrist() {
+    typealias P = CameraPoint
+    var buffer:CVPixelBuffer?
+    precondition(CVPixelBufferCreate(nil,640,480,kCVPixelFormatType_32BGRA,nil,&buffer)==0)
+    let half=V2(320,240)
+    let lens=PairedProjection.Lens(anchor:half,principal:half,focal:V2(repeating:480),scale:0.4)
+    let offset=Float.pi/2
+    let basis=Bone.rotation(0,0,0)
+    let torso=Bone.basis(basis,P(repeating:1),pivot:P(0,-77,1315),target:.zero,scale:1)
+    let gh=Rig.glenohumeral[0],elbow=P(-212,-69,1040),wrist=EndAtlas.wrist[0]
+    let a=simd_distance(gh,elbow),b=simd_distance(elbow,wrist)
+    let start=torso.camera(gh,1)
+    func along(_ degrees:Float)->P {
+        let angle=degrees*Float.pi/180
+        return P(-sin(angle),0,-cos(angle))
+    }
+    let bend=start+along(10)*a
+    var body=Rig(scale:1)
+    for id in [0,26,27,28,29,130] {body.transforms[id]=torso}
+    func arm(_ e:P,_ w:P)->Rig {
+        var r=body
+        r.transforms[10]=Bone.link(gh,elbow,start,e,basis:basis,width:1,scale:1)
+        r.transforms[12]=Bone.link(elbow,wrist,e,w,basis:basis,width:1,scale:1)
+        return r
+    }
+    // A monocular fit at z = −120 preserves both Mac pixels. Once the
+    // elbow depth is corrected, that wrist is over 1.5 forearms away.
+    func flat(_ p:P)->P {
+        let u=1080/(1200+p.z)
+        return P(u*p.x,u*p.y,-120)
+    }
+    // Independent pinhole observations, 480 px focal length at 1.2 m.
+    func frame(_ side:Bool,_ tip:P,_ tick:Int)->PoseFrame {
+        func mark(_ p:P)->Landmark {
+            let q=side ? P(-p.z,p.y,p.x):p
+            let pixel=(half+V2(q.x,q.y)*(480/(1200+q.z)))/V2(640,480)
+            return Landmark(x:Double(pixel.x),y:Double(pixel.y),confidence:0.95)
+        }
+        var marks=["right_shoulder":mark(start),"left_shoulder":mark(torso.camera(Rig.glenohumeral[1],1)),
+                   "right_wrist":mark(side ? tip+P(0,100,0):tip)]
+        if !side {marks["right_elbow"]=mark(bend)}
+        return PoseFrame(pixelBuffer:buffer!,time:1+Double(tick)/30,personCount:1,joints:marks)
+    }
+    for degrees:Float in [46,50] {
+        let link=along(degrees)*b
+        var prior=arm(bend,bend+link)
+        for tick in 0...3 {
+            let tip=bend+simd_quatf(angle:Float(tick)*0.14,axis:P(0,0,1)).act(link)
+            let front=frame(false,tip,tick),side=frame(true,tip,tick)
+            let pair=PairedProjection(front,side,offset:offset,mac:lens,phone:lens)!
+            var model=body
+            model.mergeLimbs(arm(flat(bend),flat(tip)),body,offset:offset,front:front,side:side,
+                             previous:prior,dt:1/30,projection:pair)
+            let e=simd_distance(model.transforms[10].camera(elbow,1),bend)
+            let w=simd_distance(model.transforms[12].camera(wrist,1),tip)
+            precondition(e<5 && w<8,"Isolated wrist \(degrees)° tick \(tick), elbow \(e) mm, wrist \(w) mm")
+            checkRibClearance(model,0)
+            prior=model
         }
     }
 }

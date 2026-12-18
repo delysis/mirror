@@ -691,8 +691,15 @@ struct SharedBody {
             if let mac,phone==nil {single=(false,mac)}
             if let phone,mac==nil {single=(true,phone)}
         }
+        // A lost chest midpoint can leave one live shoulder and arm.
+        // Offer that lens for a socket-relative estimate only. A portrait
+        // or a duplicate rig from a lone camera cannot provide a baseline.
+        var armLens:PairedProjection.Lens?
+        if onlyPhone==nil, let single, macSource != .portrait, phoneSource != .portrait {
+            armLens=single.phone ? left.calibrated:right.calibrated
+        }
         model.mergeLimbs(a,b,offset:offset,front:front,side:other,previous:old,dt:max(0,Float(elapsed)),
-                         projection:projection,single:single)
+                         projection:projection,single:single,armLens:armLens)
         if frontBody && model.transforms[1].active {
             left.focus(front,body:model,breadth:breadth,trim:trim,prior:old==nil ? nil:previous?.mac,dt:dt)
         }

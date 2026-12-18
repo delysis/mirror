@@ -440,6 +440,27 @@ extension HathaChecks {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // A weakly supported alternate depth can strand the
+                // wrist behind the body for a whole hold. Keep both
+                // Downward Dog transitions and the quieter Cobra hold.
+                case (57219831,"52731892","mac-1080-phone-main26-r-field"):
+                    result.validateWindow(1551...1571,["left_wrist"],under:180,maxVelocityError:1000)
+                case (218306,"482671","mac-1080-phone-sensor-r-field"):
+                    result.validateWindow(789...809,["left_wrist"],under:310,maxVelocityError:1500)
+                case (213719,"881609","mac-1080-phone-sensor26-r-stress"):
+                    result.validateWindow(552...572,["left_wrist"],under:90,maxVelocityError:750)
+                // Losing the far shoulder during Chair must not throw
+                // away the remaining arm's perspective or reverse its depth.
+                case (211266,"712483","mac-center-phone-sensor26-l-stress"):
+                    result.validateWindow(976...1002,["left_elbow"],under:90,maxVelocityError:2000)
+                    result.validateWindow(976...1002,["left_wrist"],under:175,maxVelocityError:5000)
+                    result.validateWindow(979...980,["left_wrist"],under:165,maxVelocityError:3000)
+                case (217912,"984251","mac-1080-phone-main26-l-stress"):
+                    result.validateWindow(976...1002,["left_elbow"],under:100,maxVelocityError:1400)
+                    // Both cameras lose the wrist. Check the last visible
+                    // reach, the short inferred tail and the first return.
+                    result.validateWindow(976...991,["left_wrist"],under:180,maxVelocityError:1800)
+                    result.validateWindow(1072...1081,["left_wrist"],under:275,maxVelocityError:2100)
                 // A stale pair check can strand the wrist on the wrong
                 // side of the body during Half Lift. Test both phone sides,
                 // including the far arm with a noisy calibration.

@@ -34,7 +34,11 @@ struct PairedProjection {
     init?(_ front:PoseFrame,_ side:PoseFrame,offset:Float,mac a:Lens?,phone b:Lens?,supportedCrop:Bool=false) {
         guard abs(front.time-side.time)<=0.09,abs(sin(offset))>0.70,
               let a,let b,supportedCrop || a.supported(by:front,yaw:0),b.supported(by:side,yaw:offset) else {return nil}
-        mac=a;phone=b;c=cos(offset);s=sin(offset)
+        self.init(mac:a,phone:b,c:cos(offset),s:sin(offset))
+    }
+
+    fileprivate init(mac:Lens,phone:Lens,c:Float,s:Float) {
+        self.mac=mac;self.phone=phone;self.c=c;self.s=s
     }
 
     // Subtract the projected shoulder midpoint before intersecting rays.
@@ -77,7 +81,7 @@ private struct LimbViews {
     let a, b: Rig
     let front, side: PoseFrame
     let c, s: Float
-    let projection:PairedProjection?
+    var projection:PairedProjection?
     let single:(phone:Bool,lens:PairedProjection.Lens)?
     var reverseFrontArms = false, reverseSideArms = false
     private(set) var chestBasis = simd_quatf(angle:0,axis:CameraPoint(1,0,0))
@@ -104,6 +108,36 @@ private struct LimbViews {
         }
         reverseFrontArms = reversed(a,0)
         reverseSideArms = reversed(b,1)
+    }
+
+    // If a camera loses the opposite shoulder, the chest origin for that
+    // view is no longer measured. Register just this arm at its own socket.
+    func shoulderPair(_ name:String, socket:CameraPoint, lens:PairedProjection.Lens) -> PairedProjection? {
+        guard projection==nil, let single, !reverseFrontArms, !reverseSideArms,
+              abs(front.time-side.time)<=0.050, abs(s)>0.70, lens.scale>0.06,
+              front.personCount==1, side.personCount==1,
+              confidence(name+"elbow").min()>=0.70 else {return nil}
+        // single is the fully supported lens. Its partner must supply the
+        // entire observed arm, including the wrist missing in single.
+        let frame=single.phone ? front:side
+        let wrist=confidence(name+"wrist")
+        let other=name=="right_" ? "left_shoulder":"right_shoulder"
+        guard wrist[single.phone ? 0:1]>0.5, wrist[single.phone ? 1:0]==0,
+              pixel(frame,other)==nil, let optics=frame.compatibleOptics,
+              frame.time-(optics.inferredAt ?? frame.time)<=0.32,
+              (frame.joints[name+"shoulder"]?.confidence ?? 0)>=0.70,
+              let p=pixel(frame,name+"shoulder") else {return nil}
+        let q=single.phone ? socket:CameraPoint(c*socket.x-s*socket.z,socket.y,s*socket.x+c*socket.z)
+        guard let projected=lens.image(q) else {return nil}
+        // Invert the perspective divide at the fitted shoulder depth.
+        // The old origin cancels in the sum. Use it only to reject large
+        // disagreements, with the same tolerance as Lens.supported.
+        let shift=(p-projected)*(1+q.z*lens.scale/lens.focal.x)
+        guard simd_length(shift)<max(12,65*lens.scale) else {return nil}
+        let anchored=PairedProjection.Lens(anchor:lens.anchor+shift,principal:lens.principal,
+                                           focal:lens.focal,scale:lens.scale)
+        return PairedProjection(mac:single.phone ? anchored:single.lens,
+                                phone:single.phone ? single.lens:anchored,c:c,s:s)
     }
 
     func confidence(_ key: String) -> V2 {
@@ -218,10 +252,10 @@ private struct LimbViews {
     // both visible markers line up in height with the nearer arm,
     // the alternative projects behind that arm and a fresh silhouette
     // rules out the old depth. Never transfer the nearer arm's pose.
-    private func occludedArm(_ key:String,phone:Bool,root:CameraPoint,point:CameraPoint,alternative:CameraPoint,
-                             length:Float)->Bool {
+    private func occlusionWeight(_ key:String,phone:Bool,root:CameraPoint,point:CameraPoint,alternative:CameraPoint,
+                             length:Float)->Float {
         guard let projection,!reverseFrontArms,!reverseSideArms,
-              abs(front.time-side.time)<=0.050 else {return false}
+              abs(front.time-side.time)<=0.050 else {return 0}
         let blind=phone ? front:side,visible=phone ? side:front
         let left=key.hasPrefix("left_")
         let peer=left ? "right_":"left_",own=left ? "left_":"right_"
@@ -231,10 +265,10 @@ private struct LimbViews {
         for part in ["elbow","wrist"] {
             guard pixel(blind,own+part)==nil,
                   let p=pixel(visible,own+part),let q=pixel(visible,peer+part),
-                  abs(p.y-q.y)<0.06*length*local.scale else {return false}
+                  abs(p.y-q.y)<0.06*length*local.scale else {return 0}
         }
         guard let a=pixel(front,peer+joint),let b=pixel(side,peer+joint),
-              let nearer=projection.locate(a,b) else {return false}
+              let nearer=projection.locate(a,b) else {return 0}
         func relative(_ v:CameraPoint)->CameraPoint {
             phone ? v:CameraPoint(c*v.x-s*v.z,v.y,s*v.x+c*v.z)
         }
@@ -245,7 +279,7 @@ private struct LimbViews {
         guard below || simd_dot(alternative-point,chestBasis.act(CameraPoint(0,-1,0)))>0,
               relative(alternative-nearer).z>0.45*length,
               let target=lens.image(relative(alternative)),let current=lens.image(relative(point)),
-              let elbow=pixel(blind,peer+"elbow") else {return false}
+              let elbow=pixel(blind,peer+"elbow") else {return 0}
         func miss(_ p:V2)->Float {
             var distance=simd_distance(p,elbow)
             for part in joint=="elbow" ? ["shoulder","wrist"]:["wrist"] {
@@ -257,14 +291,20 @@ private struct LimbViews {
             return distance/lens.scale
         }
         let residual=miss(target)
-        guard residual<0.30*length,miss(current)>residual+0.32*length else {return false}
+        // Crossing the overlap boundary by a fraction of a pixel must
+        // not exchange two roots hundreds of millimeters apart. Fade the
+        // correction over two mask samples, bounded by the height tolerance.
+        let margin=0.30*length-residual
+        guard miss(current)>residual+0.32*length else {return 0}
+        guard margin > -0.06*length else {return 0}
         return Silhouette.read(blind.mask,size:V2(Float(blind.width),Float(blind.height))) {mask in
-            guard let mask,mask.inside(target)==true,mask.inside(current)==false else {return false}
+            guard let mask,mask.inside(target)==true,mask.inside(current)==false else {return 0}
             let r=max(2,0.10*length*lens.scale)
             for step in [V2(r,0),V2(0,r)] {
-                if mask.inside(current+step) != false || mask.inside(current-step) != false {return false}
+                if mask.inside(current+step) != false || mask.inside(current-step) != false {return 0}
             }
-            return true
+            let width=min(2/min(mask.scale.x,mask.scale.y)/lens.scale,0.06*length)
+            return clipped(1+margin/width,0,1)
         }
     }
 
@@ -451,12 +491,14 @@ private struct LimbViews {
             let current=root+plane+ray*axis,alternate=root+plane+ray*other
             let crop=abs(predicted)<0.20*length &&
                 croppedWrist(key,phone:phone,current:current,other:alternate,length:length)
-            if overhead || crop || occludedArm(key,phone:phone,root:root,point:current,
-                                                alternative:alternate,length:length) {
+            let support:Float = overhead || crop ? 1 : occlusionWeight(key,phone:phone,root:root,
+                                                        point:current,alternative:alternate,length:length)
+            if support>0 {
                 // Limit the depth correction before the ordinary angular
                 // limiter. A full root switch can jump two link lengths.
                 let limit=length*(crop ? 0.15:overhead ? 0.20:0.32)
-                axis=clipped(other,predicted-limit,predicted+limit)
+                let adjusted=clipped(other,predicted-limit,predicted+limit)
+                axis=support==1 ? adjusted : axis+support*(adjusted-axis)
             }
         }
         if wrist==nil,let partner=relativeArm(key,phone:phone,root:root,plane:plane,ray:ray),
@@ -530,15 +572,30 @@ private struct LimbViews {
 
     // With one elbow, there can be two wrist depths on its camera ray.
     // Check the transported depth against the other camera's wrist ray.
-    // Pitch error can make both targets miss. Keep continuity unless the
-    // local fit wins by more than a quarter of the forearm length.
-    func preferCarry(_ key:String,otherIsPhone:Bool,carried:CameraPoint,local:CameraPoint?,length:Float)->Bool {
-        guard let projection,let local,let p=pixel(otherIsPhone ? side:front,key) else {return true}
+    // Preserve a near-straight reach unless the local fit wins clearly.
+    // A bent arm has more freedom, so require positive evidence instead.
+    func preferCarry(_ key:String,otherIsPhone:Bool,carried:CameraPoint,local:CameraPoint?,
+                     length:Float,extended:Bool)->Bool {
+        guard let projection,let local,let p=pixel(otherIsPhone ? side:front,key) else {return extended}
         let (origin,axis)=projection.ray(pixel:p,side:otherIsPhone)
         func miss(_ point:CameraPoint)->Float {
             simd_length(simd_cross(axis,point-origin))
         }
-        return miss(carried) <= miss(local) + 0.25*length
+        if extended { return miss(carried) <= miss(local) + 0.25*length }
+        let residual=miss(carried)
+        guard residual+0.25*length<miss(local) else {return false}
+        if residual<0.38*length {return true}
+        // A height conflict can leave even the correct depth far from
+        // the second ray. Discount the irreducible gap only if both
+        // candidates fit the first camera and the rays are independent.
+        guard let q=pixel(otherIsPhone ? front:side,key) else {return false}
+        let first=projection.ray(pixel:q,side:!otherIsPhone)
+        let depth=first.direction-axis*simd_dot(first.direction,axis)
+        guard simd_length(depth)>0.48 else {return false}
+        for point in [carried,local] {
+            if simd_length(simd_cross(first.direction,point-first.origin))>0.15*length {return false}
+        }
+        return abs(simd_dot(carried-origin,simd_normalize(depth))) < 0.38*length
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
@@ -1285,7 +1342,8 @@ private struct LimbMotion {
 extension Rig {
     mutating func mergeLimbs(_ a: Rig, _ b: Rig, offset: Float, front: PoseFrame, side: PoseFrame,
                              previous: Rig? = nil, dt: Float = 0, projection:PairedProjection?=nil,
-                             single:(phone:Bool,lens:PairedProjection.Lens)?=nil) {
+                             single:(phone:Bool,lens:PairedProjection.Lens)?=nil,
+                             armLens:PairedProjection.Lens?=nil) {
         var views = LimbViews(a:a,b:b,front:front,side:side,c:cos(offset),s:sin(offset),
                               projection:projection,single:single)
         // An asynchronous camera update can leave the pair's latest time
@@ -1335,7 +1393,12 @@ extension Rig {
             clearSocket(i,start)
             let shoulder = transforms[28+i].camera(gh, 1)
             guides[i] = V2(shoulder.x, shoulder.y)
-            mergeChain(views, i, name, hand: true, start: shoulder, root: gh,
+            var arm=views
+            if projection==nil, let armLens, !swappedShoulders, !swappedArms,
+               motion?.prior.transforms[10+i].active == true {
+                arm.projection=views.shoulderPair(name,socket:shoulder,lens:armLens)
+            }
+            mergeChain(arm, i, name, hand: true, start: shoulder, root: gh,
                        mid: elbows[i], end: EndAtlas.wrist[i], motion: motion, swapped: swappedArms,
                        swappedShoulders: swappedShoulders)
             let hip = CameraPoint(sign * 87, -80, 811)
@@ -1638,10 +1701,16 @@ extension Rig {
                         }
                     }
                 }
-                if (!isolated || simd_distance(expected,start)>0.95*(a+b)),
+                // A local wrist can still refer to the old elbow depth.
+                // If it would overextend the corrected forearm, allow the
+                // carried depth to compete even with a flexed elbow. The
+                // second wrist ray must still corroborate the result.
+                let stretched=tip.map{simd_distance($0,bend)>1.38*b} ?? false
+                let extended=simd_distance(expected,start)>0.95*(a+b)
+                if !isolated || stretched || extended,
                    let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected),
                    !isolated || views.preferCarry(name+"wrist",otherIsPhone:joint.x>0,carried:tracked.point,
-                                                  local:tip,length:b) {
+                                                  local:tip,length:b,extended:extended) {
                     tip=tracked.point
                 }
             }

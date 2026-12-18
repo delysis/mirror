@@ -1137,3 +1137,7 @@ In the [right forearm replay](hatha-v21.25.md), shifting the phone exposure by 1
 ## Mirror 21.26 • Keeping the arm steady as the wrist leaves one view
 
 The [arm timing and cropped wrist tests](hatha-v21.26.md) caught a large change in elbow depth when a raised hand passed above the phone image. In the Downward Dog replay, moving the phone exposure by 1 ms caused 152 differences over 100 mm across the two views. That fell to four. In 20 unseen courses, wrist error steps of at least 100 mm fell from 1,662 to 1,584. Large jumps during almost stationary motion rose from 54 to 62. The report preserves the worst examples for follow-up.
+
+## Mirror 21.27 • Arm depth when a shoulder disappears
+
+The [Chair and reaching tests](hatha-v21.27.md) now check both views when a camera loses the far shoulder. In 76 fresh synthetic courses, false wrist jumps fell from 1,870 to 1,644. Six scans still failed on each build. The report also preserves a lunge where a wrist matched the Mac marker within two pixels but missed in depth by 36 cm, and a Cat pose where the wrist oscillated for 20 frames.
