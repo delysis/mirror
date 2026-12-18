@@ -570,32 +570,44 @@ private struct LimbViews {
         return wrist
     }
 
-    // With one elbow, there can be two wrist depths on its camera ray.
-    // Check the transported depth against the other camera's wrist ray.
-    // Preserve a near-straight reach unless the local fit wins clearly.
-    // A bent arm has more freedom, so require positive evidence instead.
-    func preferCarry(_ key:String,otherIsPhone:Bool,carried:CameraPoint,local:CameraPoint?,
-                     length:Float,extended:Bool)->Bool {
-        guard let projection,let local,let p=pixel(otherIsPhone ? side:front,key) else {return extended}
+    // Only one camera sees the elbow. Its own fit and the transported
+    // forearm can give very different wrist depths along that camera ray.
+    func resolveWrist(_ key:String,otherIsPhone:Bool,carried:CameraPoint,local:CameraPoint?,
+                      length:Float,extended:Bool)->CameraPoint? {
+        guard let projection,let local,let p=pixel(otherIsPhone ? side:front,key) else {
+            return extended ? carried:local
+        }
         let (origin,axis)=projection.ray(pixel:p,side:otherIsPhone)
         func miss(_ point:CameraPoint)->Float {
             simd_length(simd_cross(axis,point-origin))
         }
-        if extended { return miss(carried) <= miss(local) + 0.25*length }
-        let residual=miss(carried)
-        guard residual+0.25*length<miss(local) else {return false}
-        if residual<0.38*length {return true}
-        // A height conflict can leave even the correct depth far from
-        // the second ray. Discount the irreducible gap only if both
-        // candidates fit the first camera and the rays are independent.
-        guard let q=pixel(otherIsPhone ? front:side,key) else {return false}
+        let carriedMiss=miss(carried),localMiss=miss(local),margin=0.25*length
+        // Preserve a near-straight reach unless the local fit wins clearly.
+        if extended {return carriedMiss<=localMiss+margin ? carried:local}
+        let better=carriedMiss+margin<localMiss
+        let fallback=better && carriedMiss<0.38*length ? carried:local
+        guard abs(front.time-side.time)<=0.050,let q=pixel(otherIsPhone ? front:side,key) else {return fallback}
         let first=projection.ray(pixel:q,side:!otherIsPhone)
+        // The part of the first viewing direction observable across the
+        // second ray excludes the height offset between two skew rays.
         let depth=first.direction-axis*simd_dot(first.direction,axis)
-        guard simd_length(depth)>0.48 else {return false}
-        for point in [carried,local] {
-            if simd_length(simd_cross(first.direction,point-first.origin))>0.15*length {return false}
+        let separation=simd_length(depth)
+        guard separation>0.48 else {return fallback}
+        let x=simd_dot(carried-origin,depth),y=simd_dot(local-origin,depth)
+        if better,abs(x)<0.38*length*separation,
+           simd_length(simd_cross(first.direction,carried-first.origin))<=0.15*length,
+           simd_length(simd_cross(first.direction,local-first.origin))<=0.15*length {
+            return carried
         }
-        return abs(simd_dot(carried-origin,simd_normalize(depth))) < 0.38*length
+        // Intersect the observed depth with the segment joining the
+        // two targets. Keep a near miss at the carried endpoint only
+        // when the second camera also favors it. Otherwise a tiny
+        // bearing change can switch to the far end of the segment.
+        guard abs(x-y)>margin*separation else {return fallback}
+        let fraction=x/(x-y)
+        if fraction>=0 && fraction<=1 {return carried+(local-carried)*fraction}
+        if fraction<0,abs(x)<margin*separation,carriedMiss<localMiss {return carried}
+        return fallback
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
@@ -1672,8 +1684,8 @@ extension Rig {
                 }
             }
             var bend = start + simd_normalize(measured - start) * a
-            // Without stereo agreement the isolated second wrist cannot
-            // supply depth. Keep the ray connected to the observed elbow.
+            // Without stereo agreement, anchor the arm in the view
+            // that sees the elbow. The other wrist can constrain depth.
             let isolated = hand && joint.min()==0 && joint.max()>0.5 && distal.min()>0.5 &&
                 views.projection != nil && stereo == nil && !views.reverseFrontArms && !views.reverseSideArms
             if hand,!inferredElbow,let wrist = views.wrist(i, quality: distal, elbow: bend, length: b) {
@@ -1708,10 +1720,9 @@ extension Rig {
                 let stretched=tip.map{simd_distance($0,bend)>1.38*b} ?? false
                 let extended=simd_distance(expected,start)>0.95*(a+b)
                 if !isolated || stretched || extended,
-                   let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected),
-                   !isolated || views.preferCarry(name+"wrist",otherIsPhone:joint.x>0,carried:tracked.point,
-                                                  local:tip,length:b,extended:extended) {
-                    tip=tracked.point
+                   let tracked=views.singleArm(name+"wrist",quality:isolated ? joint:distal,start:bend,length:b,expected:expected) {
+                    tip = isolated ? views.resolveWrist(name+"wrist",otherIsPhone:joint.x>0,carried:tracked.point,
+                                                        local:tip,length:b,extended:extended) : tracked.point
                 }
             }
             if !swapped,let wristConflict,distal.min()>=0.5,let fallback=tip,

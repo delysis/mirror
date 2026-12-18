@@ -240,6 +240,19 @@ extension HathaChecks {
                 default:break
                 }
             }
+            // A near miss at the endpoint of the two wrist depths must
+            // not send a still hand to the opposite end of the segment.
+            if holding == .left,seed==1428040500,noise=="152412647",
+               test.label=="mac-1080-phone-main24-l-field",
+               test.phoneLead==0.005 || test.phoneLead==0.006 {
+                result.validateWindow(420...435,["right_wrist"],under:120,maxVelocityError:1000)
+            }
+            if holding == .right,seed==1677255262,noise=="2572136598",
+               test.label=="mac-1080-phone-sensor-l-field",test.phoneLead==0.029 {
+                for window in [427...449,873...895,1189...1211] {
+                    result.validateWindow(window,["right_wrist"],under:160,maxVelocityError:2000)
+                }
+            }
             // Follow the elbow before the wrist error peaks. Both
             // markers drop out at 358, which the full score still counts.
             if holding==nil,seed==191291093,noise=="43702161",
@@ -440,6 +453,11 @@ extension HathaChecks {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // In Cat both wrists stay visible but only the Mac sees
+                // the right elbow. Two competing wrist depths used to
+                // alternate every frame while the hand barely moved.
+                case (216513,"671503","mac-720-phone-crop-l-stress"):
+                    result.validateWindow(638...658,["right_wrist"],under:100,maxVelocityError:1000)
                 // A weakly supported alternate depth can strand the
                 // wrist behind the body for a whole hold. Keep both
                 // Downward Dog transitions and the quieter Cobra hold.

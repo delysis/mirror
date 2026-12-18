@@ -1141,3 +1141,7 @@ The [arm timing and cropped wrist tests](hatha-v21.26.md) caught a large change 
 ## Mirror 21.27 • Arm depth when a shoulder disappears
 
 The [Chair and reaching tests](hatha-v21.27.md) now check both views when a camera loses the far shoulder. In 76 fresh synthetic courses, false wrist jumps fell from 1,870 to 1,644. Six scans still failed on each build. The report also preserves a lunge where a wrist matched the Mac marker within two pixels but missed in depth by 36 cm, and a Cat pose where the wrist oscillated for 20 frames.
+
+## Mirror 21.28 • Wrist stability in Cat
+
+The [paired wrist tests](hatha-v21.28.md) caught two competing depth estimates alternating on every tick. Over 33 exposure timings of the original Cat case, both views now follow the slow right wrist without any 10 cm jumps. Across 80 fresh camera and timing trials, false wrist jumps fell from 2,156 to 1,825. A second Cat case with hidden elbows added six severe errors. The report preserves it and traces a separate meter-scale wrist miss to an upper arm changing depth direction on the way down from Salute.
