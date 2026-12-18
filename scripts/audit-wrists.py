@@ -188,6 +188,8 @@ def main():
 
         for i, path in pool.map(run, cases):
             result = score(path, course, i, totals)
+            if path is not None:
+                path.unlink()
             writer.writerow(result.row(course, i))
             if args.verify and i == 22 and not args.gap:
                 # A swapped wrist followed by a missing elbow once produced

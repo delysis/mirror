@@ -145,6 +145,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (566687046,"3560165385","mac-center-phone-sensor26-l-stress"):
+                window=1804...1853;region = .arms
             case (821420183,_,"salute"),(821420183,_,"salute-drift"):
                 window=1802...1806;region = .arms
             case (3388549661,"237551890","mac-720-phone-sensor26-r-field"):
@@ -215,6 +217,12 @@ extension HathaChecks {
                     if holding==nil {
                         result.validateWindow(1796...1849,["right_wrist"],under:260,maxVelocityError:2500)
                     }
+                case (1475283003,"4287289629","mac-1080-phone-crop-r-stress"):
+                    // A reach-only correction sent the arm behind the body
+                    // at Mountain. Keep the wrist in front through the turn.
+                    if holding==nil {result.validateWindow(1071...1075,["left_wrist"],under:125)}
+                case (4117315,"10912367","mac-720-phone-crop-l-stress"):
+                    if holding==nil {result.validateWindow(1064...1076,["right_wrist"],under:500)}
                 case (4117315,"10912367","mac-720-phone-crop-l-field"):
                     if holding==nil {
                         result.validateWindow(1796...1849,["right_wrist"],under:200,maxVelocityError:3800)
@@ -286,6 +294,10 @@ extension HathaChecks {
                 precondition(result.detached==0)
                 continue
             }
+            if seed==4117315,noise=="10912367",test.label=="mac-720-phone-crop-l-stress",test.phoneLead==0.029 {
+                // Delayed pairing made the same reversal nearly a metre wide.
+                result.validateWindow(1010...1110,["right_wrist"],under:550)
+            }
             // The recorded failure windows belong to their exact inputs.
             if let wrist,let audit {
                 if test.phoneLead==base.phoneLead {
@@ -296,6 +308,13 @@ extension HathaChecks {
             } else if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 566687046:
+                    // On the return from Salute, the phone loses both right-arm markers.
+                    // Carrying the wrong elbow depth put the wrist a metre off course.
+                    audit.validateArm(side:0,maxWristStep:360,maxForearmAngle:60,maxUpperAngle:50,
+                                      bounds:(360,110))
+                    result.validateWindow(audit.window,["right_elbow"],under:250,maxVelocityError:7500)
+                    result.validateWindow(audit.window,["right_wrist"],under:360,maxVelocityError:10000)
                 case 2145684592:
                     // The phone still sees the elbow. At 16 and 17 ms
                     // the Mac wrist used to stay on the wrong ray root

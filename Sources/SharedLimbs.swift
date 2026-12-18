@@ -308,18 +308,37 @@ private struct LimbViews {
         }
     }
 
-    // When both solutions are overhead and the only viewing ray
-    // permits a backward swing through the sagittal plane, prefer
-    // flexion. Restrict this prior to an arm that was already raised
-    // with a visible hand and no independent phone measurement.
+    // A raised arm can pass through tangency and inherit the wrong
+    // depth sign. When the Mac alone sees the arm, the wrist still
+    // constrains which elbow can reach it.
     private func overheadReturn(_ key:String,phone:Bool,carried:CameraPoint,
-                                current:CameraPoint,alternate:CameraPoint)->Bool {
+                                current:CameraPoint,alternate:CameraPoint,
+                                roots:(current:CameraPoint,alternate:CameraPoint),forearm:Float?)->Bool {
         guard !phone,!reverseSideArms,key.hasSuffix("elbow") else {return false}
         let distal=key.hasPrefix("left_") ? "left_wrist":"right_wrist"
-        guard pixel(front,distal) != nil,pixel(side,key)==nil,pixel(side,distal)==nil else {return false}
+        guard let p=pixel(front,distal),pixel(side,key)==nil,pixel(side,distal)==nil else {return false}
         let local=chestBasis.inverse
-        let prior=local.act(carried),other=local.act(alternate)
-        return prior.z>0.84 && abs(prior.x)<0.36 &&
+        let prior=local.act(carried)
+        guard prior.z>0.84 else {return false}
+        let other=local.act(alternate)
+        // A noisy wrist must not send a descending arm back through
+        // vertical. Refine depth only within the same direction of bend.
+        if let forearm,let projection,local.act(current).y*other.y>0 {
+            let (origin,ray)=projection.ray(pixel:p,side:false)
+            // The distance to the wrist ray is a lower bound. Both
+            // reachable roots cost zero, even when one is much closer.
+            func excess(_ elbow:CameraPoint)->Float {
+                max(0,simd_length(simd_cross(elbow-origin,ray))-forearm)
+            }
+            // A large error at both roots points to bad registration.
+            // Avoid committing to a depth from a contradictory wrist.
+            let margin=0.04*forearm
+            let other=excess(roots.alternate)
+            if other<=margin,excess(roots.current)>other+margin {return true}
+        }
+        // With no decisive reach evidence, prefer flexion only when
+        // both solutions are overhead near the sagittal plane.
+        return abs(prior.x)<0.36 &&
             local.act(current).y>0.08 && other.y<0 && other.z>0.78
     }
 
@@ -466,7 +485,7 @@ private struct LimbViews {
     // transported from the last frame to disambiguate its two roots.
     // At tangency a few pixels of noise disproportionately affect depth.
     private func link(key:String,origin:CameraPoint,ray:CameraPoint,phone:Bool,root:CameraPoint,length:Float,
-                      expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?)->CameraPoint? {
+                      expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?,forearm:Float?)->CameraPoint? {
         if projection==nil {
             // A single torso fit has no independent baseline to choose
             // between roots. Carry depth along the lens axis instead.
@@ -483,12 +502,15 @@ private struct LimbViews {
         var axis=predicted+weight*(copysign(h,predicted)-predicted)
         if wrist==nil,h>0.15*length,abs(predicted)<0.55*length {
             let other = -copysign(h,predicted)
+            let current=root+plane+ray*axis,alternate=root+plane+ray*other
+            // Compare full sphere intersections for reach. The carried
+            // point is damped near tangency and can lie inside the sphere.
             let overhead=overheadReturn(key,phone:phone,carried:(expected-root)/length,
-                                        current:(plane+ray*axis)/length,alternate:(plane+ray*other)/length)
+                                        current:(plane+ray*axis)/length,alternate:(plane+ray*other)/length,
+                                        roots:(root+plane-ray*other,alternate),forearm:forearm)
             // Compare the actual transported prediction with the other
             // root only while its depth sign is uncertain. Testing the
             // full intersection instead can reject an accurate carry.
-            let current=root+plane+ray*axis,alternate=root+plane+ray*other
             let crop=abs(predicted)<0.20*length &&
                 croppedWrist(key,phone:phone,current:current,other:alternate,length:length)
             let support:Float = overhead || crop ? 1 : occlusionWeight(key,phone:phone,root:root,
@@ -611,7 +633,7 @@ private struct LimbViews {
     }
 
     func singleArm(_ name:String,quality:V2,start:CameraPoint,length:Float,
-                   expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil)
+                   expected:CameraPoint,wrist:(point:CameraPoint,length:Float)?=nil,forearm:Float?=nil)
                    ->(point:CameraPoint,wrist:CameraPoint?)? {
         guard quality.min()==0,quality.max()>0.5 else {return nil}
         let phone=quality.y>quality.x
@@ -627,7 +649,7 @@ private struct LimbViews {
             return (elbow,wrist.point)
         }
         return link(key:name,origin:origin,ray:axis,phone:phone,root:start,length:length,
-                    expected:expected,wrist:wrist).map{($0,nil)}
+                    expected:expected,wrist:wrist,forearm:forearm).map{($0,nil)}
     }
 
     // A shoulder-level cross can look like a raised arm in profile.
@@ -1630,7 +1652,7 @@ extension Rig {
                 let disagrees = depth*simd_dot(expected-start,ray) < 0 && abs(depth) > 0.20*a
                 let wrist = disagrees || abs(views.front.time-views.side.time) <= 0.020 ? stereo : nil
                 let arm = views.singleArm(name+"elbow",quality:joint,start:start,length:a,expected:expected,
-                                          wrist:wrist.map{($0,b)})
+                                          wrist:wrist.map{($0,b)},forearm:b)
                 let corrected = arm?.point ?? (measured + simd_dot(expected-measured,ray)*ray)
                 if let wrist=arm?.wrist {tip=wrist}
                 if simd_distance(corrected,start) > 1 { measured = corrected }

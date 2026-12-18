@@ -159,6 +159,7 @@ extension HathaChecks {
             var missing=0,over45=0,over90=0,unlocated=0,pairs=0,ties=0
             var missingTime=0.0,over45Time=0.0
             var angle=Peak(),step=Peak(),velocity=Peak()
+            var position=Peak(),image=Peak(),unprojected=0
             var lastAngle:Float?,lastError:P?
 
             mutating func add(_ drawn:P?,_ expected:P,_ error:P?,dt:Double,at:String) {
@@ -217,7 +218,11 @@ extension HathaChecks {
                     var drawn:P?
                     if live,let a=view.relative[j-2],let b=view.relative[j] {drawn=b-a}
                     let error=live ? view.world[j].map{$0-truth[j]}:nil
-                    links[4*i+j-first].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
+                    let index=4*i+j-first
+                    if let error {links[index].position.observe(simd_length(error),at)}
+                    if live,let pixel=view.pixels[j] {links[index].image.observe(pixel,at)}
+                    else {links[index].unprojected+=1}
+                    links[index].add(drawn,truth[j]-truth[j-2],error,dt:dt,at:at)
                 }
             }
         }
@@ -270,13 +275,23 @@ extension HathaChecks {
             validate(side:0,thighUnder:80,shinUnder:60,maxMissingThigh:83,maxMissingShin:83)
         }
 
-        func validateArm(side:Int,maxWristStep:Float,maxForearmAngle:Float?=nil) {
+        func validateArm(side:Int,maxWristStep:Float,maxForearmAngle:Float?=nil,
+                         maxUpperAngle:Float?=nil,bounds:(position:Float,image:Float)?=nil) {
             precondition(region == .arms && (0...1).contains(side) && phoneCount>0)
             for i in 0...1 {
                 let arm=links[4*i+side],forearm=links[4*i+side+2]
                 for link in [arm,forearm] {
                     precondition(link.missing==0 && link.unlocated==0 && link.pairs==macCount+phoneCount-1,
                                  "Incomplete arm in \(window), lens \(i)")
+                    if let bounds {
+                        precondition(link.unprojected==0 && (link.position.value ?? .infinity)<bounds.position &&
+                                     (link.image.value ?? .infinity)<bounds.image,
+                                     "Arm outside bounds in \(window), lens \(i): \(link.position.fields) mm, \(link.image.fields) px")
+                    }
+                }
+                if let maxUpperAngle {
+                    precondition((arm.angle.value ?? .infinity)<maxUpperAngle,
+                                 "Upper arm reversed in \(window), lens \(i): \(arm.angle.fields)")
                 }
                 if let maxForearmAngle {
                     precondition((forearm.angle.value ?? .infinity)<maxForearmAngle,
@@ -306,7 +321,7 @@ extension HathaChecks {
         func report(_ trial:Trial) {
             let label=region == .arms ? "HathaArm":"HathaLeg"
             let names=region == .arms ? ["upper","forearm"]:["thigh","shin"]
-            print("\(label),course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at")
+            print("\(label),course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,side,link,missing_n,missing_s,over45_n,over45_s,over90_n,angle_max_deg,angle_at,unlocated_n,pairs,tied_pairs,step_max_mm,step_at,velocity_max_mm_s,velocity_at,axis_missing_n,axis_max_deg,axis_at,position_max_mm,position_at,unprojected_n,image_max_px,image_at")
             let base=[label,trial.label,String(Int((trial.phoneLead*1000).rounded())),
                       String(window.lowerBound),String(window.upperBound),String(macCount),String(phoneCount)]
             for (i,s) in links.enumerated() {
@@ -316,7 +331,9 @@ extension HathaChecks {
                 row+=[String(s.unlocated),String(s.pairs),String(s.ties)]
                 row+=s.step.fields+s.velocity.fields
                 row.append(String(absentAxis[i/4]))
-                print((row+axisError[i/4].fields).joined(separator:","))
+                row+=axisError[i/4].fields+s.position.fields
+                row.append(String(s.unprojected))
+                print((row+s.image.fields).joined(separator:","))
             }
             print("HathaAnchor,course,lead_ms,from_frame,to_frame,mac_n,phone_n,lens,missing_n,pairs,tied_pairs,error_max_px,error_at,plane_max_mm,plane_at,step_max_px,pixel_step_at,step_max_mm,step_at")
             for (i,a) in anchors.enumerated() {
