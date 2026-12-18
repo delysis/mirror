@@ -1105,3 +1105,7 @@ python3 scripts/audit-depth-phase.py build/tests/check --reversal > build/tests/
 python3 scripts/audit_motion.py --links --start 1325 --end 1353 build/tests/hatha-217356-noise-851287/mac-center-phone-crop-r-stress/mac-center-phone-crop-r-stress.csv
 (cd scripts && python3 -B -m unittest test_motion)
 ```
+
+### Follow-up on wrist timing
+
+An [experiment with the age of wrist observations](hatha-wrist-trial.md) improved four targeted replays, but displaced the wrist by more than a meter in two other Half Lift trials. The shipping solver remains 21.18. Three additional regression windows now check the transition on both sides and after noisy calibration.

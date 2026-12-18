@@ -256,6 +256,14 @@ extension HathaChecks {
                 // A lost profile used to straighten the chest before the
                 // knee came back. Check the opposite branch in lunge too.
                 switch (seed,noise,test.label) {
+                // A stale pair check can strand the wrist on the wrong
+                // side of the body during Half Lift. Test both phone sides,
+                // including the far arm with a noisy calibration.
+                case (216513,"671503","mac-1080-phone-sensor-l-field"),
+                     (216513,"671503","mac-1080-phone-sensor-l-stress"):
+                    result.validateWindow(342...360,["right_wrist"],under:150,maxVelocityError:3400)
+                case (217356,"851287","mac-center-phone-sensor26-r-stress"):
+                    result.validateWindow(342...360,["left_wrist"],under:220,maxVelocityError:3000)
                 // Each cycle the near crop brings one ankle back without
                 // a knee. A hip-depth guess put the leg through the torso.
                 case (217356,"851287","mac-center-phone-crop-r-stress"),
