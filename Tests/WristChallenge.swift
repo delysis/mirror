@@ -194,3 +194,56 @@ extension HathaChecks {
         }
     }
 }
+
+extension HathaChecks.Wrist {
+    // The far elbow and wrist vanish from one camera while the arms
+    // hold opposite depths. The nearer arm is no evidence of a crossing.
+    static func checkOpposedHold() {
+        for far in 0...1 {
+            let trial = Self(index:far,gap:false).trial
+            let mac = Session()
+            mac.togglePhone()
+            let phone = mac.phone!
+            mac.transition(.live); phone.transition(.live)
+            defer { mac.transition(.off) }
+            mac.plate = .bones
+            mac.guides = true
+            func body(_ time:Float) -> [CameraPoint] {
+                var pose = HathaChecks.Pose("Stride",874,0,0,0)
+                let angle = 30 * clipped((time - 1)/0.6,0,1)
+                pose.elevation = V2(repeating:angle)
+                pose.elevation[far] = -angle
+                return HathaChecks.mannequin(pose,build:trial.build)
+            }
+            let start = HathaChecks.enroll(trial,neutral:body(0),mac:mac,phone:phone)
+            precondition(mac.calibrated && mac.guideReading?.linked==true)
+            var seed = trial.seed, peak:Float = 0
+            let lenses = trial.lenses(0)
+            for frame in 1...72 {
+                for k in [1,0] {
+                    let t = Float(frame)/30 - (k==1 ? trial.phoneLead:0)
+                    let p = body(t)
+                    var f = trial.observation(k==0 ? lenses.0:lenses.1,p,start+Double(t),0,false,noiseState:&seed)
+                    if k==1 && (1.66...2.14).contains(t) {
+                        var j = f.joints
+                        j[HathaChecks.names[2+far]] = nil
+                        j[HathaChecks.names[4+far]] = nil
+                        f = PoseFrame(pixelBuffer:f.pixelBuffer,time:f.time,personCount:1,joints:j,
+                                      mask:f.mask,face:f.face,head:f.head,optics:f.optics)
+                    }
+                    (k==0 ? mac:phone).accept(f)
+                    guard t>=1.65 else {continue}
+                    let pair = HathaGeometry.audit(lenses.0,mac.exposure.rig,lenses.1,phone.exposure(using:mac).rig,truth:p)
+                    for view in [pair.mac,pair.phone] {
+                        for j in [2+far,4+far] {
+                            guard let point = view.world[j] else {preconditionFailure("Lost the far arm")}
+                            peak = max(peak,simd_distance(point,p[j]))
+                        }
+                    }
+                }
+            }
+            print("Opposed hold",far,peak)
+            precondition(peak<80,"Inferred a depth reversal on hand dropout")
+        }
+    }
+}

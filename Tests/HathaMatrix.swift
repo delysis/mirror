@@ -114,7 +114,9 @@ extension HathaChecks {
         // Shift the phone through one Mac interval while preserving exposure
         // order and thus the per-camera noise sequence. Keep enrollment fixed.
         var selected=only,phoneLead:Float?
-        if let only,let suffix=only.range(of:"-lead-",options:.backwards),
+        let holding=Holding.allCases.first { only?.hasSuffix($0.rawValue)==true }
+        if let holding,let only {selected=String(only.dropLast(holding.rawValue.count))}
+        if let only=selected,let suffix=only.range(of:"-lead-",options:.backwards),
            let lead=Int(only[suffix.upperBound...]),(0...32).contains(lead) {
             selected=String(only[..<suffix.lowerBound])
             phoneLead=Float(lead)/1000
@@ -155,7 +157,7 @@ extension HathaChecks {
             let wrist=WristReturn.sample(seed,noise,test.label)
             let audit=wrist.map {LimbAudit(window:$0.window,region:.arms)}
                 ?? window.map {LimbAudit(window:$0,region:region)}
-            let result=replay(test,record:only != nil,limbAudit:audit)
+            let result=replay(test,record:only != nil,limbAudit:audit,holding:holding)
             let info=[test.path.rawValue,test.build.rawValue,test.outfit.rawValue,
                       String(test.yaw),String(test.separation),String(test.pitch.x),String(test.pitch.y),
                       String(test.focal.x),String(test.focal.y),String(test.macFPS),String(test.phoneFPS),
@@ -169,7 +171,7 @@ extension HathaChecks {
             if only != nil {
                 try result.csv.write(to:folder.appendingPathComponent(label+".csv"),atomically:true,encoding:.utf8)
             }
-            if test.name.isEmpty {
+            if holding==nil,test.name.isEmpty {
                 result.validate(test.path)
                 // Both depths agree in the frontal image during this plank
                 // transition. Check both legs of the chain in world space.
@@ -180,6 +182,54 @@ extension HathaChecks {
             let expected=Int((Float(sequence().count)*1.6*test.macFPS).rounded())
             precondition(result.frames==expected || (result.frames==0 && test.selfOcclusion),
                          "Incomplete Hatha trial: \(test.label)")
+            // Follow the first usable sample through the end of the
+            // transition. Earlier losses still count in the full score.
+            if test.phoneLead==base.phoneLead {
+                switch (seed,noise,test.label) {
+                case (216513,"671503","mac-720-phone-crop-l-field"):
+                    // The silhouette can incorrectly favor swinging a
+                    // raised arm behind the head as it starts to descend.
+                    if holding==nil {
+                        result.validateWindow(1796...1849,["right_wrist"],under:260,maxVelocityError:2500)
+                    }
+                case (4117315,"10912367","mac-720-phone-crop-l-field"):
+                    if holding==nil {
+                        result.validateWindow(1796...1849,["right_wrist"],under:200,maxVelocityError:3800)
+                    }
+                case (850315900,"4213858095","mac-720-phone-main24-r-stress"):
+                    // A wrist can turn behind the torso even when the
+                    // upper arm stays forward during Downward Dog.
+                    if holding==nil {
+                        result.validateWindow(770...840,["left_wrist"],under:350,maxVelocityError:1500)
+                    }
+                case (5620407,"7830119","mac-1080-phone-main24-r-stress"):
+                    if holding==nil {
+                        result.validateWindow(310...351,["left_elbow"],under:170,maxVelocityError:2000)
+                        result.validateWindow(345...351,["left_wrist"],under:160,maxVelocityError:1400)
+                    } else {
+                        result.validateWindow(299...351,["left_wrist","left_elbow"],under:230,maxVelocityError:4500)
+                    }
+                case (191291093,"43702161","mac-1080-phone-main24-r-stress"):
+                    if holding==nil {
+                        result.validateWindow(1730...1754,["left_elbow"],under:130,maxVelocityError:3000)
+                        result.validateWindow(1735...1754,["left_wrist"],under:180,maxVelocityError:1600)
+                    }
+                default:break
+                }
+            }
+            // Follow the elbow before the wrist error peaks. Both
+            // markers drop out at 358, which the full score still counts.
+            if holding==nil,seed==191291093,noise=="43702161",
+               test.label=="mac-center-phone-sensor-r-field",
+               test.phoneLead==base.phoneLead || test.phoneLead==0.026 {
+                result.validateWindow(310...357,["left_elbow"],under:220,maxVelocityError:3000)
+                result.validateWindow(310...357,["left_wrist"],under:390,maxVelocityError:4000)
+            }
+            if holding != nil {
+                // The other regression windows assume a bilateral lift.
+                precondition(result.detached==0)
+                continue
+            }
             // The recorded failure windows belong to their exact inputs.
             if let wrist,let audit {
                 if test.phoneLead==base.phoneLead {

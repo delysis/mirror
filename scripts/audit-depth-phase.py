@@ -53,6 +53,12 @@ CARRY = (
     (218306, "mac-1080-phone-crop-r-field", 482671, "left_wrist", 327, 338),
     (217019, "mac-center-phone-main26-r-stress", None, "left_wrist", 336, 356),
 )
+# A cropped elbow, a far arm hidden in profile and an overhead depth ambiguity.
+OCCLUSION = (
+    (5620407, "mac-1080-phone-main24-r-stress", 7830119, "left_wrist", 345, 351),
+    (191291093, "mac-1080-phone-main24-r-stress", 43702161, "left_wrist", 1735, 1754),
+    (191291093, "mac-center-phone-sensor-r-field", 43702161, "left_wrist", 342, 360),
+)
 POSITION = ("error_mm", "error_px")
 MOTION = ("step_error_mm", "velocity_error_mm_s", "planted_step_mm")
 
@@ -102,9 +108,11 @@ if __name__ == "__main__":
     selection.add_argument("--recovery", action="store_true", help="test the limb recovery windows")
     selection.add_argument("--reversal", action="store_true", help="test depth reversals and rebound")
     selection.add_argument("--carry", action="store_true", help="test extended arms with one elbow")
+    selection.add_argument("--occlusion", action="store_true", help="test near-arm overlap and profile returns")
     args = parser.parse_args()
     leads = range(33) if args.lead is None else [args.lead]
-    cases = (CARRY if args.carry else REVERSAL if args.reversal else
+    cases = (OCCLUSION if args.occlusion else CARRY if args.carry else
+             REVERSAL if args.reversal else
              SPLIT if args.split else RECOVERY if args.recovery else CASES)
     trials = [(case, lead) for case in cases for lead in leads]
     with ThreadPoolExecutor(args.workers) as pool:

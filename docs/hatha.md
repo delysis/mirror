@@ -1113,3 +1113,7 @@ An [experiment with the age of wrist observations](hatha-wrist-trial.md) improve
 ## Mirror 21.20 • Check wrist depth against the returning view
 
 [Results, tradeoffs and replay commands](hatha-v21.20.md) cover seven wrist transitions at each camera update, a new false-crossing score, 2,070 repeated courses, 132 occlusion and timing challenges and 138 new scene trials. The worst Chair wrist error in the targeted 15 Hz replay fell from 937 to 339 mm. The false-crossing count stayed at 226 in the separate challenge.
+
+## Mirror 21.21 • A raised arm returns to view
+
+[Depth choices and replay commands](hatha-v21.21.md) cover a raised arm reappearing above a crop, an arm hidden by the nearer one, and a backward swing when both possible elbow positions fit the camera outline. In the 132-course synthetic challenge, false crossings fell from 226 to 96 wrist samples with the same number located. A separate moving-camera trial still misses a returning wrist by over a meter.

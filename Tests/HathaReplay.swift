@@ -138,7 +138,7 @@ extension HathaChecks {
 
     // Boot a real paired session and do a neutral scan. Exercise the solver
     // on one continuous trajectory, with no resets between the 39 holds.
-    static func replay(_ trial:Trial,record:Bool,limbAudit:LimbAudit?=nil)->Metrics {
+    static func replay(_ trial:Trial,record:Bool,limbAudit:LimbAudit?=nil,holding:Holding?=nil)->Metrics {
         let mac=Session()
         mac.togglePhone()
         let phone=mac.phone!
@@ -146,7 +146,7 @@ extension HathaChecks {
         defer {mac.transition(.off)}
         mac.plate = .bones
         mac.guides=true
-        let poses=sequence()
+        let poses=sequence(holding:holding)
         let start=enroll(trial,neutral:trial.model(poses[0],0),mac:mac,phone:phone)
         var metrics=Metrics(),noiseState=trial.seed,evidence=Evidence()
         metrics.fit=mac.calibrated
@@ -215,6 +215,8 @@ extension HathaChecks {
 
     static func run(_ folder:URL) throws {
         checkBuilds()
+        for arm in Holding.allCases {checkBuilds(holding:arm)}
+        Wrist.checkOpposedHold()
         HathaGeometry.check()
         ViewAudit.check()
         LimbAudit.check()

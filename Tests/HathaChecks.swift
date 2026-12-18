@@ -33,7 +33,11 @@ enum HathaChecks {
             return p
         }
     }
-    static func sequence()->[Pose] {
+    enum Holding:String,CaseIterable {
+        case right="-right-low",left="-left-low"
+        var arm:Int {self == .right ? 0:1}
+    }
+    static func sequence(holding:Holding?=nil)->[Pose] {
         let mountain=Pose("Mountain",874,0,0,5)
         let salute=Pose("Upward salute",874,0,-4,172)
         let chair=Pose("Chair",706,193,31,146)
@@ -54,6 +58,14 @@ enum HathaChecks {
                       table,Pose("Cat",472,555,92,0,feet:table.feet,place:table.reach),
                       Pose("Cow",455,545,83,0,feet:table.feet,place:table.reach),
                       table,dog,lunge,fold,half,chair,salute,mountain]
+        }
+        // Change the free raises only. Enrollment and floor contacts
+        // are identical, including the reach into and out of the fold.
+        if let holding {
+            for i in poses.indices where poses[i].elevation.x>90 {
+                precondition(poses[i].reach.x==0)
+                poses[i].elevation[holding.arm]=mountain.elevation[holding.arm]
+            }
         }
         return poses
     }
@@ -152,8 +164,8 @@ enum HathaChecks {
         return joints
     }
 
-    static func checkBuilds() {
-        let poses=sequence()
+    static func checkBuilds(holding:Holding?=nil) {
+        let poses=sequence(holding:holding)
         for build in Build.allCases {
             let g=build.proportions
             var last=mannequin(poses[0],build:build)
