@@ -1125,3 +1125,7 @@ An [experiment with the age of wrist observations](hatha-wrist-trial.md) improve
 ## Mirror 21.23 • When both views lose the hips
 
 [Results and replay commands](hatha-v21.23.md) cover the transition from a forward lunge to Plank and an alternate rise. Across two crops and 33 camera timings each, left ankle misses over one meter fell from 540 to zero at identical coverage. In 72 held-out courses, large thorax errors fell from 681 to 550. A newly exposed wrist ambiguity and a separate ankle reversal remain.
+
+## Mirror 21.24 • When only the elbow stays in frame
+
+The [Downward Dog regression](hatha-v21.24.md) uses the visible part of a cropped forearm to check its depth. Across 33 camera timings, left wrist errors over 400 mm fell from 146 to zero with unchanged coverage. A different right forearm reversal remains when both cameras see the hand but cannot agree on its 3D location. The replay commands include both failures.

@@ -270,13 +270,17 @@ extension HathaChecks {
             validate(side:0,thighUnder:80,shinUnder:60,maxMissingThigh:83,maxMissingShin:83)
         }
 
-        func validateArm(side:Int,maxWristStep:Float) {
+        func validateArm(side:Int,maxWristStep:Float,maxForearmAngle:Float?=nil) {
             precondition(region == .arms && (0...1).contains(side) && phoneCount>0)
             for i in 0...1 {
                 let arm=links[4*i+side],forearm=links[4*i+side+2]
                 for link in [arm,forearm] {
                     precondition(link.missing==0 && link.unlocated==0 && link.pairs==macCount+phoneCount-1,
                                  "Incomplete arm in \(window), lens \(i)")
+                }
+                if let maxForearmAngle {
+                    precondition((forearm.angle.value ?? .infinity)<maxForearmAngle,
+                                 "Forearm reversed in \(window), lens \(i): \(forearm.angle.fields)")
                 }
                 precondition((forearm.step.value ?? .infinity)<maxWristStep,
                              "Wrist jump in \(window), lens \(i): \(forearm.step.fields) mm")

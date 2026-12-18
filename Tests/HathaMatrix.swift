@@ -136,6 +136,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (2145684592,"1675192644","mac-center-phone-crop-l-field"):
+                window=760...860;region = .arms
             case (1367111277,"96974832","mac-center-phone-crop-r-field"),
                  (4168267070,"668150806","mac-1080-phone-crop-r-field"):window=1229...1283
             case (4050290423,"174236390","mac-center-phone-crop-r-field"):window=1329...1353
@@ -248,6 +250,23 @@ extension HathaChecks {
             } else if let audit {
                 let standard=test.phoneLead==base.phoneLead
                 switch seed {
+                case 2145684592:
+                    // The phone still sees the elbow. At 16 and 17 ms
+                    // the Mac wrist used to stay on the wrong ray root
+                    // throughout Downward Dog despite a close 2D fit.
+                    audit.validateArm(side:1,maxWristStep:140,maxForearmAngle:35)
+                    result.validateWindow(audit.window,["left_wrist"],under:310,maxVelocityError:3800)
+                    if test.phoneLead==0.001 {
+                        // Control for a solver that always picks the near
+                        // wrist. Slide just that hand behind its elbow.
+                        var slide=test
+                        slide.slideLeftHand=true
+                        let probe=LimbAudit(window:audit.window,region:.arms)
+                        let moved=replay(slide,record:false,limbAudit:probe)
+                        probe.validateArm(side:1,maxWristStep:90,maxForearmAngle:30)
+                        moved.validateWindow(probe.window,["left_wrist"],under:140,maxVelocityError:1800)
+                        precondition(moved.detached==0)
+                    }
                 case 1367111277,4168267070:
                     // Cropping both hips used to straighten the torso
                     // and displace the first returning ankle by over 1 m.

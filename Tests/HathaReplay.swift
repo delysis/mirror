@@ -35,6 +35,7 @@ extension HathaChecks {
         }
         var legProbe:LegProbe?
         var riseFromLunge=false
+        var slideLeftHand=false
         var label:String {name.isEmpty ? path.rawValue:name}
         func lenses(_ frame:Float)->(Lens,Lens) {
             let ramp=min(1,frame/24),phase=frame*0.021
@@ -67,6 +68,28 @@ extension HathaChecks {
 
         func model(_ pose:Pose,_ frame:Float)->[P] {
             var body=mannequin(pose,build:build)
+            if slideLeftHand {
+                // Move one support point at its original height. Solve
+                // the two links before rendering either camera's mask
+                // or landmarks, independently at each exposure time.
+                let tick=frame*macFPS/20
+                let t=clipped(min((tick-717)/46,(870-tick)/47),0,1)
+                if t>0 {
+                    let fade=t*t*(3-2*t),arm=build.proportions.arm
+                    let shoulder=body[1],wrist=body[5]
+                    let spread:Float=106,reach:Float=512*arm
+                    let y=wrist.y-shoulder.y
+                    let depth=sqrt(max(0,reach*reach-y*y-spread*spread))
+                    let target=wrist+(P(spread,y,depth)-(wrist-shoulder))*fade
+                    let (joint,contact)=limb(shoulder,target,280*arm,236*arm,-1)
+                    let outward=simd_quatf(angle:52*rad*fade,axis:simd_normalize(contact-shoulder))
+                    body[3]=shoulder+outward.act(joint-shoulder)
+                    body[5]=contact
+                    precondition(simd_distance(contact,target)<0.01 && abs(contact.y-wrist.y)<0.01)
+                    precondition(abs(simd_distance(shoulder,body[3])-280*arm)<0.01)
+                    precondition(abs(simd_distance(body[3],contact)-236*arm)<0.01)
+                }
+            }
             if let legProbe,legProbe.step==nil {
                 // Rotate only the left shin around its knee. Use exposure
                 // time so the held phone view does not anticipate the Mac.

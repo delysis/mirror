@@ -268,6 +268,51 @@ private struct LimbViews {
             local.act(current).y>0.08 && other.y<0 && other.z>0.78
     }
 
+    // Even when a wrist leaves the image, the visible forearm can
+    // distinguish two wrist depths. Follow each candidate from the
+    // measured elbow to the crop, using only the other exposure.
+    private func croppedWrist(_ key:String,phone:Bool,current:CameraPoint,other:CameraPoint,
+                              length:Float)->Bool {
+        guard key.hasSuffix("wrist"),let projection,!reverseFrontArms,!reverseSideArms,
+              abs(front.time-side.time)<=0.050 else {return false}
+        let frame=phone ? front:side
+        guard frame.personCount==1,frame.mask != nil,frame.joints[key]==nil,
+              let elbow=pixel(frame,String(key.dropLast(5))+"elbow") else {return false}
+        let lens=phone ? projection.mac:projection.phone
+        func image(_ p:CameraPoint)->V2? {
+            lens.image(phone ? p:CameraPoint(c*p.x-s*p.z,p.y,s*p.x+c*p.z))
+        }
+        guard let a=image(current),let b=image(other) else {return false}
+        let size=V2(Float(frame.width),Float(frame.height))
+        let r=max(2,0.06*length*lens.scale)
+        // Both rays must cross the same edge. No outside pixel counts
+        // against a candidate. Keep a margin of one mask sample.
+        for i in 0...1 {
+            let high=a[i]>=size[i] && b[i]>=size[i]
+            guard high || (a[i]<0 && b[i]<0) else {continue}
+            let edge:Float=high ? size[i] : 0
+            guard abs(edge-elbow[i])>5*r else {continue}
+            return Silhouette.read(frame.mask,size:size) { mask in
+                guard let mask,mask.inside(elbow)==true else {return false}
+                let span=edge-elbow[i]+(high ? -1:1)/mask.scale[i]
+                let u=(a-elbow)*(span/(a[i]-elbow[i]))
+                let v=(b-elbow)*(span/(b[i]-elbow[i]))
+                guard simd_distance(u,v)>4*r else {return false}
+                let step:V2=i==0 ? V2(0,r):V2(r,0)
+                for t:Float in [0.25,0.5,0.75,1] {
+                    guard mask.inside(elbow+t*v)==true else {return false}
+                    if t>=0.75 {
+                        let p=elbow+t*u
+                        guard mask.inside(p)==false,mask.inside(p+step)==false,
+                              mask.inside(p-step)==false else {return false}
+                    }
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     // Intersect one viewing ray with a fixed-length link. Use the direction
     // transported from the last frame to disambiguate its two roots.
     // At tangency a few pixels of noise disproportionately affect depth.
@@ -291,11 +336,17 @@ private struct LimbViews {
             let other = -copysign(h,predicted)
             let overhead=overheadReturn(key,phone:phone,carried:(expected-root)/length,
                                         current:(plane+ray*axis)/length,alternate:(plane+ray*other)/length)
-            if overhead || occludedArm(key,phone:phone,root:root,point:root+plane+ray*axis,
-                           alternative:root+plane+ray*other,length:length) {
+            // Compare the actual transported prediction with the other
+            // root only while its depth sign is uncertain. Testing the
+            // full intersection instead can reject an accurate carry.
+            let current=root+plane+ray*axis,alternate=root+plane+ray*other
+            let crop=abs(predicted)<0.20*length &&
+                croppedWrist(key,phone:phone,current:current,other:alternate,length:length)
+            if overhead || crop || occludedArm(key,phone:phone,root:root,point:current,
+                                                alternative:alternate,length:length) {
                 // Limit the depth correction before the ordinary angular
                 // limiter. A full root switch can jump two link lengths.
-                let limit=length*(overhead ? 0.20:0.32)
+                let limit=length*(crop ? 0.15:overhead ? 0.20:0.32)
                 axis=clipped(other,predicted-limit,predicted+limit)
             }
         }
