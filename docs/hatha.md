@@ -1161,3 +1161,7 @@ The [20 Hz overhead replay](hatha-v21.31.md) caught a depth reversal when the tw
 ## Mirror 21.32 • Lowering a hand as the profile returns
 
 In the [paired wrist replay](hatha-v21.32.md), the two checks on elbow depth now share one reach allowance. Across 33 camera timings, the worst right wrist error after either camera update fell from 968 to 377 mm. This corrected the arm reversal in that sequence. The overall hit rate barely changed. A quick second lift, drops in the phone frame rate and near-simultaneous camera updates can still cause jumps.
+
+## Mirror 21.33 • When the wrist rays disagree
+
+The [profile wrist study](hatha-v21.33.md) follows the arm down from an overhead reach through the next 50 display ticks. Across 84 simulated timing cases the worst wrist miss fell from 960 to 245 mm. No arm link reversed in that window. A broader test still found errors when the phone reported an old or incorrect wrist. The elbow also sometimes settled less accurately after the descent.

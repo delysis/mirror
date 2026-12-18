@@ -345,16 +345,35 @@ private struct LimbViews {
             if alternative<=reachTolerance,excess(roots.current)>alternative+tolerance*forearm {
                 guard let profile else {return true}
                 // A height disagreement can prevent triangulation even
-                // when the profile gives useful depth. Require the closest
-                // point on the Mac ray to agree with the alternate elbow.
+                // when the profile gives useful depth. Test the closest
+                // point on the Mac wrist ray first.
                 guard abs(front.time-side.time)<=0.050 else {return false}
                 let (q,v)=projection.ray(pixel:profile,side:true)
                 let u=ray-v*simd_dot(v,ray)
                 let separation=simd_length_squared(u)
                 guard separation>0.25 else {return false}
                 let wrist=origin+ray*(simd_dot(q-origin,u)/separation)
-                return simd_length(simd_cross(wrist-q,v))<0.5*forearm &&
-                    abs(simd_distance(roots.alternate,wrist)-forearm)<=reachTolerance
+                let gap=simd_length(simd_cross(wrist-q,v))
+                guard gap<0.5*forearm else {return false}
+                let miss=abs(simd_distance(roots.alternate,wrist)-forearm)
+                if miss<=reachTolerance {return true}
+                // When the profile is uncertain, require a tighter fit
+                // in the simultaneous Mac image before changing roots.
+                guard alternative<=tolerance*forearm else {return false}
+                // At distance t along the Mac ray from the closest point,
+                // squared profile miss is gap² + t² sin²(angle). Allow a
+                // transverse error of half the gap, only if the resulting
+                // segment intersects just the alternate forearm shell.
+                let shift=0.5*gap/sqrt(separation)
+                func reachable(_ elbow:CameraPoint)->Bool {
+                    let d=elbow-wrist
+                    let nearest=clipped(simd_dot(d,ray),-shift,shift)
+                    let farthest = -copysign(shift,nearest)
+                    let high=forearm+reachTolerance,low=forearm-reachTolerance
+                    return simd_length_squared(d-nearest*ray)<=high*high &&
+                        simd_length_squared(d-farthest*ray)>=low*low
+                }
+                return reachable(roots.alternate) && !reachable(roots.current)
             }
         }
         // Only infer flexion from posture when the entire arm is

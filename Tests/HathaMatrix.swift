@@ -137,6 +137,25 @@ extension HathaChecks {
                               maxVelocityError:original ? 5000:7600)
     }
 
+    // Mismatched wrist rays on the descent from Salute. Include the
+    // next 50 ticks so a late reversal cannot pass as a recovery.
+    private static let wristRayWindow=1040...1138
+    private static let wristRayTrials:[(noise:UInt64,hz:Float,lead:Float)]=[
+        (3146498491,12,0.006), (2169045706,25,0.031),
+        (3095406208,60,0.001), (2169045706,24,0.009)
+    ]
+    private static func checkWristRays(_ result:Metrics,_ audit:LimbAudit,hz:Float) {
+        precondition(result.fit && result.linked && result.detached==0)
+        let sparse=hz==12
+        let limit:Float=sparse ? 205:190
+        audit.validateArm(side:0,maxWristStep:sparse ? 205:155,maxForearmAngle:36,
+                          maxUpperAngle:36,bounds:(limit,65))
+        audit.validateArm(side:1,maxWristStep:sparse ? 190:85,maxForearmAngle:26,
+                          maxUpperAngle:26,bounds:sparse ? (210,85):(145,45))
+        result.validateWindow(audit.window,["right_elbow","right_wrist"],under:limit,
+                              maxVelocityError:5000)
+    }
+
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         var tests=matrix(seed:seed)
@@ -185,6 +204,9 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (2317029,_,"mac-center-phone-sensor26-l-field") where test.phoneFPS != base.phoneFPS &&
+                wristRayTrials.contains(where:{String($0.noise)==noise && $0.hz==test.phoneFPS}):
+                window=wristRayWindow;region = .arms
             case (2317029,"913181172","mac-center-phone-sensor26-l-field") where test.phoneFPS==20:
                 window=profileWindow;region = .arms
             case (2317029,"8930145","mac-center-phone-sensor26-l-field"):
@@ -255,6 +277,11 @@ extension HathaChecks {
             // profile. Exercise the same real solver at alternate rates.
             if test.phoneFPS != base.phoneFPS {
                 precondition(result.detached==0)
+                if let audit,holding==nil,window==wristRayWindow,
+                   wristRayTrials.contains(where:{String($0.noise)==noise &&
+                       $0.hz==test.phoneFPS && $0.lead==test.phoneLead}) {
+                    checkWristRays(result,audit,hz:test.phoneFPS)
+                }
                 if let audit,holding==nil,test.phoneFPS==20,seed==2317029,
                    test.label=="mac-center-phone-sensor26-l-field" {
                     if noise=="8930145" {
@@ -434,6 +461,15 @@ extension HathaChecks {
                     result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
                                           maxVelocityError:4500)
                     if only==nil {
+                        for trial in wristRayTrials {
+                            var variant=matrix(seed:seed,noiseOverride:trial.noise)[i]
+                            precondition(variant.label==test.label)
+                            variant.phoneFPS=trial.hz
+                            variant.phoneLead=trial.lead
+                            let probe=LimbAudit(window:wristRayWindow,region:.arms)
+                            let descent=replay(variant,record:false,limbAudit:probe)
+                            checkWristRays(descent,probe,hz:trial.hz)
+                        }
                         var staggered=test
                         staggered.phoneFPS=20
                         for lead:Float in [0.008,0.009] {
