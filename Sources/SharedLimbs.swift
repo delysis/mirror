@@ -336,12 +336,13 @@ private struct LimbViews {
             func excess(_ elbow:CameraPoint)->Float {
                 max(0,simd_length(simd_cross(elbow-origin,ray))-forearm)
             }
-            // Both link lengths affect absolute reach. Combine their
-            // fit tolerances in quadrature, but keep the tighter forearm
-            // margin for comparing roots and checking the profile wrist.
-            let margin=tolerance*forearm
-            let other=excess(roots.alternate)
-            if other<=tolerance*hypot(upper,forearm),excess(roots.current)>other+margin {
+            // The elbow is itself fitted at the end of the upper arm.
+            // Both lengths affect reach, whether the wrist is constrained
+            // to a ray or located along it by the other camera. Compare
+            // the two roots with the tighter forearm margin as before.
+            let reachTolerance=tolerance*hypot(upper,forearm)
+            let alternative=excess(roots.alternate)
+            if alternative<=reachTolerance,excess(roots.current)>alternative+tolerance*forearm {
                 guard let profile else {return true}
                 // A height disagreement can prevent triangulation even
                 // when the profile gives useful depth. Require the closest
@@ -353,7 +354,7 @@ private struct LimbViews {
                 guard separation>0.25 else {return false}
                 let wrist=origin+ray*(simd_dot(q-origin,u)/separation)
                 return simd_length(simd_cross(wrist-q,v))<0.5*forearm &&
-                    abs(simd_distance(roots.alternate,wrist)-forearm)<=margin
+                    abs(simd_distance(roots.alternate,wrist)-forearm)<=reachTolerance
             }
         }
         // Only infer flexion from posture when the entire arm is

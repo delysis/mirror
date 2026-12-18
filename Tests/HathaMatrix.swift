@@ -4,7 +4,7 @@ import simd
 extension HathaChecks {
     // Change one variable at a time first, then stress combinations on
     // the same trajectory. All shards use the same deterministic schedule.
-    static func matrix(seed:UInt64)->[Trial] {
+    static func matrix(seed:UInt64,noiseOverride:UInt64?=nil)->[Trial] {
         var tests=controls
         for var t in controls {
             t.calibrated=false
@@ -23,7 +23,7 @@ extension HathaChecks {
         // as the noise seed. For independent trials, separate the two
         // streams. Consume exactly one SplitMix64 value per placement so
         // reference and field calibration still get identical motion noise.
-        var noiseState=ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"].map { value -> UInt64 in
+        var noiseState=noiseOverride ?? ProcessInfo.processInfo.environment["MIRROR_HATHA_NOISE_SEED"].map { value -> UInt64 in
             guard let n=UInt64(value) else {fatalError("Invalid noise seed")}
             return n
         }
@@ -121,6 +121,22 @@ extension HathaChecks {
                               maxVelocityError:7000)
     }
 
+    // Check both arms through the descent and the next 17 display ticks.
+    // A returning profile wrist used to reject the correct elbow by a
+    // few millimetres and send the hand almost a metre behind its target.
+    private static let profileWindow=1040...1105
+    private static func checkProfileDescent(_ result:Metrics,_ audit:LimbAudit,lead:Float) {
+        precondition(result.fit && result.linked && result.detached==0)
+        let original=lead==0.007
+        let limit:Float=original ? 205:380
+        audit.validateArm(side:0,maxWristStep:original ? 110:235,maxForearmAngle:35,
+                          maxUpperAngle:original ? 40:55,bounds:(limit,original ? 75:135))
+        audit.validateArm(side:1,maxWristStep:100,maxForearmAngle:25,maxUpperAngle:25,
+                          bounds:(145,45))
+        result.validateWindow(audit.window,["right_elbow","right_wrist"],under:limit,
+                              maxVelocityError:original ? 5000:7600)
+    }
+
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
         precondition((0..<count).contains(shard))
         var tests=matrix(seed:seed)
@@ -169,6 +185,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case (2317029,"913181172","mac-center-phone-sensor26-l-field") where test.phoneFPS==20:
+                window=profileWindow;region = .arms
             case (2317029,"8930145","mac-center-phone-sensor26-l-field"):
                 window=1040...1088;region = .arms
             case (566687046,"3560165385","mac-center-phone-sensor26-l-stress"):
@@ -238,8 +256,12 @@ extension HathaChecks {
             if test.phoneFPS != base.phoneFPS {
                 precondition(result.detached==0)
                 if let audit,holding==nil,test.phoneFPS==20,seed==2317029,
-                   noise=="8930145",test.label=="mac-center-phone-sensor26-l-field" {
-                    checkStaggeredDescent(result,audit,lead:test.phoneLead)
+                   test.label=="mac-center-phone-sensor26-l-field" {
+                    if noise=="8930145" {
+                        checkStaggeredDescent(result,audit,lead:test.phoneLead)
+                    } else if noise=="913181172",test.phoneLead==0.007 || test.phoneLead==0.008 {
+                        checkProfileDescent(result,audit,lead:test.phoneLead)
+                    }
                 }
                 continue
             }
@@ -419,6 +441,17 @@ extension HathaChecks {
                             let probe=LimbAudit(window:audit.window,region:.arms)
                             let descent=replay(staggered,record:false,limbAudit:probe)
                             checkStaggeredDescent(descent,probe,lead:lead)
+                        }
+                        // Draw a second noise stream independently, leaving
+                        // the 138 standard trial seeds and summaries intact.
+                        var profile=matrix(seed:seed,noiseOverride:913181172)[i]
+                        precondition(profile.label==test.label)
+                        profile.phoneFPS=20
+                        for lead:Float in [0.007,0.008] {
+                            profile.phoneLead=lead
+                            let probe=LimbAudit(window:profileWindow,region:.arms)
+                            let descent=replay(profile,record:false,limbAudit:probe)
+                            checkProfileDescent(descent,probe,lead:lead)
                         }
                     }
                 case 2317029:
