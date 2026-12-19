@@ -447,6 +447,7 @@ import ImageIO
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             try checkCrowd(save)
             checkCrowdPair()
+            checkCrowdPlacement()
             try checkGroupDetection(fixtures)
         }
         if crowdOnly {return}

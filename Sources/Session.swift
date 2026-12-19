@@ -218,7 +218,7 @@ private struct GuestTrack {
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
         if let side=profile.update(f,tracked:tracked,torsoRatio:nil) {tracked=side}
-        guard let pose=stability.update(f,fit:tracked,shape:nil,side:false),!pose.bridging else {return nil}
+        guard let pose=stability.update(f,fit:tracked,shape:nil,side:false,subject:person),!pose.bridging else {return nil}
         stability.accept(pose,at:time)
         let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:pose.joints)
         let trunk=motion.update(map,pose.projection,yaw:pose.yaw,time:time,mask:nil,
@@ -1089,7 +1089,7 @@ final class Session:ObservableObject {
                     offset:offset,yaw:yaw,prior:prior.map{320*simd_length($0.projection.right)},ratio:ratio)
             }
         }
-        tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone)
+        tracked=stability.update(f,fit:tracked,shape:personal.shape,side:isPhone,subject:f.crowd.first)
         if let base,base.progress==nil,concurrent,let local=tracked,let other,let second=other.fit {
             let ratio=personal.shape?.torsoLength ?? base.torsoRatio ?? 503.0/320
             tracked=base.fusion.constrain(local,axes,other:BodyAxes(other.frame),

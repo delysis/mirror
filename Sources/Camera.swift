@@ -23,6 +23,7 @@ struct ExtremityPose {
 struct CrowdPose {
     let id:Int
     let joints:[String:Landmark]
+    var partialMatch=false  // previously supported ID under a brief crop
 }
 
 /// Per-stream, short-lived associations. Keep only geometry between frames.
@@ -34,15 +35,15 @@ struct CrowdTracker {
         let id:Int
         let cues:[P?]
         let span:Double
-        let time:Double
+        let time,supported:Double
         var velocity=P.zero
         var lag=P.zero
     }
     private struct Candidate {
         let joints:[String:Landmark]
         let center:P
-        let cues:[P?]
-        let complete:Bool
+        var cues:[P?]
+        let complete,weak:Bool
         let span,priority:Double
     }
     private var tracks=[Track]()
@@ -64,21 +65,30 @@ struct CrowdTracker {
                 return P(j.x,j.y)*pixels
             }
             let l=point("left_shoulder"),r=point("right_shoulder")
-            guard let shoulder=l ?? r else {continue}
+            let neck=point("neck")
+            guard let shoulder=l ?? r ?? neck else {continue}
             let center:P,across:Double
             if let l,let r {center=(l+r)*0.5;across=simd_distance(l,r)}
-            else {center=point("neck") ?? shoulder;across=0}
+            else {center=neck ?? shoulder;across=0}
             let hip=point("root") ?? point("right_hip") ?? point("left_hip")
             let torso=hip.map {simd_distance($0,center)*0.64} ?? 0
-            let span=max(across,torso)
+            // A neck with hips or a single shoulder can briefly continue
+            // an existing ID. Never acquire someone from that alone.
+            let weak=(l==nil && r==nil) || (across==0 && hip==nil)
+            if weak && (candidates.count<2 || tracks.isEmpty || neck==nil) {continue}
+            let span:Double
+            if weak && hip==nil,let neck {span=2*simd_distance(neck,shoulder)}
+            else {span=max(across,torso)}
             guard span>=minimum else {continue}
             let fromCenter=simd_distance(center/pixels,P(repeating:0.5))
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
-            let cues=[l,r,point("neck"),point("left_hip"),point("right_hip"),point("root"),point("nose")]
-            observed.append(Candidate(joints:joints,center:center,cues:cues,complete:l != nil && r != nil,
+            // Keep the independently moving head cue last for weighting.
+            let cues=[l,r,neck,point("left_hip"),point("right_hip"),point("root"),point("nose")]
+            observed.append(Candidate(joints:joints,center:center,cues:cues,complete:l != nil && r != nil,weak:weak,
                                       span:span,priority:score))
         }
         observed.sort { a,b in
+            if a.weak != b.weak {return !a.weak}
             if a.complete != b.complete {return a.complete}
             return a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority
         }
@@ -86,24 +96,30 @@ struct CrowdTracker {
 
         // Compare the same landmarks in both observations. A lone
         // shoulder jumping to the other side is not torso motion.
-        var edges=[(cost:Double,old:Int,new:Int,residual:P,count:Double)]()
+        var edges=[(cost:Double,old:Int,new:Int,residual:P,motion:P,count:Double)]()
         for (i,old) in tracks.enumerated() {
             let dt=time-old.time
             let horizon=min(dt,0.22)
             let predicted=old.velocity*horizon+old.lag
             for (j,new) in observed.enumerated() {
                 let span=(old.span+new.span)*0.5
+                if new.weak && time-old.supported>0.35 {continue}
                 var count=0.0,error=0.0
                 var start=P.zero,end=P.zero,aa=0.0,bb=0.0
-                for (a,b) in zip(old.cues,new.cues) {
+                for (k,pair) in zip(old.cues,new.cues).enumerated() {
+                    let (a,b)=pair
                     guard let a,let b else {continue}
+                    // A turned head can move the nose across a stationary chest.
+                    let weight=k==old.cues.count-1 ? 0.25:1.0
                     let change=b-a
-                    start+=a;end+=b
-                    aa+=simd_length_squared(a);bb+=simd_length_squared(b)
-                    error+=simd_length_squared(change-predicted)
-                    count+=1
+                    start+=a*weight;end+=b*weight
+                    aa+=weight*simd_length_squared(a);bb+=weight*simd_length_squared(b)
+                    error+=weight*simd_length_squared(change-predicted)
+                    count+=weight
                 }
-                guard count>0 else {continue}
+                // A weak crop needs two shared points. If the visible
+                // shoulder switches sides, the neck and nose can still agree.
+                guard count>(new.weak ? 1:0) else {continue}
                 // Compare the spread of the *common* cues only. A sudden
                 // near/far substitution can have almost zero center motion.
                 if count>1 {
@@ -111,25 +127,55 @@ struct CrowdTracker {
                     let v=bb-simd_length_squared(end)/count
                     if max(u,v)>minimum*minimum && min(u,v)<0.16*max(u,v) {continue}
                 }
-                let drift=sqrt(error/count)/span
-                guard drift<0.82+2*horizon else {continue}
-                edges.append((drift+dt*0.35,i,j,(end-start)/count-predicted,count))
+                let squared=error/count
+                let limit=(new.weak ? 0.30:0.82+2*horizon)*span
+                guard squared<limit*limit else {continue}
+                let motion=(end-start)/count,residual=motion-predicted
+                // As extrapolation gets less certain, relative torso shape
+                // carries more information than the predicted center.
+                let shape=max(0,squared-simd_length_squared(residual))
+                let cost=sqrt(squared+min(5,dt*20)*shape)/span
+                edges.append((cost+dt*0.35,i,j,residual,motion,count))
             }
         }
         edges.sort {$0.cost<$1.cost}
-        // At a crossing the cheapest single edge can force a much worse
-        // second match. Compare both assignments only for simultaneous
-        // tracks. A stale track must never force a fresh one off its match.
-        if tracks.count==2,tracks[0].time==tracks[1].time,observed.count==2,edges.count==4,
-           edges[0].old != edges[3].old,edges[0].new != edges[3].new,
-           edges[0].cost+edges[3].cost>edges[1].cost+edges[2].cost {
-            edges.swapAt(0,1)
+        // Start with the cheapest available edges. At a crossing the cheapest
+        // edge can force a very poor match for its neighbor. Test exchanges
+        // among simultaneous tracks only, so a stale track cannot displace
+        // a new measurement. At most five tracks, ten pairs.
+        var used=Set<Int>(),targets=Set<Int>(),chosen=[Int]()
+        for k in edges.indices {
+            let e=edges[k]
+            guard !used.contains(e.old),!targets.contains(e.new) else {continue}
+            used.insert(e.old)
+            targets.insert(e.new)
+            chosen.append(k)
         }
-        var used=Set<Int>(),matches=[Int:Track]()
-        for edge in edges where matches[edge.new]==nil && !used.contains(edge.old) {
+        for i in chosen.indices {
+            for j in 0..<i {
+                let a=edges[chosen[i]],b=edges[chosen[j]]
+                guard tracks[a.old].time==tracks[b.old].time,
+                      let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
+                      let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
+                      edges[u].cost+edges[v].cost<a.cost+b.cost else {continue}
+                chosen[i]=u
+                chosen[j]=v
+            }
+        }
+        var matches=[Int:Track]()
+        for k in chosen {
+            let edge=edges[k]
             var track=tracks[edge.old]
             let dt=time-track.time
             if dt>0 {
+                // Average only the relative offsets. Translate the old cue
+                // pattern by this observation's common motion before blending.
+                let keep=exp(-dt/0.11)
+                for k in track.cues.indices {
+                    if let a=track.cues[k],let b=observed[edge.new].cues[k] {
+                        observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep
+                    }
+                }
                 // Alpha-beta update on the shared translation only. Sparse
                 // observations get a longer averaging time. Never filter the
                 // actual landmarks that go to the body solver here.
@@ -139,7 +185,6 @@ struct CrowdTracker {
                 track.velocity=v*min(1,6*track.span/max(1,simd_length(v)))
             }
             matches[edge.new]=track
-            used.insert(edge.old)
         }
         var order=Array(observed.indices)
         if let primary,let j=order.firstIndex(where:{matches[$0]?.id==primary}) {
@@ -148,20 +193,23 @@ struct CrowdTracker {
             order.insert(order.remove(at:j),at:0)
         }
         var active=[Track](),poses=[CrowdPose]()
-        for j in order.prefix(5) {
+        for j in order {
+            if poses.count==5 {break}
             let new=observed[j],old=matches[j]
+            if new.weak && old==nil {continue}
             let track=Track(id:old?.id ?? nextID,cues:new.cues,span:new.span,time:time,
+                            supported:new.weak ? (old?.supported ?? time):time,
                             velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero)
             if old==nil {nextID+=1}
             active.append(track)
-            poses.append(CrowdPose(id:track.id,joints:new.joints))
+            poses.append(CrowdPose(id:track.id,joints:new.joints,partialMatch:new.weak))
         }
         // Missing tracks can reclaim an ID but never supply stale joints.
         for (i,old) in tracks.enumerated() where active.count<5 && !used.contains(i) {
             active.append(old)
         }
         tracks=active
-        if !tracks.contains(where:{$0.id==primary && time-$0.time<0.20}) {primary=poses[0].id}
+        if !tracks.contains(where:{$0.id==primary}) {primary=poses.first?.id}
         return poses
     }
 }

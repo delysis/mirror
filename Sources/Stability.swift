@@ -72,7 +72,7 @@ struct Stability {
         prior=p
     }
 
-    mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool)->TrackingFit? {
+    mutating func update(_ f:PoseFrame,fit:TrackingFit?,shape:ScanShape?,side:Bool,subject:CrowdPose?=nil)->TrackingFit? {
         confirmedCrop=false
         guard f.personCount<=1,f.time.isFinite else {self=Stability();return nil}
         let size=V2(Float(f.width),Float(f.height))
@@ -85,12 +85,28 @@ struct Stability {
         let height=simd_length(q.down)*503
         guard raw.isFinite,raw>12,height.isFinite,height>1,
               q.origin.x.isFinite,q.origin.y.isFinite,fit.yaw.isFinite else {return nil}
-        let held=fit.bridging || f.personCount != 1
-        func point(_ key:String)->V2? {
-            guard !held,let j=f.joints[key],j.confidence>=0.40,
-                  (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
-            return V2(Float(j.x),Float(j.y))*size
-        }
+        // A moving waist corroborates chest travel even where the projected
+        // shoulders are too narrow for the ordinary frontal scale check.
+        let m=PoseMap(frameSize:size,joints:f.joints)
+        let anchored:Bool = {
+            guard let subject,f.personCount==1 else {return false}
+            let l=m.joint("left_shoulder",0.4),r=m.joint("right_shoulder",0.4)
+            let neck=m.joint("neck",0.4)
+            let a=m.joint("left_hip",0.4),b=m.joint("right_hip",0.4)
+            let single=(l ?? r).map {simd_distance($0,q.at((l != nil ? 160:-160)*cos(fit.yaw),1315))<0.25*raw} ?? false
+            if let a,let b {
+                guard simd_distance((a+b)*0.5,q.at(0,812))<0.33*raw else {return false}
+                if let l,let r {return simd_distance((l+r)*0.5,q.origin)<0.30*raw}
+                if let neck {return simd_distance(neck,q.origin)<0.26*raw}
+                return single
+            }
+            // Without waist evidence require both upper landmarks on a
+            // short-lived match. This branch cannot acquire a new body.
+            guard subject.partialMatch,a==nil,b==nil,let neck,l==nil || r==nil else {return false}
+            return single && simd_distance(neck,q.origin)<0.17*raw
+        }()
+        let held=(fit.bridging && !anchored) || f.personCount != 1
+        func point(_ key:String)->V2? {held ? nil:m.joint(key,0.4)}
         let profile=side && abs(fit.yaw)>1.05
         func center(_ a:V2?,_ b:V2?,fallback:String)->V2? {
             if let a,let b {return (a+b)*0.5}
@@ -228,7 +244,7 @@ struct Stability {
             if !fixed {rate=old.rate+(delta/dt-old.rate)*(1-exp(-step/0.084))}
 
             let travel=q.origin-old.center
-            let limit=exp(old.logSpan)*step*(supported ? 4.5:2.6)
+            let limit=exp(old.logSpan)*step*(supported || anchored ? 4.5:2.6)
             q.origin=old.center+travel*min(1,limit/max(0.001,simd_length(travel)))
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.
@@ -253,6 +269,6 @@ struct Stability {
         q.right *= span/raw
         q.down *= axialHeight/height
         return TrackingFit(projection:q,joints:fit.joints,yaw:fit.yaw,partial:fit.partial,
-                           bridging:fit.bridging,opacity:fit.opacity,face:fit.face,head:fit.head)
+                           bridging:fit.bridging && !anchored,opacity:fit.opacity,face:fit.face,head:fit.head)
     }
 }

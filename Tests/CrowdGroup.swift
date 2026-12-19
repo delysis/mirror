@@ -1,0 +1,317 @@
+import Foundation
+import simd
+
+// An independent camera-free multi-body association audit.
+// Oracle identity and metric position stay outside the tested code.
+private typealias P=SIMD2<Double>
+private typealias V=SIMD3<Double>
+private typealias J=[String:Landmark]
+private struct Draw {
+    var state:UInt64
+    mutating func sample()->Double {
+        state=state &* 6364136223846793005 &+ 1442695040888963407
+        return Double(state>>11)/Double(UInt64(1)<<53)
+    }
+    mutating func jitter()->Double { (sample()+sample()+sample()+sample()-2)*sqrt(3) }
+}
+private enum Course:String,CaseIterable {
+    case clean, energy, grain, crop, same, holes, transit, blocked, turnback, blind
+}
+private struct Actor {
+    let center:V
+    let yaw,span,height:Double
+}
+private struct Trial {
+    let count,seed,hz:Int
+    let turning:Bool
+    let course:Course
+    let width,height:Int
+    let f,cameraHeight,pitch,roll:Double
+    var draw:Draw
+    init(count:Int,seed:Int,hz:Int,course:Course,turning:Bool) {
+        self.turning=turning
+        self.count=count
+        self.seed=seed
+        self.hz=hz
+        self.course=course
+        self.draw=Draw(state:UInt64(111985+93*seed+68*count+hz))
+        let dims=[(1280,720,815.0),(960,540,793.0),(1440,1080,1190.0)]
+        (width,height,f)=dims[seed%3]
+        cameraHeight=1.465+0.08*sin(Double(seed)*2.8)
+        pitch=(turning ? 0.052:0.102)*cos(Double(seed)*4.29)
+        roll=0.027*sin(Double(seed)*0.93)
+    }
+    func project(_ p:V)->P {
+        // X right, Y above the ground, Z forward from the camera, meters.
+        let y=cameraHeight-p.y
+        let z=cos(pitch)*p.z+sin(pitch)*y
+        let q=cos(pitch)*y-sin(pitch)*p.z
+        return P(Double(width)/2+f*(cos(roll)*p.x-sin(roll)*q)/z,
+                 Double(height)/2+f*(sin(roll)*p.x+cos(roll)*q)/z)
+    }
+    func subject(_ i:Int,_ t:Double)->Actor {
+        // Parallel lanes give each actor a different depth. Rotate the lane
+        // assignment by seed so the primary isn't necessarily in front.
+        let phase=Double(seed)*1.38+Double(i)*2.717
+        let lane=(i+seed)%count
+        let s=Double(i)*2/Double(count-1)-1
+        let d=course == .transit ? 0.40:0.12
+        let z=(turning ? 2.54+0.423*Double(lane):2.44+0.48*Double(lane))
+            + d*sin(2*t+Double(seed))+(turning ? 0.032:0.05)*sin(2*t+phase)
+        let side=seed%2==0 ? 1.0 : -1.0
+        let sync=course == .energy || course == .transit || course == .turnback
+        let tau=t-2.05+(sync ? 0.24:0.023)*cos(phase)
+        let u=min(1.0,max(-1.0,tau/1.65))
+        let path=course == .turnback ? hypot(0.05,u):sin(.pi*0.5*u)
+        let x=side*(turning ? 0.331:0.315)*s*path+0.008*sin(3*t+phase)
+        let equal=course == .same
+        let y=1.465+(equal ? 0.01:0.069)*sin(phase)+0.018*sin(8*t+phase)
+        let a=equal ? (0.34+0.034*Double(lane)) : 0.405+0.052*cos(phase*1.67)
+        let h=equal ? (0.45+0.041*Double(lane)) : 0.505+0.044*sin(phase)
+        let yaw=(course == .energy ? 1.22:0.23)*sin(3*t+phase)
+        return Actor(center:V(x*z,y,z),yaw:yaw,span:a,height:h)
+    }
+    mutating func observe(_ i:Int,_ people:[Actor],_ t:Double)->J? {
+        let a=people[i]
+        let c=project(a.center)
+        let tick=t-2.05
+        let gap=course == .holes || course == .transit
+        // Gap durations are shorter than the tracker's 0.5 second lifetime.
+        // The nearest subject stays visible in the depth-gated cases.
+        var density=0.0
+        for b in people where b.center.z<a.center.z {
+            let radius=0.5*f*b.span/b.center.z
+            let dist=simd_distance(c,project(b.center))
+            density=max(density,1-dist/radius)
+        }
+        let phase=Double(seed)*2.37+Double(i)*1.53
+        let crowded=course == .blocked || course == .blind
+        let close=abs(tick)<0.43
+        let sigma:Double
+        switch course {
+        case .clean:sigma=0
+        case .grain,.crop:sigma=7.0
+        case .same,.turnback,.blind:sigma=4.6
+        default:sigma=3.2
+        }
+        // Correlate error within each figure, with additional independent noise.
+        let shift=P(draw.jitter(),draw.jitter())*(sigma*0.35)
+        var j=J()
+        func set(_ key:String,_ x:Double,_ y:Double,_ z:Double) {
+            let world=a.center+V(x*cos(a.yaw)+z*sin(a.yaw),y,z*cos(a.yaw)-x*sin(a.yaw))
+            let point=project(world)+shift+P(draw.jitter(),draw.jitter())*sigma
+            if point.x<0 || point.x>Double(width) || point.y<0 || point.y>Double(height) {return}
+            j[key]=Landmark(x:point.x/Double(width),y:point.y/Double(height),confidence:0.92)
+        }
+        set("neck",0,0,0)
+        set("root",0,-a.height,0)
+        let head=turning ? 1.1*sin(t*6+phase):0
+        set("nose",0.12*sin(head),0.147,-0.097*cos(head))
+        for (s,prefix) in [(1.0,"left_"),(-1.0,"right_")] {
+            set(prefix+"shoulder",s*a.span/2,0,0)
+            set(prefix+"hip",s*a.span*0.32,-a.height,0)
+            if !turning {
+                set(prefix+"eye",s*0.032,0.183,-0.076)
+                set(prefix+"elbow",s*a.span*0.57,-a.height*0.50,s*0.113*sin(6*t+phase))
+                set(prefix+"wrist",s*a.span*0.64,-a.height*0.97,s*0.19*sin(6*t+phase))
+                continue
+            }
+            set(prefix+"eye",s*0.032*cos(head)+0.075*sin(head),0.183,-0.076*cos(head)-0.032*s*sin(head))
+            let theta=6*t+phase+s*0.42
+            let raise=1.25+1.14*sin(theta)
+            let fore=0.69+0.59*cos(0.7*theta)
+            let upper=0.30+0.025*cos(phase)
+            let ex=s*(a.span/2+upper*sin(raise)*cos(fore))
+            let ey = -upper*cos(raise)
+            let ez = -upper*sin(raise)*sin(fore)
+            set(prefix+"elbow",ex,ey,ez)
+            set(prefix+"wrist",ex,ey+0.23*sin(fore),ez-0.23*cos(fore))
+            let phi=0.33*s*sin(6*t+phase)+0.08
+            set(prefix+"knee",s*a.span*0.32+0.4*sin(phi),-a.height-0.4*cos(phi),0)
+            if close {
+                let coin=draw.sample()
+                if coin<0.20 {j.removeValue(forKey:prefix+"elbow")}
+                if coin<0.38 {j.removeValue(forKey:prefix+"eye")}
+                if course == .blind {j.removeValue(forKey:prefix+"knee")}
+            }
+            if course == .crop {j.removeValue(forKey:prefix+"knee")}
+        }
+        if gap && i>0 && abs(tick-0.088*sin(phase))<0.048+0.088*abs(cos(phase)) {return nil}
+        if crowded && density>0.47 && abs(tick)<0.125 {return nil}
+        if crowded && density>0.08 && close {
+            j.removeValue(forKey:"neck")
+            j.removeValue(forKey:tick<0 ? "left_shoulder":"right_shoulder")
+            if course == .blind {
+                j.removeValue(forKey:"root")
+                j.removeValue(forKey:tick<0 ? "right_hip":"left_hip")
+            }
+        }
+        if course == .crop || (course == .blind && close && density<=0.08) {
+            for k in ["root","left_hip","right_hip"] {j.removeValue(forKey:k)}
+        }
+        if course == .energy && close && abs(sin(8*t+phase))>0.7 {
+            j.removeValue(forKey:"neck")
+            j.removeValue(forKey:cos(12*t+phase)<0 ? "left_shoulder":"right_shoulder")
+        }
+        return j
+    }
+    mutating func run(_ score:inout Score,trace:Bool) {
+        var tracker=CrowdTracker()
+        var first=[Int:Int](),owner=[Int:Int](),last=[Int:(time:Int,id:Int?)](),runLength=[Int:Int]()
+        let end=4*hz-1
+        var damaged=false
+        score.clips+=1
+        for frame in 0...end {
+            let t=Double(frame)/Double(hz)
+            let people=(0..<count).map{subject($0,t)}
+            var group=[(Int,J)]()
+            for i in people.indices {
+                // Primary observed alone before all other people arrive.
+                if frame<3 && i>0 {continue}
+                if let j=observe(i,people,t) {group.append((i,j))}
+                else {score.hidden+=1}
+            }
+            for j in group.indices.reversed() {
+                let k=Int(draw.sample()*Double(j+1))
+                group.swapAt(j,k)
+            }
+            let tracks=tracker.update(group.map{$0.1},width:width,height:height,time:t)
+            precondition(Set(tracks.map(\.id)).count==tracks.count)
+            var ids=[Int:Int]()
+            var front:Int?
+            for track in tracks {
+                // Find index by exact original measurements after the call, never by a hidden tag.
+                let p=track.joints["nose"]!
+                let matches=group.filter{$0.1["nose"]!.x==p.x && $0.1["nose"]!.y==p.y}
+                precondition(matches.count==1)
+                let i=matches[0].0
+                precondition(ids[i]==nil)
+                if front==nil {front=i}
+                if owner[track.id]==nil {owner[track.id]=i}
+                if first[i]==nil {first[i]=track.id}
+                ids[i]=track.id
+            }
+            for (i,_) in group {
+                let id=ids[i]
+                let transfer=id != nil && owner[id!] != i
+                let fragment=id != nil && !transfer && first[i] != id
+                let missed=id==nil
+                let wrong=transfer || fragment || missed
+                let priority=i==0 && front != 0
+                let gap=last[i].map{frame>$0.time+1} ?? false
+                let swapped=last[i].map{id != $0.id} ?? false
+                let run=transfer ? (gap ? 1:(runLength[i] ?? 0)+1):0
+                score.visible+=1
+                if i==0 {score.primaryVisible+=1}
+                if priority {score.priorityWrong+=1}
+                if gap {
+                    score.reappear+=1
+                    if missed || swapped {score.wrongReturn+=1}
+                }
+                if swapped {score.switches+=1}
+                if missed {score.missed+=1}
+                if transfer {
+                    score.transfers+=1
+                    let distance=simd_distance(people[i].center,people[owner[id!]!].center)
+                    score.worstMM=max(score.worstMM,Int(distance*1000))
+                }
+                if fragment {score.fragments+=1}
+                if frame==end {
+                    score.finalActors+=1
+                    if wrong {score.finalWrong+=1}
+                    if priority {score.finalPriority+=1}
+                }
+                if trace && (swapped || (frame==end && (priority || wrong || missed))) {
+                    print("event,\(course.rawValue),\(count),\(seed),\(hz),\(frame),\(i),\(id ?? -1),\(first[i] ?? -1),\(owner[id ?? -1] ?? -1),\(front ?? -1)")
+                }
+                damaged=damaged || wrong
+                score.maxRunMS=max(score.maxRunMS,1000*run/hz)
+                runLength[i]=run
+                last[i]=(frame,id)
+            }
+        }
+        if damaged {score.damaged+=1}
+    }
+}
+private struct Score {
+    var clips=0,damaged=0,visible=0,hidden=0,transfers=0,fragments=0,missed=0
+    var primaryVisible=0,priorityWrong=0,reappear=0,wrongReturn=0,switches=0
+    var finalActors=0,finalWrong=0,finalPriority=0,maxRunMS=0,worstMM=0
+    func row(_ mode:String,_ count:Int) {
+        let values=[count,clips,damaged,visible,hidden,transfers+fragments+missed,transfers,fragments,missed,
+                    primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,
+                    finalWrong,finalPriority,maxRunMS,worstMM]
+        print(mode+","+values.map(String.init).joined(separator:","))
+    }
+    mutating func add(_ b:Score) {
+        clips+=b.clips;damaged+=b.damaged;visible+=b.visible;hidden+=b.hidden
+        transfers+=b.transfers;fragments+=b.fragments;missed+=b.missed
+        primaryVisible+=b.primaryVisible;priorityWrong+=b.priorityWrong;reappear+=b.reappear
+        wrongReturn+=b.wrongReturn;switches+=b.switches;finalActors+=b.finalActors
+        finalWrong+=b.finalWrong;finalPriority+=b.finalPriority
+        maxRunMS=max(maxRunMS,b.maxRunMS);worstMM=max(worstMM,b.worstMM)
+    }
+}
+// A weak detection can continue a recent track but cannot start one or renew itself.
+func checkWeakCrowd() {
+    var tracker=CrowdTracker()
+    func person(_ x:Double)->[String:Landmark] {
+        func p(_ dx:Double,_ y:Double)->Landmark {Landmark(x:x+dx,y:y,confidence:0.95)}
+        return ["neck":p(0,0.3),"nose":p(0,0.2),"root":p(0,0.6),
+                "left_shoulder":p(0.06,0.3),"right_shoulder":p(-0.06,0.3),
+                "left_hip":p(0.03,0.6),"right_hip":p(-0.03,0.6)]
+    }
+    func ids(_ t:Double,_ people:[[String:Landmark]])->[Int] {
+        tracker.update(people,width:1000,height:600,time:t)
+            .sorted {$0.joints["neck"]!.x<$1.joints["neck"]!.x}.map(\.id)
+    }
+    let a=person(0.25),b=person(0.75)
+    let torso=a.filter{!$0.key.hasSuffix("shoulder")}
+    let crop=b.filter{$0.key=="neck" || $0.key=="nose" || $0.key=="left_shoulder"}
+    let opposite=b.filter{$0.key=="neck" || $0.key=="nose" || $0.key=="right_shoulder"}
+    precondition(ids(0,[torso,crop]).isEmpty)
+    let pair=ids(0.1,[a,b])
+    precondition(Set(pair).count==2)
+    let entrant=person(0.33).filter{!$0.key.hasSuffix("shoulder")}
+    precondition(ids(0.14,[entrant,b])==[pair[1]])
+    precondition(ids(0.18,[crop,torso])==pair)
+    precondition(ids(0.20,[torso,opposite])==pair)
+    precondition(ids(0.22,[b,a])==pair)
+    for i in 1...9 {
+        let partial=ids(0.22+0.05*Double(i),[torso,i%2==0 ? opposite:crop])
+        if i<=4 {precondition(partial==pair)}
+        if i==9 {precondition(partial.isEmpty)}
+    }
+    precondition(ids(0.69,[a,b])==pair)
+    let fresh=ids(1.4,[b,a])
+    precondition(Set(fresh).count==2 && Set(fresh).isDisjoint(with:pair))
+}
+
+@main enum Runner {
+    static func main() {
+        let trace=CommandLine.arguments.contains("--events")
+        let turning=CommandLine.arguments.contains("--turns")
+        if CommandLine.arguments.contains("--check") {checkWeakCrowd()}
+        print("mode,count,clips,damaged,visible,hidden,wrong,transfers,fragments,missed,primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,finalWrong,finalPriority,longestTransferMS,maxSubjectDistanceMM")
+        var total=Score(),bySize=[Int:Score]()
+        for mode in Course.allCases {
+            var group=Score()
+            for n in 3...5 {
+                var score=Score()
+                for hz in (turning ? [16,27,35]:[13,23,47]) {
+                    for seed in (turning ? 101...112:37...48) {
+                        var trial=Trial(count:n,seed:seed,hz:hz,course:mode,turning:turning)
+                        trial.run(&score,trace:trace)
+                    }
+                }
+                score.row(mode.rawValue,n)
+                group.add(score)
+                bySize[n,default:Score()].add(score)
+            }
+            group.row(mode.rawValue,0)
+            total.add(group)
+        }
+        for n in 3...5 {bySize[n]!.row("total",n)}
+        total.row("total",0)
+    }
+}
