@@ -1291,6 +1291,35 @@ private struct LimbMotion {
     static let horizon: Float = 0.067
     var jumpLimit: Float { max(95,dt*4200) }
 
+    // A small stereo overreach can otherwise switch the wrist straight
+    // back to monocular depth. Compare feasible endpoints after carrying
+    // the old arm with the chest. Never extend a link to meet a noisy ray.
+    func wristAim(_ tip: CameraPoint, _ stereo: CameraPoint, excess: Float,
+                  start: CameraPoint, bend: CameraPoint, lengths: (Float,Float),
+                  chest: simd_quatf, upper: Int, lower: Int,
+                  pivots: (CameraPoint,CameraPoint,CameraPoint)) -> CameraPoint {
+        let old = prior.transforms
+        guard dt <= 0.10, old[upper].active, old[lower].active,
+              simd_distance(stereo,bend) > 1, simd_distance(tip,bend) > 1 else { return tip }
+        let (root,mid,end) = pivots
+        let (a,b) = lengths
+        let transfer = chest * old[0].orientation(1).inverse
+        let origin = old[upper].camera(root,1)
+        let elbow = start + transfer.act(old[upper].camera(mid,1) - origin)
+        let wrist = start + transfer.act(old[lower].camera(end,1) - origin)
+        let local = bend + b * simd_normalize(tip - bend)
+        let paired = bend + b * simd_normalize(stereo - bend)
+        let travel = simd_distance(paired,wrist)
+        let saving = simd_distance(local,wrist) - travel
+        // Discount the ray by its reach error. Use the same 20% upper-arm
+        // tolerance as a straight reach, spending that budget first on
+        // elbow motion and then on half of the wrist travel.
+        let remaining = 0.20 * a - simd_distance(elbow,bend)
+        let weight = clipped(saving / max(1,excess),0,1) * clipped(remaining / max(1,0.5 * travel),0,1)
+        let aim = local + weight * (paired - local)
+        return weight > 0 && simd_distance(aim,bend) > 1 ? aim : tip
+    }
+
     // Compare observations in their own image planes. A dropped lens
     // removes one constraint, it does not supply a new depth measurement.
     func legPoint(_ views:LimbViews,_ id:Int,_ pivot:CameraPoint,_ quality:inout V2,
@@ -1882,14 +1911,18 @@ extension Rig {
                     guard simd_length(d) > 1 else { break }
                     bend = start + simd_normalize(d) * a
                 }
-                // Otherwise use the isolated second ray for the final
-                // aim only. Feeding an ambiguous depth through the
-                // iterations can reverse a folded upper arm.
-                let target: CameraPoint
-                if oneChain, !pairedElbow, joint.max() >= 0.5, let stereo, simd_distance(stereo,start) < a+b {
-                    target = stereo
-                } else {
-                    target = tip
+                // The extra wrist ray can guide the final forearm without
+                // dragging the elbow through an ambiguous depth during fitting.
+                var target = tip
+                if oneChain, !pairedElbow, joint.max() >= 0.5, let stereo {
+                    let excess = simd_distance(stereo, start) - (a + b)
+                    if excess < 0 {
+                        target = stereo
+                    } else if !swapped, !swappedShoulders, let motion {
+                        target = motion.wristAim(tip, stereo, excess: excess, start: start, bend: bend,
+                                                  lengths: (a,b), chest: transforms[0].orientation(1),
+                                                  upper: upper, lower: lower, pivots: (root,mid,end))
+                    }
                 }
                 if simd_distance(target, bend) > 1 {
                     let last = bend + simd_normalize(target - bend) * b

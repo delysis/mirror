@@ -160,6 +160,22 @@ extension HathaChecks {
     // microsecond. The endpoints test the same return at coarser phase.
     private static let sleeveLeads:[Float]=[6.75,6.906,6.907,7].map{$0/1000}
     private static let sleeveWindow=85...101
+    private static let sleeveHoldWindow=60...120
+
+    // Both views observe the right wrist. When the profile lost the elbow
+    // the wrist jumped 199 mm even with the arms and cameras stationary.
+    private static func checkSleeveHold(_ result:Metrics,_ audit:LimbAudit) {
+        precondition(result.fit && result.linked && result.frames==120 && result.detached==0)
+        audit.validateArm(side:0,maxWristStep:60,maxForearmAngle:20,maxUpperAngle:20,
+                          bounds:(80,30))
+        // The opposite elbow remains ambiguous in depth. Require a stable,
+        // connected chain on that side throughout the same exposures.
+        audit.validateArm(side:1,maxWristStep:60,maxForearmAngle:20,maxUpperAngle:55,
+                          bounds:(225,55))
+        result.validateWindow(sleeveHoldWindow,["right_elbow","right_wrist"],under:80,
+                              maxVelocityError:1800)
+    }
+
     private static func checkSleeve(_ result:Metrics,_ audit:LimbAudit) {
         precondition(result.fit && result.linked && result.frames==120 && result.detached==0)
         // Bound both sides at every exposure, including the phone-only
@@ -190,11 +206,11 @@ extension HathaChecks {
         result.validateWindow(91...98,joints,under:120,maxVelocityError:1900)
     }
 
-    private static func sleeveTrial(_ seed:UInt64)->Trial {
+    private static func sleeveTrial(_ seed:UInt64,hold:Bool=false)->Trial {
         Trial(path:.moving,build:.standard,outfit:.fitted,separation:86,yaw:2,
               pitch:V2(0,-1),focal:V2(785,731),phoneFPS:19,macFPS:30,noise:1.85,
-              selfOcclusion:true,seed:seed,name:"sleeve",scan:.field,lensBias:-0.055,
-              phoneLead:0.00675,salute:.sleeve)
+              selfOcclusion:true,seed:seed,name:hold ? "sleeve-hold":"sleeve",scan:.field,lensBias:-0.055,
+              phoneLead:0.00675,salute:.sleeve,holdAfter:hold ? 1.90:nil)
     }
 
     static func sweep(_ folder:URL,shard:Int,count:Int,seed:UInt64,only:String?=nil)throws {
@@ -226,8 +242,8 @@ extension HathaChecks {
                          selfOcclusion:true,seed:seed,name:selected,scan:.field,
                          salute:selected=="salute" ? .ordinary:.drift)]
         }
-        if selected=="sleeve" {
-            tests=[sleeveTrial(seed)]
+        if selected=="sleeve" || selected=="sleeve-hold" {
+            tests=[sleeveTrial(seed,hold:selected=="sleeve-hold")]
         }
         var rows=[Metrics.header+",path,build,outfit,yaw,offset,mac_pitch,phone_pitch,mac_focal,phone_focal,mac_fps,phone_fps,jitter_px,occlusion,seed,scan,reframing,lens_bias,fitted,linked,hip_reference,scan_failure"]
         let summary=folder.appendingPathComponent("part-\(shard).csv")
@@ -250,6 +266,8 @@ extension HathaChecks {
             switch (seed,noise,test.label) {
             case (_,_,"sleeve"):
                 window=sleeveWindow;region = .arms
+            case (_,_,"sleeve-hold"):
+                window=sleeveHoldWindow;region = .arms
             case (2317029,_,"mac-center-phone-sensor26-l-field") where test.phoneFPS != base.phoneFPS &&
                 wristRayTrials.contains(where:{String($0.noise)==noise && $0.hz==test.phoneFPS}):
                 window=wristRayWindow;region = .arms
@@ -320,9 +338,10 @@ extension HathaChecks {
                 precondition(result.frames==120 || !result.fit)
                 if seed==43984107,test.phoneFPS==19,sleeveLeads.contains(test.phoneLead) {
                     guard let audit else {preconditionFailure("Missing sleeve audit")}
-                    checkSleeve(result,audit)
+                    if test.holdAfter != nil {checkSleeveHold(result,audit)}
+                    else {checkSleeve(result,audit)}
                 }
-                if seed==2155522564,test.phoneFPS==15,test.phoneLead==0.005 {
+                if test.holdAfter==nil,seed==2155522564,test.phoneFPS==15,test.phoneLead==0.005 {
                     guard let audit else {preconditionFailure("Missing held reach audit")}
                     checkHeldReach(result,audit)
                 }
@@ -520,11 +539,15 @@ extension HathaChecks {
                                           maxVelocityError:4500)
                     if only==nil {
                         var sleeve=sleeveTrial(43984107)
+                        var still=sleeveTrial(43984107,hold:true)
                         for lead in sleeveLeads {
                             sleeve.phoneLead=lead
                             let probe=LimbAudit(window:sleeveWindow,region:.arms)
                             let descent=replay(sleeve,record:false,limbAudit:probe)
                             checkSleeve(descent,probe)
+                            still.phoneLead=lead
+                            let steady=LimbAudit(window:sleeveHoldWindow,region:.arms)
+                            checkSleeveHold(replay(still,record:false,limbAudit:steady),steady)
                         }
                         var held=sleeveTrial(2155522564)
                         held.phoneFPS=15

@@ -38,6 +38,7 @@ extension HathaChecks {
         var slideLeftHand=false
         enum Salute {case ordinary,drift,sleeve}
         var salute:Salute?
+        var holdAfter:Float?
         var label:String {name.isEmpty ? path.rawValue:name}
         // Sample two independent clocks. The sleeve trial also draws
         // independent landmark noise so that jitter which reorders two
@@ -367,9 +368,12 @@ extension HathaChecks {
         let duration=trial.salute == .sleeve ? 4:Float(poses.count)*1.6
         let ticks=1...Int((duration*trial.macFPS).rounded())
         let audit=limbAudit ?? (record ? LimbAudit(window:ticks):nil)
+        // Freeze the mannequin and camera geometry together. The exposure
+        // clocks, detector noise and sleeve occlusion keep advancing.
+        func sceneFrame(_ seconds:Float)->Float {min(seconds,trial.holdAfter ?? seconds)*20}
         for n in ticks {
             let elapsed=Float(n)/trial.macFPS
-            let frame=elapsed*20
+            let frame=sceneFrame(elapsed)
             let pose=at(frame),body=trial.model(pose,frame)
             let (left,right)=trial.lenses(frame)
             func gap(_ f:Float)->Bool {
@@ -378,7 +382,7 @@ extension HathaChecks {
             }
             while trial.phoneTime(sideTick)<=elapsed {
                 let u=trial.phoneTime(sideTick)
-                let g=u*20,prior=at(g)
+                let g=sceneFrame(u),prior=at(g)
                 let lenses=trial.lenses(g),sideBody=trial.model(prior,g)
                 if trial.salute != .sleeve {sideNoise=noiseState}
                 let side=trial.observation(lenses.1,sideBody,start+Double(u),
