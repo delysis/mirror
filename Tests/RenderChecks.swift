@@ -89,6 +89,7 @@ import ImageIO
         let row=(1...5).map{body(0.08+0.165*Double($0),0.7)}
         let five=full.update(row+[[:],edge],width:w,height:h,time:1.04)
         precondition(five.count==5 && five.first?.id==id && Set(five.map(\.id)).count==5)
+        precondition(five.contains{$0.joints["left_shoulder"]?.x==row[2]["left_shoulder"]?.x})
         let alone=full.update([[:],edge],width:w,height:h,time:1.08)
         precondition(alone.count==1 && alone.first?.id==id)
         print("PASS crowd ordering, motion, freeze, departure and mirrored pixels",addedLeft,addedRight)
@@ -445,6 +446,7 @@ import ImageIO
         }
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             try checkCrowd(save)
+            checkCrowdPair()
             try checkGroupDetection(fixtures)
         }
         if crowdOnly {return}

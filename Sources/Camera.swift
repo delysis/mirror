@@ -28,17 +28,21 @@ struct CrowdPose {
 /// Per-stream, short-lived associations. Keep only geometry between frames.
 /// A new bystander must not take over simply because Vision changed its order.
 struct CrowdTracker {
+    static let retention=0.5
     private typealias P=SIMD2<Double>
     private struct Track {
         let id:Int
-        let center:P
+        let cues:[P?]
         let span:Double
         let time:Double
         var velocity=P.zero
+        var lag=P.zero
     }
     private struct Candidate {
         let joints:[String:Landmark]
         let center:P
+        let cues:[P?]
+        let complete:Bool
         let span,priority:Double
     }
     private var tracks=[Track]()
@@ -50,7 +54,7 @@ struct CrowdTracker {
         let pixels=P(Double(width),Double(height))
         guard width>0,height>0,time.isFinite else {return []}
         if pixels != size {tracks.removeAll();size=pixels}
-        tracks.removeAll {time<$0.time || time-$0.time>0.5}
+        tracks.removeAll {time<$0.time || time-$0.time>Self.retention}
         let minimum=max(12,0.03*min(pixels.x,pixels.y))
         var observed=[Candidate]()
         for joints in candidates {
@@ -70,46 +74,85 @@ struct CrowdTracker {
             guard span>=minimum else {continue}
             let fromCenter=simd_distance(center/pixels,P(repeating:0.5))
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
-            observed.append(Candidate(joints:joints,center:center,span:span,priority:score))
+            let cues=[l,r,point("neck"),point("left_hip"),point("right_hip"),point("root"),point("nose")]
+            observed.append(Candidate(joints:joints,center:center,cues:cues,complete:l != nil && r != nil,
+                                      span:span,priority:score))
         }
-        observed.sort {a,b in a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority}
+        observed.sort { a,b in
+            if a.complete != b.complete {return a.complete}
+            return a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority
+        }
         guard !observed.isEmpty else {return []}
 
-        // Predict through short crossings. Compare scale as well as overlapping
-        // torso positions, then consume a detection at most once.
-        var edges=[(cost:Double,old:Int,new:Int)]()
+        // Compare the same landmarks in both observations. A lone
+        // shoulder jumping to the other side is not torso motion.
+        var edges=[(cost:Double,old:Int,new:Int,residual:P,count:Double)]()
         for (i,old) in tracks.enumerated() {
             let dt=time-old.time
-            let predicted=old.center+old.velocity*min(dt,0.16)
+            let horizon=min(dt,0.22)
+            let predicted=old.velocity*horizon+old.lag
             for (j,new) in observed.enumerated() {
                 let span=(old.span+new.span)*0.5
-                let drift=simd_distance(predicted,new.center)/span
-                let change=abs(log(new.span/old.span))
-                guard drift<0.82+min(0.66,dt*2),change<0.92 else {continue}
-                edges.append((drift+0.5*change+dt*0.35,i,j))
+                var count=0.0,error=0.0
+                var start=P.zero,end=P.zero,aa=0.0,bb=0.0
+                for (a,b) in zip(old.cues,new.cues) {
+                    guard let a,let b else {continue}
+                    let change=b-a
+                    start+=a;end+=b
+                    aa+=simd_length_squared(a);bb+=simd_length_squared(b)
+                    error+=simd_length_squared(change-predicted)
+                    count+=1
+                }
+                guard count>0 else {continue}
+                // Compare the spread of the *common* cues only. A sudden
+                // near/far substitution can have almost zero center motion.
+                if count>1 {
+                    let u=aa-simd_length_squared(start)/count
+                    let v=bb-simd_length_squared(end)/count
+                    if max(u,v)>minimum*minimum && min(u,v)<0.16*max(u,v) {continue}
+                }
+                let drift=sqrt(error/count)/span
+                guard drift<0.82+2*horizon else {continue}
+                edges.append((drift+dt*0.35,i,j,(end-start)/count-predicted,count))
             }
         }
         edges.sort {$0.cost<$1.cost}
+        // At a crossing the cheapest single edge can force a much worse
+        // second match. Compare both assignments only for simultaneous
+        // tracks. A stale track must never force a fresh one off its match.
+        if tracks.count==2,tracks[0].time==tracks[1].time,observed.count==2,edges.count==4,
+           edges[0].old != edges[3].old,edges[0].new != edges[3].new,
+           edges[0].cost+edges[3].cost>edges[1].cost+edges[2].cost {
+            edges.swapAt(0,1)
+        }
         var used=Set<Int>(),matches=[Int:Track]()
         for edge in edges where matches[edge.new]==nil && !used.contains(edge.old) {
-            matches[edge.new]=tracks[edge.old]
+            var track=tracks[edge.old]
+            let dt=time-track.time
+            if dt>0 {
+                // Alpha-beta update on the shared translation only. Sparse
+                // observations get a longer averaging time. Never filter the
+                // actual landmarks that go to the body solver here.
+                let decay=exp(-dt*edge.count/0.30)
+                track.lag = -edge.residual*(decay*decay)
+                let v=track.velocity+edge.residual*((1-decay)*(1-decay)/max(dt,0.015))
+                track.velocity=v*min(1,6*track.span/max(1,simd_length(v)))
+            }
+            matches[edge.new]=track
             used.insert(edge.old)
         }
-        // Keep the previous primary even when more than five people appear.
-        if let primary,let j=matches.first(where:{$0.value.id==primary})?.key {
-            observed.swapAt(0,j)
-            let old=matches[0];matches[0]=matches[j];matches[j]=old
+        var order=Array(observed.indices)
+        if let primary,let j=order.firstIndex(where:{matches[$0]?.id==primary}) {
+            // Preserve priority order so a returning subject outside the
+            // five-person budget cannot evict the best other candidate.
+            order.insert(order.remove(at:j),at:0)
         }
         var active=[Track](),poses=[CrowdPose]()
-        for (j,new) in observed.prefix(5).enumerated() {
-            let old=matches[j]
-            var track=Track(id:old?.id ?? nextID,center:new.center,span:new.span,time:time)
+        for j in order.prefix(5) {
+            let new=observed[j],old=matches[j]
+            let track=Track(id:old?.id ?? nextID,cues:new.cues,span:new.span,time:time,
+                            velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero)
             if old==nil {nextID+=1}
-            if let old,time>old.time {
-                let velocity=(new.center-old.center)/max(0.015,time-old.time)
-                let bounded=velocity*min(1,6*new.span/max(1,simd_length(velocity)))
-                track.velocity=old.velocity*0.25+bounded*0.75
-            }
             active.append(track)
             poses.append(CrowdPose(id:track.id,joints:new.joints))
         }
@@ -139,6 +182,8 @@ struct PoseFrame {
     var crowd:[CrowdPose]=[]
     var subjectID:Int?=nil
     var crowdMask:CVPixelBuffer?=nil
+    // Multiple detections can yield no usable shoulders at all.
+    var isGroup:Bool {personCount>1 || !crowd.isEmpty}
 
     var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
     var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
@@ -258,7 +303,7 @@ final class PoseDetector {
             // let one person's outline resize another person's skeleton.
             spatial.reset()
             extremities=ExtremityTracker()
-            return PoseFrame(pixelBuffer:pixelBuffer,time:time,personCount:poses.isEmpty ? 0:1,
+            return PoseFrame(pixelBuffer:pixelBuffer,time:time,personCount:poses.isEmpty ? max(people.count,surface.count):1,
                              joints:poses.first?.joints ?? [:],optics:optics,crowd:poses,
                              subjectID:poses.first?.id,crowdMask:surface.mask)
         }

@@ -2,6 +2,8 @@
 
 The same 62.4-second sequence runs through two independent virtual cameras and the app's paired session. The benchmark reads the skeleton sent to each renderer. It can catch two views that agree with each other while placing a hand or rib cage in the wrong place.
 
+[Group tracking and handoff tests](hatha-v21.40.md) cover crossings and the effect of the camera’s person selection on this benchmark. Since 21.40 the replay runs the same local identity tracker during both enrollment and movement.
+
 ## Run
 
 Use the Apple silicon development setup in the [README](../README.md). From the repository root, run the reference matrix, a second random seed, or a single trace.

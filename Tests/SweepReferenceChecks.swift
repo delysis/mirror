@@ -78,9 +78,10 @@ func checkSweepReference() {
             tick+=1
             let t=Double(tick)/30
             phone.accept(PoseFrame(pixelBuffer:side.pixelBuffer,time:t-0.016,personCount:people,
-                                   joints:side.joints,mask:side.mask,face:side.face,head:side.head))
+                                   joints:side.joints,mask:side.mask,face:side.face,head:side.head,
+                                   subjectID:people==1 ? 8:nil))
             mac.accept(PoseFrame(pixelBuffer:macView.pixelBuffer,time:t,personCount:1,joints:macView.joints,
-                                 mask:macView.mask,face:macView.face,head:macView.head))
+                                 mask:macView.mask,face:macView.face,head:macView.head,subjectID:4))
         }
     }
     func test(_ label:String,_ sample:PoseFrame=moved) {

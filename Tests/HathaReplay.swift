@@ -361,7 +361,8 @@ extension HathaChecks {
         }
     }
 
-    static func enroll(_ trial:Trial,neutral:[P],mac:Session,phone:Session)->Double {
+    static func enroll(_ trial:Trial,neutral:[P],mac:Session,phone:Session,
+                       receive:(Session,PoseFrame)->Void = { $0.accept($1) })->Double {
         let (a,b)=trial.lenses(0)
         // Calibrate on the actual dressed subject. A wide lens can require
         // a closer neutral scan. All transitions after that are scored.
@@ -382,10 +383,10 @@ extension HathaChecks {
                 let now=Double(i)/Double(trial.macFPS)
                 while Double(tick)/Double(trial.phoneFPS)-0.008<=now {
                     let t=Double(tick)/Double(trial.phoneFPS)-0.008
-                    phone.accept(trial.observation(b,neutral,t,0,false,noiseState:&scanNoise))
+                    receive(phone,trial.observation(b,neutral,t,0,false,noiseState:&scanNoise))
                     tick+=1
                 }
-                mac.accept(trial.observation(a,neutral,now,0,false,noiseState:&scanNoise))
+                receive(mac,trial.observation(a,neutral,now,0,false,noiseState:&scanNoise))
                 if i==Int(trial.macFPS) {mac.calibrate()}
             }
         } else {
@@ -397,8 +398,8 @@ extension HathaChecks {
                     PoseFrame(pixelBuffer:f.pixelBuffer,time:time-delay,personCount:1,
                               joints:f.joints,mask:f.mask,face:f.face,head:f.head)
                 }
-                phone.accept(neutral(side,0.008))
-                mac.accept(neutral(front,0))
+                receive(phone,neutral(side,0.008))
+                receive(mac,neutral(front,0))
                 if n==15 {mac.calibrate()}
             }
         }
@@ -425,7 +426,16 @@ extension HathaChecks {
             poses[26].feet.x=step
             poses[27]=poses[28]
         }
-        let start=enroll(trial,neutral:trial.model(poses[0],0),mac:mac,phone:phone)
+        // Exercise the same per-stream subject association as the camera.
+        // Losing one shoulder in a fold used to reset a solo paired fit.
+        var detectors=[CrowdTracker(),CrowdTracker()]
+        func receive(_ stream:Session,_ raw:PoseFrame) {
+            var f=raw
+            let poses=detectors[stream === mac ? 0:1].update([f.joints],width:f.width,height:f.height,time:f.time)
+            f.subjectID=poses.first?.id
+            stream.accept(f)
+        }
+        let start=enroll(trial,neutral:trial.model(poses[0],0),mac:mac,phone:phone,receive:receive)
         var metrics=Metrics(),noiseState=trial.seed,evidence=Evidence()
         metrics.fit=mac.calibrated
         metrics.linked=mac.guideReading?.linked==true
@@ -479,7 +489,7 @@ extension HathaChecks {
                                            prior.hinge,gap(g),noiseState:&sideNoise)
                 if !independent {noiseState=sideNoise}
                 evidence.observe(side,lens:1)
-                phone.accept(side)
+                receive(phone,side)
                 // The pair can change twice before the next display tick.
                 // Include both states at a tie, in actual submission order.
                 if let audit,audit.window.contains(n),n>audit.window.lowerBound || u==elapsed {
@@ -491,7 +501,7 @@ extension HathaChecks {
             let now=start+Double(elapsed)
             let front=trial.observation(left,body,now,pose.hinge,gap(frame),noiseState:&noiseState)
             evidence.observe(front,lens:0)
-            mac.accept(front)
+            receive(mac,front)
             let main=mac.exposure,side=phone.exposure(using:mac)
             metrics.measure(body,pose,Double(elapsed),left,main,right,side,
                             evidence:evidence,now:now,record:record)

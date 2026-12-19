@@ -26,6 +26,11 @@ the face and fingers is reduced. Use one person at a time for a personal
 scan, Sweep, camera pulse or a linked two-angle fit. If a group interrupts
 a scan, start it again when you're alone in view.
 
+After a group splits up, Mirror waits for the original person to stay in
+both views for half a second before linking them again. If either camera
+loses track of who stayed, the views keep working separately. To link
+them again, stand alone in both views, face the Mac and press **K**.
+
 ## Second angle
 
 For [Mirror Sensor](sensors.md) with optional LiDAR, press **J**.

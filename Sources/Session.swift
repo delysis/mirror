@@ -201,11 +201,12 @@ struct GuideReading {
 // Extra bodies have independent motion histories. They never inherit the
 // primary person's scan, hand estimates, depth measurements or face.
 private struct GuestTrack {
-    private var registration=Registration()
+    private(set) var profile=ProfileTracker()
+    private(set) var registration=Registration()
     private var personal=PersonalFit()
-    private var turns=TurnTracker()
-    private var stability=Stability()
-    private var motion=Motion()
+    private(set) var turns=TurnTracker()
+    private(set) var stability=Stability()
+    private(set) var motion=Motion()
     private(set) var time:Double = -.infinity
 
     mutating func update(_ person:CrowdPose,in raw:PoseFrame)->Match? {
@@ -214,8 +215,9 @@ private struct GuestTrack {
                         optics:raw.optics)
         let fit=registration.update(joints:f.joints,people:1,width:f.width,height:f.height,time:time)
         let refined=personal.update(f,fit:fit)
-        let tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
+        var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
+        if let side=profile.update(f,tracked:tracked,torsoRatio:nil) {tracked=side}
         guard let pose=stability.update(f,fit:tracked,shape:nil,side:false),!pose.bridging else {return nil}
         stability.accept(pose,at:time)
         let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:pose.joints)
@@ -228,8 +230,44 @@ private struct GuestTrack {
 final class Session:ObservableObject {
     private var guests=[Int:GuestTrack]()
     private var guestMatches=[Match]()
-    private var inGroup:Bool {match?.frame.crowd.isEmpty == false}
+    private var inGroup:Bool {match?.frame.isGroup==true}
     private var groupPresent:Bool {inGroup || phone?.inGroup==true || front?.inGroup==true}
+    private var subject:(id:Int,time:Double)?
+    // Only the owner stores these stream-local IDs. After a crowd splits,
+    // seeing one body per view is insufficient evidence of a common body.
+    private var interruptedPair:(main:Int?,side:Int?,time:Double)?
+
+    private func independentViews(_ raw:PoseFrame)->Bool {
+        let other=isPhone ? front:phone
+        let multiple=raw.isGroup || other?.inGroup==true
+        guard let owner=isPhone ? front:self,owner.dual else {return multiple}
+        if multiple {
+            if owner.interruptedPair==nil {
+                // Without a recent linked pair we need an explicit neutral scan.
+                if let prior=owner.snapshot,prior.rendered?.shared==true,
+                   abs(raw.time-prior.main.frame.time)<=0.15,abs(raw.time-prior.side.frame.time)<=0.15 {
+                    owner.interruptedPair=(prior.main.frame.subjectID,prior.side.frame.subjectID,raw.time)
+                } else {
+                    owner.interruptedPair=(nil,nil,raw.time)
+                }
+            } else if let last=owner.interruptedPair?.time {
+                owner.interruptedPair?.time=max(last,raw.time)
+            }
+            return true
+        }
+        guard let prior=owner.interruptedPair else {return false}
+        // Require an uninterrupted match through the local reassignment
+        // window. A fleeting match during a crossing cannot unlock fusion.
+        guard let a=prior.main,let b=prior.side,let frame=other?.match?.frame,
+              abs(raw.time-frame.time)<=0.15,
+              raw.subjectID==(isPhone ? b:a),frame.subjectID==(isPhone ? a:b) else {
+            owner.interruptedPair?.time=max(prior.time,raw.time)
+            return true
+        }
+        guard min(raw.time,frame.time)-prior.time>CrowdTracker.retention else {return true}
+        owner.interruptedPair=nil
+        return false
+    }
 
     private func updateGroup(_ raw:PoseFrame) {
         guestMatches.removeAll(keepingCapacity:true)
@@ -294,7 +332,7 @@ final class Session:ObservableObject {
     private func publishPair() {
         guard let phone else {return}
         defer {objectWillChange.send()}
-        guard !groupPresent,progress==nil,fixed==nil,phone.fixed==nil,
+        guard interruptedPair==nil,!groupPresent,progress==nil,fixed==nil,phone.fixed==nil,
               let main=match,let side=phone.match,
               main.frame.personCount<=1,side.frame.personCount<=1 else {snapshot=nil;lastSubmission=nil;return}
         // A held nearest pair still consumed a submission. Measure spacing
@@ -546,7 +584,7 @@ final class Session:ObservableObject {
     var scanProgress:Double? {sweep?.progress ?? progress}
     var sweepStage:String? {sweep?.stage ?? sweepResult}
     var canSweep:Bool {
-        guard !groupPresent,!held,fixed==nil,practice==nil,scanProgress==nil,
+        guard interruptedPair==nil,!groupPresent,!held,fixed==nil,practice==nil,scanProgress==nil,
               let shape,shape.sideViews>0,shape.torsoLength != nil,
               let a=match?.frame,let b=phone?.match?.frame,
               a.personCount==1,b.personCount==1,abs(a.time-b.time)<=0.15 else {return false}
@@ -641,6 +679,7 @@ final class Session:ObservableObject {
         camera.onFrame = { [weak self] f in self?.accept(f) }
     }
     private func replacePhone(_ enabled:Bool) {
+        interruptedPair=nil
         clearPair()
         clearRock()
         cancelSweep()
@@ -796,6 +835,9 @@ final class Session:ObservableObject {
         timer?.invalidate()
         timer=nil
         if s != .live {
+            // A new detector restarts the ID namespace.
+            if isPhone {front?.interruptedPair?.side=nil}
+            interruptedPair=nil
             phone?.stop()
             clear()
         } else {
@@ -805,6 +847,7 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        subject=nil
         guests.removeAll()
         guestMatches.removeAll()
         resetVideo()
@@ -924,6 +967,7 @@ final class Session:ObservableObject {
             reset()
             guideScale=priorScale
             if let phoneScale {phone?.guideScale=phoneScale}
+            interruptedPair=nil
             personal.beginScan(frontOnly:frontOnly,paired:dual)
             if pairedScan {room?.rig.reset()}
             phone?.measuringRock=pairedScan
@@ -947,17 +991,30 @@ final class Session:ObservableObject {
         guard state == .live,!held,raw.time.isFinite else {return}
         if let t=match?.frame.time,raw.time<=t {return}
         if let old=match?.frame,old.width != raw.width || old.height != raw.height {clear()}
-        if let previous=match?.frame.subjectID,let id=raw.subjectID,id != previous {
-            clear()
+        let group=independentViews(raw)
+        // Blank frames cannot announce a handoff. Compare with the last
+        // actual observation while its ID is still eligible for matching.
+        if let id=raw.subjectID {
+            if let prior=subject,prior.id != id,raw.time-prior.time<=CrowdTracker.retention {
+                let returning=guests[id]
+                clear()
+                // The new primary may have been in view the whole time.
+                // Carry only their own recent motion across the handoff.
+                if let returning,raw.time-returning.time<=CrowdTracker.retention {
+                    tracker=returning.registration
+                    turns=returning.turns
+                    profileTracker=returning.profile
+                    stability=returning.stability
+                    motion=returning.motion
+                }
+            }
+            subject=(id,raw.time)
         }
-        // A crowd has no reliable cross-camera association. Keep each view
-        // live independently, without letting a group enter calibration.
-        let group = !raw.crowd.isEmpty || (isPhone ? front:phone)?.inGroup==true
         if group {
             let owner=isPhone ? front:self
             if owner?.sweeping==true {owner?.finishSweep("Multiple")}
             if owner?.progress != nil {owner?.personal.cancelCalibration()}
-            if !inGroup && !raw.crowd.isEmpty {
+            if !inGroup && raw.isGroup {
                 clearPair()
                 owner?.fusion.resetMotion()
                 owner?.standing=Standing()
@@ -966,7 +1023,7 @@ final class Session:ObservableObject {
             }
         }
         updateGroup(raw)
-        if pulseSource == .video && raw.crowd.isEmpty {
+        if pulseSource == .video && !raw.isGroup {
             videoRate=videoPulse.update(raw.pixelBuffer,face:raw.personCount<=1 ? raw.face:nil,time:raw.time)
         }
         if isPhone || dual || personal.progress != nil || raw.time-(match?.frame.time ?? 0)>0.4 {
@@ -985,7 +1042,7 @@ final class Session:ObservableObject {
         let refined=personal.update(f,fit:fit)
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
-        if isPhone {
+        if isPhone || f.isGroup {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
             if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio) {tracked=profile}
         }
@@ -1193,7 +1250,7 @@ final class Session:ObservableObject {
                                       hipRatio:shape?.hipSpan ?? 174.0/320,body:&body)
             trunk=body
         }
-        if base?.dual==true,base?.progress==nil,let last=match,last.frame.crowd.isEmpty,
+        if base?.dual==true,base?.progress==nil,let last=match,!last.frame.isGroup,
            last.frame.personCount<=1,f.personCount<=1,f.time>last.frame.time {
             recent.insert(last,at:0)
             recent.removeAll{f.time-$0.frame.time>0.15}
@@ -1236,6 +1293,7 @@ final class Session:ObservableObject {
             }
             if held {return "Frozen"}
             if fixed != nil {return "Pinned"}
+            if !guestMatches.isEmpty {return "Group"}
             if let p=shown?.fit {
                 if abs(cos(displayedTrunk?.chestYaw ?? p.yaw))<0.72 {return "Profile"}
                 if p.bridging {return "Holding"}
@@ -1264,6 +1322,7 @@ final class Session:ObservableObject {
         case "Tracking": return "Shoulders and hips tracked"
         case "Pinned": return "Manual placement • Drag the shoulder rings or the atlas"
         case "Searching": return "Face the camera with both shoulders in view"
+        case "Group": return "Tracking each person independently"
         case "Multiple": return "More than one person in frame"
         case "Frozen": return "Still frame • Capture continues until stopped"
         case "Denied": return "Allow camera access in System Settings"
