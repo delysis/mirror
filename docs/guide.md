@@ -9,6 +9,23 @@ straight ahead, then turn your head and shoulders separately. In Radiance
 the heart lights the other layers. Try opening your mouth in Head, rolling
 one shoulder in Bones, and spreading your fingers in Whole.
 
+## With friends
+
+Press **C** on the Mac and step into view together. Mirror follows up to
+five people automatically. Each person needs enough room for the camera to
+see their shoulders. Try **6** for Bones or **0** for Radiance. If the
+atlas is pinned, unpin it to follow the group.
+
+The person already being tracked gets priority where bodies overlap.
+If everyone arrives together, Mirror favors a large, centered figure.
+It keeps following the people it can see as others leave. A close crossing
+can switch who has priority.
+
+In a group, the Mac and Continuity Camera work independently. Detail in
+the face and fingers is reduced. Use one person at a time for a personal
+scan, Sweep, camera pulse or a linked two-angle fit. If a group interrupts
+a scan, start it again when you're alone in view.
+
 ## Second angle
 
 For [Mirror Sensor](sensors.md) with optional LiDAR, press **J**.

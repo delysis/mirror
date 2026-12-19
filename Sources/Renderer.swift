@@ -63,6 +63,7 @@ struct Exposure {
     var profileTravel:Float?
     var showLevel=false
     var showRock=false
+    var others:[Rig]=[]
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -142,6 +143,10 @@ struct Exposure {
     }
 
     func framing(_ size:V2,_ src:V2) -> Framing {
+        // Keep every participant in the image, even in the split view.
+        if !others.isEmpty || frame?.crowd.isEmpty==false {
+            return Framing(view:size,source:src,focus:nil,headroom:scanning ? 0:headroom(size))
+        }
         if !scanning,plate == .head,let rig,rig.transforms[1].active {
             // Include the depth component, so nodding cannot shrink the
             // inferred skull and make the close-up zoom in on an open jaw.
@@ -191,6 +196,7 @@ private struct Uniforms {
     var leftReach,rightReach,perspective,coverReach:V4
     var verticalLens,aperture:V2
     var dome,pillar,sheet,palms:V4
+    var actor:SIMD4<UInt32>
 }
 
 private struct Atlas {
@@ -345,60 +351,69 @@ final class Renderer {
             return t
         }
         let photo=try texture(e.frame?.pixelBuffer,.bgra8Unorm)
-        let mask=try texture(e.frame?.mask,.r8Unorm)
+        let mask=try texture(e.frame?.crowdMask ?? e.frame?.mask,.r8Unorm)
         let size=V2(Float(target.width),Float(target.height))
         let (rig,src)=e.setup(size)
         let layout=e.framing(size,src)
-        let bones=rig?.transforms ?? Array(repeating:Bone(),count:Rig.count)
+        // The composite can encounter any participant in any of its five
+        // layers. Keep the whole frame's transforms alive in one buffer.
+        var rigs=[rig]
+        if e.frame != nil {rigs.append(contentsOf:e.others.prefix(4).map { Optional($0) })}
+        let bones=rigs.flatMap { $0?.transforms ?? Array(repeating:Bone(),count:Rig.count) }
         guard let emission,let constants=bones.withUnsafeBytes({device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared)}) else {throw MirrorError("Pose buffer unavailable.")}
-        let heart=bones[2]
         let light=e.illumination
-        var lamp=rig.map{light.position($0,layout)} ?? V4.zero
         let radiant=e.plate == .radiant && !e.scanning
         let slice=radiant ? light.sheet:nil
-        let power:Float=radiant && heart.active && slice==nil ? e.power*light.strength:0
-        lamp.w=power
-        var crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
-        var root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
-        if light.usesPillar {
-            crown.x=lamp.x
-            root.x=lamp.x
+        func uniforms(_ index:Int,_ rig:Rig?)->Uniforms {
+            let bones=rig?.transforms ?? []
+            var lamp=rig.map{light.position($0,layout)} ?? V4.zero
+            let power:Float=radiant && rig?.transforms[2].active==true && slice==nil ? e.power*light.strength:0
+            lamp.w=power
+            var crown=layout.offset+layout.k*(rig?.pixel(bones[1],0,1632,y:-86) ?? .zero)
+            var root=layout.offset+layout.k*(rig?.pixel(bones[130],0,746,y:-82) ?? .zero)
+            if light.usesPillar {
+                crown.x=lamp.x
+                root.x=lamp.x
+            }
+            func cover(_ i:Int)->V2 {
+                guard let rig else {return .one}
+                let residual=V2(rig.reach[i].x,rig.reach[i].y)
+                guard rig.perspective.w>0 else {return residual}
+                // The arm matte still needs the projected endpoint radii.
+                // Calibrated vertices themselves take the lens only once.
+                let bone=bones[12+i]
+                let elbow=bone.camera(CameraPoint(i==0 ? -212:212,-69,1040),rig.scale)
+                let wrist=bone.camera(EndAtlas.wrist[i],rig.scale)
+                return residual*V2(rig.lensGain(elbow.z),rig.lensGain(wrist.z))
+            }
+            let left=cover(0),right=cover(1)
+            let ray=rig.map{light.direction($0)} ?? V4.zero
+            let lens=CrownLens(rig,layout,light)
+            var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,slice != nil ? -1:radiant ? light.pulse:0),
+                           controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
+                           modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
+                           leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
+                           lamp:lamp,beam:ray,
+                           field:V4(light.opposite,light.lens,light.surround,CrownLens.halfAngle),
+                           practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
+                           axis:V4(crown.x,crown.y,root.x,root.y),
+                           leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one,
+                           perspective:rig?.perspective ?? .zero,coverReach:V4(left.x,left.y,right.x,right.y),
+                           verticalLens:rig?.verticalLens ?? V2(0,1),
+                           aperture:V2(lens.radius,lens.visibility),
+                           dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y),
+                           pillar:lens.impact(lamp,light.alignment),
+                           sheet:rig.flatMap{slice?.equation(in:$0)} ?? .zero,
+                           palms:radiant && light.band ? palmBand(rig,layout,paired:e.paired):.zero,
+                           actor:SIMD4(UInt32(index),UInt32(rigs.count),UInt32(Rig.count),0))
+            if index==0,slice==nil,e.pinned,let markers=rig?.guides,markers.count==4 {
+                u.controls.z=1
+                u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)
+                u.midline=V4(markers[2].x,markers[2].y,markers[3].x,markers[3].y)
+            }
+            return u
         }
-        func cover(_ i:Int)->V2 {
-            guard let rig else {return .one}
-            let residual=V2(rig.reach[i].x,rig.reach[i].y)
-            guard rig.perspective.w>0 else {return residual}
-            // The arm matte still needs the projected endpoint radii.
-            // Calibrated vertices themselves take the lens only once.
-            let bone=bones[12+i]
-            let elbow=bone.camera(CameraPoint(i==0 ? -212:212,-69,1040),rig.scale)
-            let wrist=bone.camera(EndAtlas.wrist[i],rig.scale)
-            return residual*V2(rig.lensGain(elbow.z),rig.lensGain(wrist.z))
-        }
-        let left=cover(0),right=cover(1)
-        let ray=rig.map{light.direction($0)} ?? V4.zero
-        let lens=CrownLens(rig,layout,light)
-        var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,slice != nil ? -1:radiant ? light.pulse:0),
-                       controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
-                       modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
-                       leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
-                       lamp:lamp,beam:ray,
-                       field:V4(light.opposite,light.lens,light.surround,CrownLens.halfAngle),
-                       practice:V4(Float(light.region.rawValue),light.accent,e.excursion,e.plate == .back ? 1:0),
-                       axis:V4(crown.x,crown.y,root.x,root.y),
-                       leftReach:rig?.reach[0] ?? .one,rightReach:rig?.reach[1] ?? .one,
-                       perspective:rig?.perspective ?? .zero,coverReach:V4(left.x,left.y,right.x,right.y),
-                       verticalLens:rig?.verticalLens ?? V2(0,1),
-                       aperture:V2(lens.radius,lens.visibility),
-                       dome:V4(lens.center.x,lens.center.y,lens.vault.x,lens.vault.y),
-                       pillar:lens.impact(lamp,light.alignment),
-                       sheet:rig.flatMap{slice?.equation(in:$0)} ?? .zero,
-                       palms:radiant && light.band ? palmBand(rig,layout,paired:e.paired):.zero)
-        if slice==nil,e.pinned,let markers=rig?.guides,markers.count==4 {
-            u.controls.z=1
-            u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)
-            u.midline=V4(markers[2].x,markers[2].y,markers[3].x,markers[3].y)
-        }
+        var views=rigs.enumerated().map {uniforms($0.offset,$0.element)}
         func encoder(_ dest:MTLTexture,_ clear:Bool) throws -> MTLRenderCommandEncoder {
             let pass=MTLRenderPassDescriptor()
             let c=pass.colorAttachments[0]!
@@ -419,23 +434,26 @@ final class Renderer {
         let parts=e.plate == .back ? mesh.backParts:mesh.parts
         for (i,groups) in passes.enumerated() {
             let a=try encoder(layers[i],true)
-            if let rig,e.opacity>0 {
+            if e.opacity>0 {
                 a.setRenderPipelineState(plot)
                 a.setDepthStencilState(depthState)
                 a.setVertexBuffer(mesh.vertices,offset:0,index:0)
-                a.setVertexBuffer(constants,offset:0,index:1)
-                rig.bands.withUnsafeBytes{a.setVertexBytes($0.baseAddress!,length:$0.count,index:3)}
-                a.setVertexBytes(&u,length:MemoryLayout<Uniforms>.stride,index:2)
-                for group in groups where bones[group].active && bones[group].ink.w>0 {
-                    for range in parts[group] {
-                        a.drawIndexedPrimitives(type:.triangle,indexCount:range.count,indexType:.uint32,
-                                                indexBuffer:mesh.indices,indexBufferOffset:range.lowerBound*4)
+                for (index,person) in rigs.enumerated() {
+                    guard let person else {continue}
+                    a.setVertexBuffer(constants,offset:index*Rig.count*MemoryLayout<Bone>.stride,index:1)
+                    person.bands.withUnsafeBytes{a.setVertexBytes($0.baseAddress!,length:$0.count,index:3)}
+                    a.setVertexBytes(&views[index],length:MemoryLayout<Uniforms>.stride,index:2)
+                    for group in groups where person.transforms[group].active && person.transforms[group].ink.w>0 {
+                        for range in parts[group] {
+                            a.drawIndexedPrimitives(type:.triangle,indexCount:range.count,indexType:.uint32,
+                                                    indexBuffer:mesh.indices,indexBufferOffset:range.lowerBound*4)
+                        }
                     }
                 }
             }
             a.endEncoding()
         }
-        if power>0 && e.opacity>0 {
+        if e.opacity>0,views.contains(where:{$0.lamp.w>0}) {
             guard let c=cb.makeComputeCommandEncoder() else {throw MirrorError("Light pass unavailable.")}
             c.setComputePipelineState(reduce)
             c.setTexture(layers[4],index:0)
@@ -453,14 +471,14 @@ final class Renderer {
         for i in layers.indices {b.setFragmentTexture(layers[i],index:1+i)}
         b.setFragmentTexture(mask,index:6)
         b.setFragmentTexture(emission,index:7)
-        b.setFragmentBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
+        views.withUnsafeBytes{b.setFragmentBytes($0.baseAddress!,length:$0.count,index:0)}
         b.setFragmentBuffer(constants,offset:0,index:1)
         b.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         if slice==nil,e.guides,!e.pinned,let rig {
             let lines=e.checks(rig)
             if !lines.isEmpty {
                 b.setRenderPipelineState(guideInk)
-                b.setVertexBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
+                b.setVertexBytes(&views[0],length:MemoryLayout<Uniforms>.stride,index:0)
                 lines.withUnsafeBytes { b.setVertexBytes($0.baseAddress!,length:$0.count,index:1) }
                 b.drawPrimitives(type:.triangleStrip,vertexStart:0,vertexCount:4,instanceCount:lines.count/2)
             }

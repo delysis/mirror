@@ -6,6 +6,122 @@ import ImageIO
 
 /// Offline integration harness. The inputs are synthetic poses and public stills.
 @main struct RenderChecks {
+    /// Swap observation order every frame while two independent subjects move.
+    /// Compare the final mirrored pixels against renders with each person omitted.
+    static func checkCrowd(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        let w=1280,h=720
+        let image=ScanChecks.buffer(w,h,kCVPixelFormatType_32BGRA)
+        precondition(CVPixelBufferLockBaseAddress(image,[])==0)
+        memset(CVPixelBufferGetBaseAddress(image)!,12,CVPixelBufferGetBytesPerRow(image)*h)
+        CVPixelBufferUnlockBaseAddress(image,[])
+        let pose=ScanChecks.fixture(yaw:0).joints
+        func body(_ x:Double,_ scale:Double)->[String:Landmark] {
+            pose.mapValues {p in
+                Landmark(x:x+(p.x-0.5)*scale,y:0.25+(p.y-0.25)*scale,confidence:p.confidence)
+            }
+        }
+        let session=Session()
+        session.transition(.live)
+        defer { session.transition(.off) }
+        session.plate = .bones
+        var tracker=CrowdTracker(),tick=0
+        func step(_ poses:[[String:Landmark]])->[CrowdPose] {
+            tick+=1
+            let time=Double(tick)/30
+            let tracks=tracker.update(poses,width:w,height:h,time:time)
+            precondition(tracks.count==poses.count)
+            var frame=PoseFrame(pixelBuffer:image,time:time,personCount:1,joints:tracks[0].joints)
+            frame.subjectID=tracks[0].id
+            if tracks.count>1 {frame.crowd=tracks}
+            session.accept(frame)
+            return tracks
+        }
+        func center(_ rig:Rig)->Float {
+            rig.pixel(rig.transforms[0],0,1315).x/Float(w)
+        }
+        let a=body(0.24,1),b=body(0.77,0.8)
+        let primary=step([a])[0].id
+        precondition(session.exposure.rig != nil && session.exposure.others.isEmpty)
+        let second=step([b,a])[1].id
+        precondition(second != primary)
+        session.calibrate()
+        precondition(session.progress==nil && session.exposure.others.count==1)
+        for i in 0..<20 {
+            let d=Double(i)*0.003
+            let left=body(0.24+d,1),right=body(0.77-d,0.8)
+            let tracks=step(i%2==0 ? [left,right]:[right,left])
+            precondition(tracks[0].id==primary && tracks[1].id==second)
+            let view=session.exposure
+            precondition(view.rig != nil && view.others.count==1)
+            precondition(abs(center(view.rig!)-Float(0.24+d))<0.04)
+            precondition(abs(center(view.others[0])-Float(0.77-d))<0.04)
+        }
+        let pair=session.exposure
+        var firstOnly=pair
+        firstOnly.others=[]
+        var secondOnly=firstOnly
+        secondOnly.rig=pair.others[0]
+        let both=try draw(nil,pair,w,h)
+        let first=try draw(nil,firstOnly,w,h)
+        let last=try draw(nil,secondOnly,w,h)
+        var addedLeft=0,addedRight=0
+        for i in both.indices {
+            if i%w<w/2 {
+                if both[i] != first[i] {addedLeft+=1}
+            } else if both[i] != last[i] {addedRight+=1}
+        }
+        precondition(addedLeft>1000 && addedRight>1000,"One skeleton missing from the composite")
+        session.freeze()
+        _=step([a])
+        precondition(session.exposure.others.count==1)
+        session.freeze()
+        _=step([a])
+        precondition(session.exposure.others.isEmpty && session.exposure.rig != nil)
+        let again=step([b,a])
+        precondition(again[0].id==primary && again[1].id==second && session.exposure.others.count==1)
+        _=step([b])
+        precondition(session.exposure.others.isEmpty && center(session.exposure.rig!)>0.65)
+        // A small returning primary at the edge keeps a slot even when
+        // more central candidates would fill the renderer on their own.
+        var full=CrowdTracker()
+        let edge=body(0.08,0.55)
+        let id=full.update([edge],width:w,height:h,time:1)[0].id
+        let row=(1...5).map{body(0.08+0.165*Double($0),0.7)}
+        let five=full.update(row+[[:],edge],width:w,height:h,time:1.04)
+        precondition(five.count==5 && five.first?.id==id && Set(five.map(\.id)).count==5)
+        let alone=full.update([[:],edge],width:w,height:h,time:1.08)
+        precondition(alone.count==1 && alone.first?.id==id)
+        print("PASS crowd ordering, motion, freeze, departure and mirrored pixels",addedLeft,addedRight)
+    }
+
+    // Exercise Vision as well as the synthetic association tests. A single
+    // full-frame matte may be drawn but must never size either person's rig.
+    static func checkGroupDetection(_ fixtures:URL) throws {
+        let photo=CIImage(contentsOf:fixtures.appendingPathComponent("male_full_height_hands.jpg"))!
+        let rect=CGRect(x:0,y:0,width:1280,height:720)
+        var pair=CIImage(color:.black).cropped(to:rect)
+        for (x,height) in [(310.0,0.94),(940.0,0.92)] {
+            let k=height*rect.height/photo.extent.height
+            let placed=photo.transformed(by:.init(scaleX:k,y:k))
+                .transformed(by:.init(translationX:x-photo.extent.width*k/2,y:0))
+            pair=placed.composited(over:pair)
+        }
+        let image=ScanChecks.buffer(1280,720,kCVPixelFormatType_32BGRA)
+        CIContext().render(pair.cropped(to:rect),to:image)
+        let f=try PoseDetector().detect(image,time:1)
+        precondition(f.crowd.count==2 && f.subjectID==f.crowd.first?.id)
+        precondition(f.mask==nil && f.spatial==nil && f.face==nil && f.head==nil)
+        let session=Session()
+        session.transition(.live)
+        defer {session.transition(.off)}
+        session.accept(f)
+        let view=session.exposure
+        guard let first=view.rig,view.others.count==1 else {preconditionFailure("Missing crowd rig")}
+        let centers=[first,view.others[0]].map{$0.pixel($0.transforms[0],0,1315).x}.sorted()
+        precondition(abs(centers[0]-310)<40 && abs(centers[1]-940)<40)
+        print("PASS Vision pair with independent fits",centers)
+    }
+
     static func checkLight(_ save:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
         checkVideoPulse()
         checkHeartSensor()
@@ -268,7 +384,8 @@ import ImageIO
                                   seed:seed,only:args.count==7 ? args[6]:nil)
             return
         }
-        if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
+        let crowdOnly=ProcessInfo.processInfo.environment["MIRROR_CROWD_ONLY"]=="1"
+        if !crowdOnly && ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
             checkExpression()
             checkPairedHead()
             checkRearTurns()
@@ -326,6 +443,11 @@ import ImageIO
             precondition(CGImageDestinationFinalize(dest))
             return pixels
         }
+        if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"] != "1" {
+            try checkCrowd(save)
+            try checkGroupDetection(fixtures)
+        }
+        if crowdOnly {return}
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
         try checkLight(save)

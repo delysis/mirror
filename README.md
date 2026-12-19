@@ -30,6 +30,8 @@ open "build/Transparency Mirror 21.app"
 
 The atlas opens with the camera off. The app runs offline. Press **T** to try Camera Tech with the atlas, or **C** to start the mirror. **Q** takes a seated scan. **K** scans both angles together when paired, or starts a front, side and return scan with the Mac alone. The app keeps calibration values locally and uses camera frames in memory.
 
+For a [group mirror](docs/guide.md#with-friends), press **C** and bring up to five people into the Mac camera's view. Each visible body can have its own overlay without a scan.
+
 - **U** adds an iPhone [second angle](docs/guide.md#second-angle) through Continuity Camera. **C** starts or stops both views. Keep facing the Mac for a paired scan. The link in **G** means both views project [one solved 3D pose](docs/paired-tracking.md#mirror-14).
 - **Shift K** starts [Sweep](docs/guide.md#sweep) after the paired scan. Follow the voice and seven targets through a slow turn each way, then face the Mac. **N** toggles Sweep audio. Both views use the fitted torso sections. See [how the fit works](docs/mannequin.md).
 - **J** pairs [Mirror Sensor](docs/sensors.md) with up to three phones. Each phone processes its own view. LiDAR adds distance measurements on supported models. Video is optional.

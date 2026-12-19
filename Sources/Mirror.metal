@@ -12,6 +12,7 @@ struct View {
     float4 leftReach, rightReach, perspective, coverReach;
     float2 verticalLens, aperture;
     float4 dome, pillar, sheet, palms;
+    uint4 actor; // draw index, participant count, bones per rig, reserved
 };
 struct Surface {
     float4 pos [[position]];
@@ -249,7 +250,11 @@ vertex Surface project(uint id [[vertex_id]],device const Vertex *mesh [[buffer(
     // The dedicated back plate exposes the blades and spinal column through
     // the rib cage without turning the person away from their reflection.
     if(v.practice.w>0 && (g==28||g==29||(g>=106&&g<=129))) clip.z*=.19;
-    return {clip*distance,world,v.fit.w<0. ? cut:front,float(a.p.w+1),cut};
+    // Keep one person's depth range together. At overlapping pixels the
+    // primary wins consistently across all five layers. Up to five rigs fit
+    // exactly into the integer range of the half precision material channel.
+    clip.z=(clip.z+float(v.actor.x))/float(v.actor.y);
+    return {clip*distance,world,v.fit.w<0. ? cut:front,float(v.actor.x*v.actor.z+a.p.w+1),cut};
 }
 fragment half4 storeSurface(Surface in [[stage_in]]) {
     // Clip *before* depth testing in every layer, so the front of the
@@ -289,7 +294,7 @@ float diffusion(texture2d<half> light,float2 uv,float radius) {
     return val;
 }
 
-float3 spectral(int g,float3 albedo,float2 img,constant Bone *bones) {
+float3 spectral(int g,float3 albedo,float2 img,device const Bone *bones) {
     float3 sky=float3(.19,.69,1.), lemon=float3(1.,.81,.20);
     // Reserve the crown gradient for the cortex. Coloring the overlying
     // bone too makes even the outer table read as exposed brain.
@@ -338,9 +343,14 @@ bool targeted(int g,int zone) {
     }
 }
 
-Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,constant View &v) {
+int materialID(float encoded,constant View &v) {
+    int id=int(encoded)-1-int(v.actor.x*v.actor.z);
+    return id>=0 && id<int(v.actor.z) ? id:-1;
+}
+
+Plate develop(texture2d<half> layer,float2 p,float scale,device const Bone *bones,constant View &v) {
     float4 c=float4(layer.sample(pixelTap,p));
-    int id=int(c.w)-1;
+    int id=materialID(c.w,v);
     if(id<0) return {float3(0),-1000,0,-1};
     float4 material=bones[id].ink;
     if(v.modes.z>0) {
@@ -367,7 +377,7 @@ Plate develop(texture2d<half> layer,float2 p,float scale,constant Bone *bones,co
         float4 q=float4(layer.sample(pixelTap,p+rays[i]*max(1.2,scale*radius)));
         float dz=q.z-c.z;
         float over=dz*n.z+dot(n.xy,rays[i])*radius;
-        occ+=q.w>0 ? smoothstep(0.6,1.45*radius,over)*(1-smoothstep(20.,66.,dz)) : 0;
+        occ+=materialID(q.w,v)>=0 ? smoothstep(0.6,1.45*radius,over)*(1-smoothstep(20.,66.,dz)) : 0;
     }
     float ao=clamp(1.-occ*0.125,0.45,1.);
     float light=saturate(dot(n,float3(.46,-.59,.66)));
@@ -506,8 +516,28 @@ fragment float4 composite(float4 position [[position]],
                    texture2d<half> heartLayer [[texture(5)]],
                    texture2d<float> matte [[texture(6)]],
                    texture2d<half> bloom [[texture(7)]],
-                   constant View &v [[buffer(0)]],constant Bone *bones [[buffer(1)]]) {
-    float2 p=float2(v.dims.x-position.x,position.y);
+                   constant View *views [[buffer(0)]],device const Bone *scene [[buffer(1)]]) {
+    float2 p=float2(views[0].dims.x-position.x,position.y);
+    uint owner=0;
+    if(views[0].actor.y>1) {
+        // Ignore the empty layers when finding the frontmost participant.
+        uint2 at=uint2(p);
+        half ids[5]={boneLayer.read(at).w,softLayer.read(at).w,lungLayer.read(at).w,
+                     muscleLayer.read(at).w,heartLayer.read(at).w};
+        uint first=views[0].actor.y;
+        for(int i=0;i<5;i++) if(ids[i]>0) first=min(first,(uint(ids[i])-1)/views[0].actor.z);
+        if(first<views[0].actor.y) owner=first;
+        else if(views[0].modes.w>0) {
+            // Extend halos beyond the mesh, in each participant's own scale.
+            float nearest=INFINITY;
+            for(uint i=0;i<views[0].actor.y;i++) {
+                float d=distance(p,views[i].lamp.xy)/max(.01f,views[i].modes.y);
+                if(d<nearest) {nearest=d;owner=i;}
+            }
+        }
+    }
+    constant View &v=views[owner];
+    device const Bone *bones=scene+owner*v.actor.z;
     float2 img=(p-v.fit.xy)/v.fit.z;
     float2 uv=img/v.dims.zw;
     float2 d=(p-v.dims.xy*.5)/v.dims.y;
@@ -522,7 +552,7 @@ fragment float4 composite(float4 position [[position]],
                          muscleLayer.read(at),heartLayer.read(at)};
         float3 light=0.;
         for(int i=0;i<5;i++) {
-            if(layers[i].w==0) continue;
+            if(materialID(layers[i].w,v)<0) continue;
             float2 n=float2(layers[i].xy);
             float rim=smoothstep(.15,1.,dot(n,n));
             float3 jade=mix(float3(.21,.77,.72),float3(.84,1.,.90),rim);
@@ -661,8 +691,9 @@ fragment float4 composite(float4 position [[position]],
             for(int i=0;i<8;i++) {
                 float2 q=p+rays[i]*clamp(mm*(i<4 ? 1.2:2.8),1.,9.);
                 float4 j=float4(boneLayer.sample(pixelTap,q));
-                if(j.w>0 && abs(j.z-b.depth)<32.) {
-                    scatter+=bones[int(j.w)-1].ink.rgb*(.43+.24*sqrt(saturate(1.-dot(j.xy,j.xy))));
+                int id=materialID(j.w,v);
+                if(id>=0 && abs(j.z-b.depth)<32.) {
+                    scatter+=bones[id].ink.rgb*(.43+.24*sqrt(saturate(1.-dot(j.xy,j.xy))));
                     weight+=1;
                 }
             }

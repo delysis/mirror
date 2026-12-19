@@ -198,7 +198,50 @@ struct GuideReading {
     var linked=false
 }
 
+// Extra bodies have independent motion histories. They never inherit the
+// primary person's scan, hand estimates, depth measurements or face.
+private struct GuestTrack {
+    private var registration=Registration()
+    private var personal=PersonalFit()
+    private var turns=TurnTracker()
+    private var stability=Stability()
+    private var motion=Motion()
+    private(set) var time:Double = -.infinity
+
+    mutating func update(_ person:CrowdPose,in raw:PoseFrame)->Match? {
+        time=raw.time
+        let f=PoseFrame(pixelBuffer:raw.pixelBuffer,time:time,personCount:1,joints:person.joints,
+                        optics:raw.optics)
+        let fit=registration.update(joints:f.joints,people:1,width:f.width,height:f.height,time:time)
+        let refined=personal.update(f,fit:fit)
+        let tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
+                                 aspect:personal.referenceAspect,eyes:personal.referenceEyes)
+        guard let pose=stability.update(f,fit:tracked,shape:nil,side:false),!pose.bridging else {return nil}
+        stability.accept(pose,at:time)
+        let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:pose.joints)
+        let trunk=motion.update(map,pose.projection,yaw:pose.yaw,time:time,mask:nil,
+                                shape:nil,spatial:nil,raw:f.joints,source:f,liveLandmarks:true)
+        return Match(frame:f,fit:pose,trunk:trunk,excursion:0)
+    }
+}
+
 final class Session:ObservableObject {
+    private var guests=[Int:GuestTrack]()
+    private var guestMatches=[Match]()
+    private var inGroup:Bool {match?.frame.crowd.isEmpty == false}
+    private var groupPresent:Bool {inGroup || phone?.inGroup==true || front?.inGroup==true}
+
+    private func updateGroup(_ raw:PoseFrame) {
+        guestMatches.removeAll(keepingCapacity:true)
+        if !guests.isEmpty {guests=guests.filter{raw.time-$0.value.time<0.45}}
+        guard !raw.crowd.isEmpty else {return}
+        for person in raw.crowd.dropFirst() {
+            if let guest=guests[person.id,default:GuestTrack()].update(person,in:raw) {
+                guestMatches.append(guest)
+            }
+        }
+    }
+
     private let camera:MirrorCamera
     private let source:CameraSource
     private var profileTracker=ProfileTracker()
@@ -251,7 +294,7 @@ final class Session:ObservableObject {
     private func publishPair() {
         guard let phone else {return}
         defer {objectWillChange.send()}
-        guard progress==nil,fixed==nil,phone.fixed==nil,
+        guard !groupPresent,progress==nil,fixed==nil,phone.fixed==nil,
               let main=match,let side=phone.match,
               main.frame.personCount<=1,side.frame.personCount<=1 else {snapshot=nil;lastSubmission=nil;return}
         // A held nearest pair still consumed a submission. Measure spacing
@@ -503,7 +546,7 @@ final class Session:ObservableObject {
     var scanProgress:Double? {sweep?.progress ?? progress}
     var sweepStage:String? {sweep?.stage ?? sweepResult}
     var canSweep:Bool {
-        guard !held,fixed==nil,practice==nil,scanProgress==nil,
+        guard !groupPresent,!held,fixed==nil,practice==nil,scanProgress==nil,
               let shape,shape.sideViews>0,shape.torsoLength != nil,
               let a=match?.frame,let b=phone?.match?.frame,
               a.personCount==1,b.personCount==1,abs(a.time-b.time)<=0.15 else {return false}
@@ -762,6 +805,8 @@ final class Session:ObservableObject {
         }
     }
     private func clear() {
+        guests.removeAll()
+        guestMatches.removeAll()
         resetVideo()
         pillar=PillarResponse()
         cancelSweep()
@@ -873,7 +918,7 @@ final class Session:ObservableObject {
         if sweeping {dismissSweep();return}
         cancelSweep()
         if progress != nil {personal.cancelCalibration();standing=Standing();clearRock();phone?.clearRock()}
-        else if hasFrame && !held && fixed == nil {
+        else if hasFrame && !groupPresent && !held && fixed == nil {
             let priorScale=guideScale
             let phoneScale=phone?.guideScale
             reset()
@@ -902,13 +947,32 @@ final class Session:ObservableObject {
         guard state == .live,!held,raw.time.isFinite else {return}
         if let t=match?.frame.time,raw.time<=t {return}
         if let old=match?.frame,old.width != raw.width || old.height != raw.height {clear()}
-        if pulseSource == .video {
+        if let previous=match?.frame.subjectID,let id=raw.subjectID,id != previous {
+            clear()
+        }
+        // A crowd has no reliable cross-camera association. Keep each view
+        // live independently, without letting a group enter calibration.
+        let group = !raw.crowd.isEmpty || (isPhone ? front:phone)?.inGroup==true
+        if group {
+            let owner=isPhone ? front:self
+            if owner?.sweeping==true {owner?.finishSweep("Multiple")}
+            if owner?.progress != nil {owner?.personal.cancelCalibration()}
+            if !inGroup && !raw.crowd.isEmpty {
+                clearPair()
+                owner?.fusion.resetMotion()
+                owner?.standing=Standing()
+                lastMask=nil;lastContour=nil;desk=DeskShoulders()
+                resetVideo()
+            }
+        }
+        updateGroup(raw)
+        if pulseSource == .video && raw.crowd.isEmpty {
             videoRate=videoPulse.update(raw.pixelBuffer,face:raw.personCount<=1 ? raw.face:nil,time:raw.time)
         }
         if isPhone || dual || personal.progress != nil || raw.time-(match?.frame.time ?? 0)>0.4 {
             desk=DeskShoulders()
         }
-        var f=isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
+        var f=group || isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
             clearRock()
@@ -925,15 +989,15 @@ final class Session:ObservableObject {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
             if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio) {tracked=profile}
         }
-        let side=phone?.match
+        let side=group ? nil:phone?.match
         let axes=BodyAxes(f)
-        let base=isPhone ? front:self
+        let base=group ? nil:(isPhone ? front:self)
         let offset=base?.fusion.offset
-        let other=isPhone ? front?.match:side
+        let other=group ? nil:(isPhone ? front?.match:side)
         let concurrent=other.map {abs($0.frame.time-f.time)<=0.15 && $0.frame.personCount==1} ?? false
         let shared=base?.progress==nil ? base?.fusion.prior(f.time):nil
         let viewOffset=isPhone ? (offset ?? 0):0
-        if isPhone,let role=front?.room?.primary,offset==nil || front?.pairedScan==true {
+        if !group,isPhone,let role=front?.room?.primary,offset==nil || front?.pairedScan==true {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio ?? 503.0/320
             tracked=axes.registered(f,tracked,ratio:ratio,yaw:role.azimuth)
         }
@@ -981,7 +1045,7 @@ final class Session:ObservableObject {
             tracked=axes.obliqueFold(f,BodyAxes(other.frame),ratio:ratio,yaw:yaw,offset:offset,phone:isPhone,
                                      local:tracked,prior:match?.fit,elapsed:f.time-(match?.frame.time ?? f.time))
         }
-        if isPhone,let sensors=front?.room,let role=sensors.primary,let local=tracked,
+        if !group,isPhone,let sensors=front?.room,let role=sensors.primary,let local=tracked,
            front?.progress==nil {
             tracked=sensors.rig.constrain(local,role:role,time:f.time)
         }
@@ -1129,7 +1193,7 @@ final class Session:ObservableObject {
                                       hipRatio:shape?.hipSpan ?? 174.0/320,body:&body)
             trunk=body
         }
-        if base?.dual==true,base?.progress==nil,let last=match,
+        if base?.dual==true,base?.progress==nil,let last=match,last.frame.crowd.isEmpty,
            last.frame.personCount<=1,f.personCount<=1,f.time>last.frame.time {
             recent.insert(last,at:0)
             recent.removeAll{f.time-$0.frame.time>0.15}
@@ -1137,6 +1201,7 @@ final class Session:ObservableObject {
         } else {recent.removeAll()}
         match=Match(frame:frame,displayMask:displayMask,fit:tracked,envelope:envelope,trunk:trunk,
                     standing:sample,excursion:expansion.value)
+        if group && isPhone {front?.objectWillChange.send()}
         base?.publishPair()
         if !isPhone,sweeping {
             // Continue the timeout clock even when no aligned pair exists.
@@ -1259,6 +1324,7 @@ final class Session:ObservableObject {
         focus=activeFit?.applying(applied).at(0,focusHeight) ?? V2(Float(f.width)*0.5,Float(f.height)*0.5)
     }
     func reset() {
+        guests.removeAll();guestMatches.removeAll()
         pillar=PillarResponse()
         clearPair()
         cancelSweep()
@@ -1280,7 +1346,7 @@ final class Session:ObservableObject {
     }
     var exposure:Exposure {exposure(using:self)}
     private func candidate(_ m:Match,controls:Session,pose:PairedPose.Solution?,
-                           head:PairedHead?,portrait:Bool)->(rig:Rig,source:SharedBody.Registration)? {
+                           head:PairedHead?,portrait:Bool,guest:Bool=false)->(rig:Rig,source:SharedBody.Registration)? {
         let f=m.frame,t=m.fit
         let p:Projection,source:SharedBody.Registration
         if let fixed {p=fixed;source = .held}
@@ -1293,9 +1359,9 @@ final class Session:ObservableObject {
                         face:t?.face ?? f.face,head:t?.head ?? f.head,envelope:m.envelope,
                         extremities:f.extremities,trunk:trunk)
         let rig=Silhouette.read(f.mask,size:map.frameSize) {mask in
-            Rig(p,map:fixed == nil ? map:nil,trim:applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
-                headSize:Float(controls.headFactor),shape:progress == nil ? shape:nil,mask:mask,
-                scapula:Float(controls.scapula),pairedHead:head,monocular:pair == nil)
+            Rig(p,map:fixed == nil ? map:nil,trim:guest ? Trim():applied,plate:plate,yaw:fixed == nil ? t?.yaw ?? 0:0,
+                headSize:guest ? 1:Float(controls.headFactor),shape:!guest && progress == nil ? shape:nil,mask:mask,
+                scapula:guest ? 0:Float(controls.scapula),pairedHead:head,monocular:pair == nil)
         }
         return (rig,source)
     }
@@ -1347,7 +1413,7 @@ final class Session:ObservableObject {
             travel=shift*sample.direction*sample.scale
         }
         let single = !controls.dual && !scanning && fixed==nil
-        return Exposure(frame:match?.displayFrame,rig:rig,plate:plate,look:controls.look,
+        var exposure=Exposure(frame:match?.displayFrame,rig:rig,plate:plate,look:controls.look,
                         guides:guides || fixed != nil,idle:!running && source == .mac,
                         opacity:scanning ? 0.12:controls.visible ? Float(controls.opacity)*(fixed == nil ? match?.fit?.opacity ?? 1:1):0,
                         light:Float(controls.light),focus:focus,spectrum:controls.spectrum,power:Float(controls.power),scanning:scanning,pinned:fixed != nil,illumination:controls.illumination,
@@ -1355,6 +1421,16 @@ final class Session:ObservableObject {
                         profileTravel:travel,
                         showLevel:single && match?.trunk?.levelObserved==true,
                         showRock:single && match?.trunk?.pelvicRock != nil)
+        if fixed==nil && !guestMatches.isEmpty {
+            exposure.others=guestMatches.compactMap {
+                candidate($0,controls:controls,pose:nil,head:nil,portrait:false,guest:true)?.rig
+            }
+            if exposure.rig==nil && !exposure.others.isEmpty {
+                exposure.rig=exposure.others.removeFirst()
+            }
+            exposure.opacity=controls.visible ? Float(controls.opacity):0
+        }
+        return exposure
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
         guard let f=match?.frame,let p=activeFit,progress==nil else {return}

@@ -20,6 +20,109 @@ struct ExtremityPose {
 }
 
 
+struct CrowdPose {
+    let id:Int
+    let joints:[String:Landmark]
+}
+
+/// Per-stream, short-lived associations. Keep only geometry between frames.
+/// A new bystander must not take over simply because Vision changed its order.
+struct CrowdTracker {
+    private typealias P=SIMD2<Double>
+    private struct Track {
+        let id:Int
+        let center:P
+        let span:Double
+        let time:Double
+        var velocity=P.zero
+    }
+    private struct Candidate {
+        let joints:[String:Landmark]
+        let center:P
+        let span,priority:Double
+    }
+    private var tracks=[Track]()
+    private var primary:Int?
+    private var nextID=1
+    private var size=P.zero
+
+    mutating func update(_ candidates:[[String:Landmark]],width:Int,height:Int,time:Double)->[CrowdPose] {
+        let pixels=P(Double(width),Double(height))
+        guard width>0,height>0,time.isFinite else {return []}
+        if pixels != size {tracks.removeAll();size=pixels}
+        tracks.removeAll {time<$0.time || time-$0.time>0.5}
+        let minimum=max(12,0.03*min(pixels.x,pixels.y))
+        var observed=[Candidate]()
+        for joints in candidates {
+            func point(_ name:String)->P? {
+                guard let j=joints[name],(0.25...1).contains(j.confidence),
+                      (0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+                return P(j.x,j.y)*pixels
+            }
+            let l=point("left_shoulder"),r=point("right_shoulder")
+            guard let shoulder=l ?? r else {continue}
+            let center:P,across:Double
+            if let l,let r {center=(l+r)*0.5;across=simd_distance(l,r)}
+            else {center=point("neck") ?? shoulder;across=0}
+            let hip=point("root") ?? point("right_hip") ?? point("left_hip")
+            let torso=hip.map {simd_distance($0,center)*0.64} ?? 0
+            let span=max(across,torso)
+            guard span>=minimum else {continue}
+            let fromCenter=simd_distance(center/pixels,P(repeating:0.5))
+            let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
+            observed.append(Candidate(joints:joints,center:center,span:span,priority:score))
+        }
+        observed.sort {a,b in a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority}
+        guard !observed.isEmpty else {return []}
+
+        // Predict through short crossings. Compare scale as well as overlapping
+        // torso positions, then consume a detection at most once.
+        var edges=[(cost:Double,old:Int,new:Int)]()
+        for (i,old) in tracks.enumerated() {
+            let dt=time-old.time
+            let predicted=old.center+old.velocity*min(dt,0.16)
+            for (j,new) in observed.enumerated() {
+                let span=(old.span+new.span)*0.5
+                let drift=simd_distance(predicted,new.center)/span
+                let change=abs(log(new.span/old.span))
+                guard drift<0.82+min(0.66,dt*2),change<0.92 else {continue}
+                edges.append((drift+0.5*change+dt*0.35,i,j))
+            }
+        }
+        edges.sort {$0.cost<$1.cost}
+        var used=Set<Int>(),matches=[Int:Track]()
+        for edge in edges where matches[edge.new]==nil && !used.contains(edge.old) {
+            matches[edge.new]=tracks[edge.old]
+            used.insert(edge.old)
+        }
+        // Keep the previous primary even when more than five people appear.
+        if let primary,let j=matches.first(where:{$0.value.id==primary})?.key {
+            observed.swapAt(0,j)
+            let old=matches[0];matches[0]=matches[j];matches[j]=old
+        }
+        var active=[Track](),poses=[CrowdPose]()
+        for (j,new) in observed.prefix(5).enumerated() {
+            let old=matches[j]
+            var track=Track(id:old?.id ?? nextID,center:new.center,span:new.span,time:time)
+            if old==nil {nextID+=1}
+            if let old,time>old.time {
+                let velocity=(new.center-old.center)/max(0.015,time-old.time)
+                let bounded=velocity*min(1,6*new.span/max(1,simd_length(velocity)))
+                track.velocity=old.velocity*0.25+bounded*0.75
+            }
+            active.append(track)
+            poses.append(CrowdPose(id:track.id,joints:new.joints))
+        }
+        // Missing tracks can reclaim an ID but never supply stale joints.
+        for (i,old) in tracks.enumerated() where active.count<5 && !used.contains(i) {
+            active.append(old)
+        }
+        tracks=active
+        if !tracks.contains(where:{$0.id==primary && time-$0.time<0.20}) {primary=poses[0].id}
+        return poses
+    }
+}
+
 /// Image and landmarks always describe the very same unmirrored BGRA frame.
 /// Times are monotonic seconds. The renderer mirrors both together.
 struct PoseFrame {
@@ -33,6 +136,9 @@ struct PoseFrame {
     var extremities = ExtremityPose()
     var spatial:SpatialPose?=nil
     var optics:CameraOptics?=nil
+    var crowd:[CrowdPose]=[]
+    var subjectID:Int?=nil
+    var crowdMask:CVPixelBuffer?=nil
 
     var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
     var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
@@ -84,6 +190,7 @@ extension CameraOptics {
 /// One instance per serial inference queue. The still-image test path uses this
 /// same detector, without constructing or opening a camera.
 final class PoseDetector {
+    private var crowd=CrowdTracker()
     private var jaw=JawTracker()
     private let request = VNDetectHumanBodyPoseRequest()
     private let handDetector:HandDetector
@@ -108,12 +215,6 @@ final class PoseDetector {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         let size = CGSize(width:CVPixelBufferGetWidth(pixelBuffer),height:CVPixelBufferGetHeight(pixelBuffer))
         let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer, jaw:&jaw, time:time)
-        if surface.count > 1 {
-            spatial.reset()
-            extremities=ExtremityTracker()
-            return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:surface.count,
-                             joints:[:], mask:surface.mask, optics:optics)
-        }
         var people = request.results ?? []
         var yScale = 1.0
         // Tight, landscape desk framing can defeat the full-body detector even
@@ -132,9 +233,9 @@ final class PoseDetector {
                 yScale = bounds.height / image.extent.height
             }
         }
-        var joints: [String: Landmark] = [:]
-        // Never select or mix identities when a second person enters.
-        if people.count == 1, let points = try? people[0].recognizedPoints(.all) {
+        let candidates=people.map { person -> [String:Landmark] in
+            guard let points=try? person.recognizedPoints(.all) else {return [:]}
+            var joints: [String: Landmark] = [:]
             for (name, key) in Self.names {
                 if yScale > 1 {
                     switch key {
@@ -149,21 +250,27 @@ final class PoseDetector {
                 joints[name] = Landmark(x: Double(p.location.x), y: y,
                                         confidence: Double(p.confidence))
             }
+            return joints
         }
-        var ends=ExtremityPose()
-        if people.count>1 {
+        let poses=crowd.update(candidates,width:Int(size.width),height:Int(size.height),time:time)
+        if max(people.count,surface.count)>1 {
+            // The full-image silhouette is useful for compositing but would
+            // let one person's outline resize another person's skeleton.
+            spatial.reset()
             extremities=ExtremityTracker()
-        } else {
-            let pixels=SIMD2(Float(size.width),Float(size.height))
-            let hands=handDetector.detect(handler,size:pixels)
-            ends=extremities.update(hands,joints:&joints,mask:surface.mask,size:pixels,time:time)
-            if people.isEmpty {joints.removeAll()}
+            return PoseFrame(pixelBuffer:pixelBuffer,time:time,personCount:poses.isEmpty ? 0:1,
+                             joints:poses.first?.joints ?? [:],optics:optics,crowd:poses,
+                             subjectID:poses.first?.id,crowdMask:surface.mask)
         }
+        var joints=candidates.first ?? [:]
+        let pixels=SIMD2(Float(size.width),Float(size.height))
+        let hands=handDetector.detect(handler,size:pixels)
+        let ends=extremities.update(hands,joints:&joints,mask:surface.mask,size:pixels,time:time)
+        if people.isEmpty {joints.removeAll()}
         let volume=spatial.update(pixelBuffer,joints:joints,people:people.count,time:time)
         return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:people.count,
-                         joints:joints, mask:surface.mask, face:people.count > 1 ? nil:surface.face,
-                         head:people.count > 1 ? nil:surface.head,extremities:ends,
-                         spatial:volume,optics:optics ?? volume?.optics(at:time))
+                         joints:joints,mask:surface.mask,face:surface.face,head:surface.head,extremities:ends,
+                         spatial:volume,optics:optics ?? volume?.optics(at:time),subjectID:poses.first?.id)
     }
 }
 

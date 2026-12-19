@@ -8,8 +8,15 @@ import ImageIO
 #endif
 enum BrainChecks {
     static func main() throws {
-        let out=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
-        let renderer=try Renderer(resources:out)
+        let resources=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+        // The combined checker can read from a signed app. Write only to
+        // its test output directory, leaving the bundle seal intact.
+        #if MIRROR_COMBINED
+        let out=URL(fileURLWithPath:CommandLine.arguments[3],isDirectory:true)
+        #else
+        let out=resources
+        #endif
+        let renderer=try Renderer(resources:resources)
         let w=840,h=960
         var buffer:CVPixelBuffer?
         precondition(CVPixelBufferCreate(nil,w,h,kCVPixelFormatType_32BGRA,nil,&buffer)==0)
