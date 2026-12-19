@@ -1,0 +1,263 @@
+use crate::{
+    pose::Image,
+    rig::{self, Atlas, GROUPS},
+};
+use glam::{Mat3, Mat4, Vec2, Vec3};
+use glow::{self as g, HasContext as _};
+const VERT: &str = r#"#version 330 core
+layout(location=0) in vec3 point;
+layout(location=1) in vec3 normal;
+uniform mat4 placement;
+uniform mat3 basis;
+out vec3 n;
+void main(){
+    gl_Position=placement*vec4(point/16.0,1.0);
+    n=normalize(basis*normal);
+}"#;
+const FRAG: &str = r#"#version 330 core
+in vec3 n;
+out vec4 pixel;
+uniform vec4 color;
+uniform float light;
+void main(){
+    vec3 N=normalize(n);
+    vec3 L=normalize(vec3(-.48,-.6,-.86));
+    float diffuse=max(0.,dot(N,L));
+    float rim=pow(1.0-clamp(abs(N.z),0.,1.),3.);
+    float highlight=pow(max(dot(N,normalize(L-vec3(0,0,1))),0.),24.);
+    pixel=vec4(color.rgb*(.33+.73*diffuse+light)+vec3(.24,.42,.46)*rim+.16*highlight,color.a);
+}"#;
+const SCREEN: &str = r#"#version 330 core
+out vec2 uv;
+void main(){
+    vec2 xy=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+    uv=vec2(xy.x,1.-xy.y);
+    gl_Position=vec4(xy*2.-1.,0.,1.);
+}"#;
+const BACK: &str = r#"#version 330 core
+in vec2 uv;
+out vec4 pixel;
+uniform sampler2D frame;
+uniform vec2 extent;
+uniform vec2 lamp;
+uniform int mode;
+uniform float intensity;
+void main(){
+    vec2 offset=uv-.5;
+    if(mode==2){
+        vec2 d=(uv-lamp)*extent;
+        float halo=exp(-dot(d,d)*.5);
+        pixel=vec4(1.,.66,.13,halo*intensity);
+    }else if(mode==1){
+        vec3 body=texture(frame,vec2(.5)+vec2(-1.,1.)*offset*extent).rgb;
+        pixel=vec4(mix(vec3(.018,.05,.065),body,.68),1.);
+    }else{
+        pixel=vec4(vec3(.018,.039,.051)+vec3(.05,.096,.104)*exp(-dot(offset,offset)*10.),1.);
+    }
+}"#;
+
+fn shaders(gl: &g::Context, vert: &str, frag: &str) -> Result<g::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, source) in [(g::VERTEX_SHADER, vert), (g::FRAGMENT_SHADER, frag)] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                return Err(gl.get_shader_info_log(shader));
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            return Err(gl.get_program_info_log(program));
+        }
+        Ok(program)
+    }
+}
+pub struct Renderer {
+    solid: g::Program,
+    background: g::Program,
+    geometry: g::VertexArray,
+    quad: g::VertexArray,
+    camera: g::Texture,
+    pub atlas: Atlas,
+}
+impl Renderer {
+    pub fn new(gl: &g::Context, mut atlas: Atlas) -> Result<Self, String> {
+        let solid = shaders(gl, VERT, FRAG)?;
+        let background = shaders(gl, SCREEN, BACK)?;
+        // The GL context owns the buffers and programs until window close.
+        unsafe {
+            let quad = gl.create_vertex_array()?;
+            let geometry = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(geometry));
+            gl.bind_buffer(g::ARRAY_BUFFER, Some(gl.create_buffer()?));
+            gl.buffer_data_u8_slice(g::ARRAY_BUFFER, &atlas.mesh[8..atlas.split], g::STATIC_DRAW);
+            gl.bind_buffer(g::ELEMENT_ARRAY_BUFFER, Some(gl.create_buffer()?));
+            gl.buffer_data_u8_slice(
+                g::ELEMENT_ARRAY_BUFFER,
+                &atlas.mesh[atlas.split..],
+                g::STATIC_DRAW,
+            );
+            for (id, start) in [(0, 0), (1, 8)] {
+                gl.enable_vertex_attrib_array(id);
+                gl.vertex_attrib_pointer_f32(id, 3, g::SHORT, false, 16, start);
+            }
+            atlas.mesh = Vec::new();
+            let camera = gl.create_texture()?;
+            gl.bind_texture(g::TEXTURE_2D, Some(camera));
+            for filter in [g::TEXTURE_MIN_FILTER, g::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(g::TEXTURE_2D, filter, g::LINEAR as i32)
+            }
+            Ok(Self {
+                solid,
+                background,
+                geometry,
+                quad,
+                camera,
+                atlas,
+            })
+        }
+    }
+    pub fn upload(&self, gl: &g::Context, image: &Image) {
+        unsafe {
+            gl.active_texture(g::TEXTURE0);
+            gl.bind_texture(g::TEXTURE_2D, Some(self.camera));
+            gl.tex_image_2d(
+                g::TEXTURE_2D,
+                0,
+                g::RGBA8 as i32,
+                image.w,
+                image.h,
+                0,
+                g::RGBA,
+                g::UNSIGNED_BYTE,
+                g::PixelUnpackData::Slice(Some(&image.pixels)),
+            );
+        }
+    }
+    pub fn clear_camera(&self, gl: &g::Context) {
+        self.upload(
+            gl,
+            &Image {
+                w: 1,
+                h: 1,
+                pixels: vec![0; 4],
+            },
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        gl: &g::Context,
+        window: Vec2,
+        image: Option<Vec2>,
+        rig: Option<&[Mat4; GROUPS]>,
+        plate: usize,
+        opacity: f32,
+        time: f32,
+    ) {
+        unsafe {
+            gl.viewport(0, 0, window.x as i32, window.y as i32);
+            gl.disable(g::SCISSOR_TEST);
+            gl.disable(g::CULL_FACE);
+            gl.disable(g::DEPTH_TEST);
+            gl.disable(g::BLEND);
+            gl.color_mask(true, true, true, true);
+            gl.bind_vertex_array(Some(self.quad));
+            let bg = |s| gl.get_uniform_location(self.background, s);
+            gl.use_program(Some(self.background));
+            gl.active_texture(g::TEXTURE0);
+            gl.bind_texture(g::TEXTURE_2D, Some(self.camera));
+            let extent = image.map_or(Vec2::ONE, |size| window / (rig::crop(window, size) * size));
+            gl.uniform_2_f32(bg("extent").as_ref(), extent.x, extent.y);
+            gl.uniform_1_i32(bg("mode").as_ref(), i32::from(image.is_some()));
+            gl.draw_arrays(g::TRIANGLES, 0, 3);
+            let Some(rig) = rig else { return };
+            let projection = Mat4::from_translation(Vec3::new(-1., 1., 0.))
+                * Mat4::from_scale(Vec3::new(2. / window.x, -2. / window.y, 1. / 30000.));
+            gl.use_program(Some(self.solid));
+            gl.bind_vertex_array(Some(self.geometry));
+            gl.enable(g::DEPTH_TEST);
+            gl.enable(g::BLEND);
+            gl.blend_func(g::SRC_ALPHA, g::ONE_MINUS_SRC_ALPHA);
+            let uniform = |s| gl.get_uniform_location(self.solid, s);
+            let (clip, basis, ink, beam) = (
+                uniform("placement"),
+                uniform("basis"),
+                uniform("color"),
+                uniform("light"),
+            );
+            let pulse = (time * 1.4).cos() * 0.10 + 0.31;
+            // Depth prepass within each layer prevents the back surface of a
+            // translucent bone from brightening its outline as it rotates.
+            for pass in 0..3 {
+                gl.depth_mask(true);
+                gl.clear(g::DEPTH_BUFFER_BIT);
+                for depth in [true, false] {
+                    gl.depth_func(if depth { g::LESS } else { g::EQUAL });
+                    gl.depth_mask(depth);
+                    gl.color_mask(!depth, !depth, !depth, !depth);
+                    for (i, group) in self.atlas.groups.iter().enumerate() {
+                        let Some((layer, col)) = rig::layer(plate, i) else {
+                            continue;
+                        };
+                        if pass != layer {
+                            continue;
+                        }
+                        gl.uniform_matrix_4_f32_slice(
+                            clip.as_ref(),
+                            false,
+                            &(projection * rig[i]).to_cols_array(),
+                        );
+                        if !depth {
+                            gl.uniform_matrix_3_f32_slice(
+                                basis.as_ref(),
+                                false,
+                                &Mat3::from_mat4(rig[i]).to_cols_array(),
+                            );
+                            gl.uniform_4_f32(
+                                ink.as_ref(),
+                                col[0],
+                                col[1],
+                                col[2],
+                                col[3] * opacity,
+                            );
+                            gl.uniform_1_f32(
+                                beam.as_ref(),
+                                if plate == 9 && pass == 2 { pulse } else { 0. },
+                            );
+                        }
+                        gl.draw_elements(
+                            g::TRIANGLES,
+                            group.count,
+                            g::UNSIGNED_INT,
+                            group.first * 4,
+                        );
+                    }
+                }
+            }
+            gl.depth_mask(true);
+            gl.depth_func(g::LESS);
+            gl.disable(g::DEPTH_TEST);
+            if plate == 9 {
+                let lamp = rig[2]
+                    .transform_point3(self.atlas.groups[2].pivot)
+                    .truncate()
+                    / window;
+                let spread = (rig[2].x_axis.length() * 95.).max(25.);
+                gl.use_program(Some(self.background));
+                gl.bind_vertex_array(Some(self.quad));
+                gl.uniform_1_i32(bg("mode").as_ref(), 2);
+                gl.uniform_2_f32(bg("lamp").as_ref(), lamp.x, lamp.y);
+                gl.uniform_2_f32(bg("extent").as_ref(), window.x / spread, window.y / spread);
+                gl.uniform_1_f32(bg("intensity").as_ref(), pulse * opacity);
+                gl.blend_func(g::SRC_ALPHA, g::ONE);
+                gl.draw_arrays(g::TRIANGLES, 0, 3);
+            }
+            gl.blend_func(g::SRC_ALPHA, g::ONE_MINUS_SRC_ALPHA);
+        }
+    }
+}

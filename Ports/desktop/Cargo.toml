@@ -1,0 +1,13 @@
+[package]
+name = "mirror"
+version = "0.21.36"
+edition = "2024"
+publish = false
+[dependencies]
+glow = "=0.16.0"
+glam = "=0.30.9"
+fontdue = "=0.9.3"
+sdl3-sys = { version = "=0.6.1", default-features = false }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+[profile.release]
+strip = true
