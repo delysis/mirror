@@ -1,0 +1,233 @@
+--- a/Sources/Camera.swift
++++ b/Sources/Camera.swift
+@@ -1,4 +1,6 @@
++#if os(macOS)
+ import AppKit
++#endif
+ import AVFoundation
+ import CoreImage
+ import CoreVideo
+@@ -174,7 +176,11 @@
+ enum CameraSource: String {
+     case mac, phone
+     var deviceType: AVCaptureDevice.DeviceType {
++#if os(macOS)
+         self == .phone ? .continuityCamera : .builtInWideAngleCamera
++#else
++        .builtInWideAngleCamera
++#endif
+     }
+
+     // A remote camera can take longer to wake and to resume delivering frames.
+@@ -246,9 +252,11 @@
+         }
+         add(.default, AVCaptureSession.runtimeErrorNotification, candidate.session, .failed("Camera"))
+         add(.default, AVCaptureSession.wasInterruptedNotification, candidate.session, .interrupted)
++#if os(macOS)
+         let workspace = NSWorkspace.shared.notificationCenter
+         add(workspace, NSWorkspace.willSleepNotification, nil, .interrupted)
+         add(workspace, NSWorkspace.sessionDidResignActiveNotification, nil, .interrupted)
++#endif
+     }
+
+     private func begin(_ candidate: CaptureRun) {
+@@ -337,8 +345,13 @@
+     private weak var owner: MirrorCamera?
+     private let source: CameraSource
+     private let sessionQueue: DispatchQueue
++#if os(macOS)
+     private var discovery: AVCaptureDevice.DiscoverySession?
+     private var retries = 0
++#else
++    private var coordinator: AVCaptureDevice.RotationCoordinator?
++    private var rotation: NSKeyValueObservation?
++#endif
+     private var disconnect: NSObjectProtocol?
+     private let output = AVCaptureVideoDataOutput()
+     private let frames: DispatchQueue
+@@ -368,6 +381,7 @@
+
+     func startSession() {
+         guard !isCancelled else { return }
++#if os(macOS)
+         if discovery == nil {
+             discovery = AVCaptureDevice.DiscoverySession(
+                 deviceTypes: [source.deviceType], mediaType: .video, position: .unspecified)
+@@ -387,6 +401,12 @@
+             return
+         }
+         discovery = nil
++#else
++        guard let device = AVCaptureDevice.default(source.deviceType, for: .video, position: .front) else {
++            fail(.unavailable)
++            return
++        }
++#endif
+         disconnect = NotificationCenter.default.addObserver(
+             forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil
+         ) { [weak self] _ in self?.fail(.interrupted) }
+@@ -418,14 +438,42 @@
+             connection.automaticallyAdjustsVideoMirroring = false
+             connection.isVideoMirrored = false
+         }
++#if os(iOS)
++        // The image and Vision landmarks must use one upright, unmirrored sensor frame.
++        // The Metal compositor mirrors both together. RotationCoordinator also accounts
++        // for iPads with a landscape front camera.
++        if connection.isCameraIntrinsicMatrixDeliverySupported {
++            connection.isCameraIntrinsicMatrixDeliveryEnabled = true
++        }
++        let orientation = AVCaptureDevice.RotationCoordinator(device: input.device, previewLayer: nil)
++        coordinator = orientation
++        let angle = orientation.videoRotationAngleForHorizonLevelCapture
++        guard connection.isVideoRotationAngleSupported(angle) else { return false }
++        connection.videoRotationAngle = angle
++        rotation = orientation.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) {
++            [weak self, weak connection] _, change in
++            guard let angle = change.newValue else { return }
++            self?.sessionQueue.async { [weak self, weak connection] in
++                guard let self, !self.isCancelled, let connection,
++                      connection.isVideoRotationAngleSupported(angle) else { return }
++                connection.videoRotationAngle = angle
++            }
++        }
++#endif
+         output.setSampleBufferDelegate(self, queue: frames)
+         return true
+     }
+
+     func stopSession() {
+         if let disconnect { NotificationCenter.default.removeObserver(disconnect) }
++#if os(macOS)
+         disconnect = nil
+         discovery = nil
++#else
++        disconnect = nil
++        rotation = nil
++        coordinator = nil
++#endif
+         output.setSampleBufferDelegate(nil, queue: nil)
+         if session.isRunning { session.stopRunning() }
+         for input in session.inputs { session.removeInput(input) }
+--- a/Sources/Session.swift
++++ b/Sources/Session.swift
+@@ -1,4 +1,6 @@
++#if os(macOS)
+ import AppKit
++#endif
+ import SwiftUI
+ import simd
+
+@@ -461,7 +463,9 @@
+     private(set) var sweepGuide=SweepGuide()
+     private(set) var sweepFailure:String?
+     private var coach:Reader?
++#if os(macOS)
+     private var chime:NSSound?
++#endif
+     @Published var sweepAudio=true {
+         didSet {
+             preferences?.set(sweepAudio,forKey:"mirror.sweepAudio")
+@@ -764,8 +768,10 @@
+     }
+     private func stopCues() {
+         coach?.stop()
++#if os(macOS)
+         chime?.stop()
+         chime=nil
++#endif
+     }
+     private func sound(_ cue:SweepCue,terminal:Bool=false) {
+         // Only a running desktop session has preferences. Offline tests
+@@ -773,9 +779,11 @@
+         guard preferences != nil,sweepAudio else {return}
+         if terminal {
+             stopCues()
++#if os(macOS)
+             chime=NSSound(named:NSSound.Name(cue == .fitted ? "Glass":"Basso"))
+             chime?.volume=0.36
+             chime?.play()
++#endif
+         }
+         if coach==nil {coach=Reader(volume:0.91)}
+         _=coach?.speak(cue.rawValue)
+@@ -1198,11 +1206,13 @@
+         }
+         else if progress != nil {personal.cancelCalibration()}
+     }
++#if os(macOS)
+     func cameraSettings() {
+         if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+             NSWorkspace.shared.open(url)
+         }
+     }
++#endif
+     func pin() {
+         cancelSweep()
+         if progress != nil {personal.cancelCalibration()}
+--- a/Sources/Renderer.swift
++++ b/Sources/Renderer.swift
+@@ -1,4 +1,6 @@
++#if os(macOS)
+ import AppKit
++#endif
+ import MetalKit
+ import SwiftUI
+
+@@ -48,6 +50,9 @@
+     var look:Look = .glass
+     var guides = false
+     var idle = true
++    var atlasYaw:Float = 0
++    var atlasZoom:Float = 1
++    var atlasCenter:Float = 0
+     var opacity: Float = 0.92
+     var light: Float = 0.83
+     var density: Float = 2
+@@ -163,7 +168,8 @@
+         let height: Float = plate == .back ? 1010 : plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
+         var k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
+         let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
+-        var origin=size*0.5 - V2(0,(1315-center)*k)
++        k *= atlasZoom
++        var origin=size*0.5 - V2(0,(1315-center)*k-atlasCenter*size.y)
+         if plate == .radiant && illumination.cameraTech {
+             // Frame the camera-free score once, with room for both outer
+             // rays. Keep the feet anchored, even on very wide displays.
+@@ -176,7 +182,7 @@
+             }
+         }
+         let p=Projection(origin:origin,right:V2(k,0),down:V2(0,k))
+-        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
++        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true,yaw:atlasYaw),size)
+     }
+ }
+
+@@ -309,7 +315,11 @@
+         d.usage=[.renderTarget,.shaderRead]
+         let targets=Self.passes.compactMap{ _ in device.makeTexture(descriptor:d)}
+         d.pixelFormat = .depth32Float
++#if targetEnvironment(simulator)
++        d.storageMode = .private
++#else
+         d.storageMode = .memoryless
++#endif
+         d.usage = [.renderTarget]
+         let small=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r16Float,width:(width+3)/4,height:(height+3)/4,mipmapped:true)
+         small.storageMode = .private
+@@ -480,6 +490,7 @@
+     }
+ }
+
++#if os(macOS)
+ struct MirrorSurface: NSViewRepresentable {
+     let renderer:Renderer
+     let exposure:Exposure
+@@ -521,6 +532,7 @@
+     }
+ }
+
++#endif
+ /// Evaluate proximity before projection. A hand in front of the chest and
+ /// one behind it can appear to touch in a single view.
+ func palmBand(_ rig:Rig?,_ layout:Framing,paired:Bool)->V4 {

@@ -1,10 +1,23 @@
 # Mirror
 
-A live anatomical mirror for Apple silicon. Turn your head, open your jaw, lift a shoulder. The camera image and the fitted anatomy move together, with your left on the left. A light deep in the heart can turn toward the crown, back or pelvic floor.
+A live anatomical mirror. Turn your head, open your jaw, lift a shoulder. The camera image and the fitted anatomy move together, with your left on the left. A light deep in the heart can turn toward the crown, back or pelvic floor.
 
 ![In Opening, a beam from the heart passes through a clear lens at the crown and spreads into a 160° cone](docs/opening.png)
 
-## Run
+## Native builds
+
+All five platforms include the offline anatomy atlas and guided practices. The camera starts off.
+
+| Platform | Build and run |
+|---|---|
+| macOS | [Apple silicon](#run-on-macos), including paired tracking and Sweep |
+| iPhone and iPad | [Standalone Swift and Metal app](Ports/ios/README.md) for iOS 17 and later. Sign for a device in Xcode. |
+| Android | [Native APK](Ports/android/README.md) with Camera2 and OpenGL ES 3 |
+| Windows and Linux | [Native x64 builds](Ports/desktop/README.md) with Rust, SDL3 and OpenGL 3.3 |
+
+The new ports use a single camera. The Windows, Linux and Android previews use a lighter pose model with coarser joint tracking. The controls and tracking tests below describe the Mac app.
+
+## Run on macOS
 
 Use macOS 14 or later with Xcode and its Metal toolchain installed.
 

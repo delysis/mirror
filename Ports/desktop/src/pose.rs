@@ -130,8 +130,8 @@ impl Model {
                 Vec2::new((i % N) as f32 + 0.5, (i / N) as f32 + 0.5) * span / N as f32 - margin;
             if uv.x >= 0. && uv.y >= 0. && uv.x < frame.w as f32 && uv.y < frame.h as f32 {
                 let k = (uv.y as usize * frame.w as usize + uv.x as usize) * 4;
-                for c in 0..3 {
-                    pixel[c] = frame.pixels[k + c] as i32
+                for (c, channel) in pixel.iter_mut().enumerate() {
+                    *channel = frame.pixels[k + c] as i32
                 }
             }
         }

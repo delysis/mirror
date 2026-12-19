@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'Ports/desktop/**'
+      - 'Ports/shared/**'
+      - 'Resources/Alba/**'
+      - 'Resources/Voice.txt'
+      - 'Sources/Score.swift'
       - 'Atlas/layers.tsv'
       - 'Atlas/groups.txt'
       - 'Resources/mesh.bin'

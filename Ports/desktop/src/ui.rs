@@ -18,6 +18,10 @@ pub enum Action {
     Zoom(f32),
     Opacity(f32),
     Practice,
+    Prev,
+    Next,
+    Chapter(i32),
+    Voice,
 }
 
 type Color = [u8; 4];
@@ -146,6 +150,31 @@ impl Face {
     }
     fn width(&self, text: &str, size: f32) -> f32 {
         text.chars().map(|c| self.glyph(c).advance).sum::<f32>() * size / self.em
+    }
+    // Keep the entire authored practice cue. Split at the whitespace
+    // nearest its optical midpoint, then fit the longer line if necessary.
+    fn caption<'a>(&self, text: &'a str, room: f32, size: f32) -> (f32, &'a str, &'a str) {
+        let s = text.trim();
+        let width = self.width(s, size);
+        if width <= room {
+            return (size, s, "");
+        }
+        let mut x = 0.;
+        let mut best = f32::MAX;
+        let mut split = s.len();
+        for (i, c) in s.char_indices() {
+            let advance = self.glyph(c).advance * size / self.em;
+            let delta = (2. * x + advance - width).abs();
+            if c.is_whitespace() && delta < best {
+                best = delta;
+                split = i;
+            }
+            x += advance;
+        }
+        let (a, b) = s.split_at(split);
+        let (a, b) = (a.trim_end(), b.trim_start());
+        let span = self.width(a, size).max(self.width(b, size));
+        (size * (room / span).min(1.), a, b)
     }
     fn shortened(&self, text: &str, size: f32, width: f32) -> String {
         if self.width(text, size) <= width {
@@ -317,6 +346,42 @@ impl Frame {
             self.stroke(point(0.), point(0.) + vec2(3.2, 3.2 * s), 1.7, DIM);
         }
     }
+    fn chevron(&mut self, p: Vec2, dir: f32, r: f32, ink: Color) {
+        for side in [-1., 1.] {
+            self.stroke(
+                p + vec2(-dir * r * 0.5, side * r),
+                p + vec2(dir * r * 0.5, 0.),
+                1.9,
+                ink,
+            );
+        }
+    }
+    fn speaker(&mut self, button: Rect, voice: bool) {
+        let p = button.center;
+        let ink = if voice {
+            self.rect(button, 9., SELECTED);
+            MINT
+        } else {
+            DIM
+        };
+        self.rect(Rect::new(p.x - 7., p.y, 4., 7.), 1., ink);
+        for dy in [-1., 1.] {
+            self.stroke(p + vec2(-5., dy * 3.), p + vec2(-1., dy * 6.5), 1.6, ink);
+        }
+        self.stroke(p + vec2(-1., -6.5), p + vec2(-1., 6.5), 1.6, ink);
+        if voice {
+            for r in [5., 9.] {
+                let arc = |n: f32| p + Vec2::from_angle((n - 4.) * 0.19) * r;
+                for n in 0..8 {
+                    self.stroke(arc(n as f32), arc(n as f32 + 1.), 1.6, ink);
+                }
+            }
+        } else {
+            for dy in [-3., 3.] {
+                self.stroke(p + vec2(3., dy), p + vec2(9., -dy), 1.6, ink);
+            }
+        }
+    }
     fn hit(&self, x: f32, y: f32) -> Option<Action> {
         let p = vec2(x, y) / self.scale;
         if let Some((r, alpha)) = self.slider
@@ -345,6 +410,8 @@ impl Frame {
         opacity: f32,
         status: &str,
         cue: Option<&str>,
+        chapter: &str,
+        voice: bool,
     ) {
         self.verts.clear();
         self.hits.clear();
@@ -484,52 +551,43 @@ impl Frame {
             );
             x += span;
         }
-        if let Some(s) = cue.map(str::trim).filter(|s| !s.is_empty()) {
-            let size = if w < 960. { 16. } else { 18. };
-            let room = (w - 92.).min(1010.);
-            let split = if prose.width(s, size) > room {
-                // Balance the two lines rather than leaving the last word stranded.
-                let mut line = 0.;
-                let mut best = None;
-                let mut delta = f32::MAX;
-                let target = (prose.width(s, size) * 0.5).min(room);
-                for (i, c) in s.char_indices() {
-                    if line > room {
-                        break;
-                    }
-                    if c.is_whitespace() && (target - line).abs() < delta {
-                        delta = (target - line).abs();
-                        best = Some(i);
-                    }
-                    line += prose.glyph(c).advance * size / prose.em;
+        if let Some(text) = cue {
+            let y = h - bottom - 35.;
+            self.rect(Rect::new(w * 0.5, y, w, 70.), 0., [10, 17, 22, 246]);
+            self.rect(Rect::new(w * 0.5, y - 35., w, 2.), 0., GOLD);
+
+            // Keep navigation targets still when the chapter changes or a cue wraps.
+            let chapter_bar = Rect::new(115., y, 202., 35.);
+            self.rect(chapter_bar, 9., [45, 40, 30, 255]);
+            for step in [-1, 1] {
+                let dir = step as f32;
+                let point = chapter_bar.center + vec2(dir * 83., 0.);
+                self.hits
+                    .push((Rect::new(point.x, y, 36., 35.), Action::Chapter(step)));
+                for dx in [-3., 3.] {
+                    self.chevron(point + vec2(dx, 0.), dir, 4.5, GOLD);
                 }
-                best
+            }
+            let chapter_size = 13. * (126. / control.width(chapter, 13.).max(1.)).min(1.);
+            self.text(control, chapter, chapter_bar.center, chapter_size, GOLD);
+            for (x, dir, action) in [(w - 136., -1., Action::Prev), (w - 94., 1., Action::Next)] {
+                self.hits.push((Rect::new(x, y, 38., 35.), action));
+                self.chevron(vec2(x, y), dir, 6., CREAM);
+            }
+            self.rect(Rect::new(w - 64., y, rule, 22.), 0., LINE);
+            let speaker = Rect::new(w - 32., y, 36., 35.);
+            self.hits.push((speaker, Action::Voice));
+            self.speaker(speaker, voice);
+
+            let (left, right) = (230., w - 169.);
+            let mid = (left + right) * 0.5;
+            let room = (right - left).min(1010.);
+            let (size, first, second) = prose.caption(text, room, if w < 960. { 16. } else { 18. });
+            if second.is_empty() {
+                self.text(prose, first, vec2(mid, y), size, CREAM);
             } else {
-                None
-            };
-            let height = if split.is_some() { 72. } else { 54. };
-            let y = h - bottom - height * 0.5;
-            let middle = w * 0.5;
-            self.rect(Rect::new(middle, y, w, height), 0., [10, 17, 22, 246]);
-            self.rect(Rect::new(middle, y - height * 0.5, w, 2.), 0., GOLD);
-            if let Some(i) = split {
-                let (a, b) = s.split_at(i);
-                self.text(prose, a, vec2(middle, y - 12.), size, CREAM);
-                self.text(
-                    prose,
-                    &prose.shortened(b.trim(), size, room),
-                    vec2(middle, y + 12.),
-                    size,
-                    CREAM,
-                );
-            } else {
-                self.text(
-                    prose,
-                    &prose.shortened(s, size, room),
-                    vec2(middle, y),
-                    size,
-                    CREAM,
-                );
+                self.text(prose, first, vec2(mid, y - 12.), size, CREAM);
+                self.text(prose, second, vec2(mid, y + 12.), size, CREAM);
             }
         }
     }
@@ -697,6 +755,8 @@ impl Ui {
         opacity: f32,
         status: &str,
         cue: Option<&str>,
+        chapter: &str,
+        voice: bool,
     ) {
         if width <= 0 || height <= 0 {
             self.frame.hits.clear();
@@ -719,6 +779,8 @@ impl Ui {
             opacity,
             status,
             cue,
+            chapter,
+            voice,
         );
         let verts = &self.frame.verts;
         unsafe {
@@ -760,6 +822,74 @@ impl Ui {
             gl.delete_buffer(self.buffer);
             gl.delete_vertex_array(self.vao);
             gl.delete_program(self.program);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn practice_hits_follow_layout_and_dpi() {
+        let (controls, prose, _) = typefaces().expect("UI fonts");
+        let mut frame = Frame::default();
+        let cue = "Let the whole dome of the skull become a clear fish-eye lens. How wide can the view become?";
+        let (size, a, b) = prose.caption(cue, 451., 16.);
+        assert!(!b.is_empty());
+        assert_eq!(format!("{a} {b}"), cue);
+        assert!(prose.width(a, size).max(prose.width(b, size)) <= 451.001);
+        for w in [850., 959., 960., 1024., 1080., 1280., 1920.] {
+            for dpi in [1., 1.25, 1.5, 2.] {
+                frame.scale = dpi;
+                for practice in [Some(cue), Some("Rest."), None] {
+                    frame.paint(
+                        &controls,
+                        &prose,
+                        w,
+                        520.,
+                        9,
+                        true,
+                        false,
+                        0.81,
+                        "Profile",
+                        practice,
+                        "WWWWWWWWWWWWWW",
+                        practice == Some(cue),
+                    );
+                    for (i, &(r, action)) in frame.hits.iter().enumerate() {
+                        assert_eq!(frame.hit(r.center.x * dpi, r.center.y * dpi), Some(action));
+                        for (other, _) in &frame.hits[i + 1..] {
+                            let gap = (r.center - other.center).abs() - (r.size + other.size) * 0.5;
+                            assert!(
+                                gap.max_element() > 0.,
+                                "overlapping controls at {w} / {dpi}"
+                            );
+                        }
+                    }
+                    for action in [
+                        Action::Chapter(-1),
+                        Action::Chapter(1),
+                        Action::Prev,
+                        Action::Next,
+                        Action::Voice,
+                    ] {
+                        assert_eq!(
+                            frame.hits.iter().any(|&(_, a)| a == action),
+                            practice.is_some()
+                        );
+                    }
+                    assert_eq!(frame.hit(w * 0.5 * dpi, 250. * dpi), None);
+                    assert!(frame.verts.iter().filter(|v| v.radius < 0.).all(|v| {
+                        let p = Vec2::from_array(v.p) / dpi;
+                        p.x >= 0.
+                            && p.x <= w
+                            && p.y >= 0.
+                            && p.y <= 520.
+                            && (v.ink != CREAM || p.y < 380. || (222.0..=w - 161.).contains(&p.x))
+                    }));
+                }
+            }
         }
     }
 }

@@ -10,22 +10,33 @@ layout(location=1) in vec3 normal;
 uniform mat4 placement;
 uniform mat3 basis;
 out vec3 n;
+out vec3 atlas;
 void main(){
     gl_Position=placement*vec4(point/16.0,1.0);
     n=normalize(basis*normal);
+    atlas=point/16.;
 }"#;
 const FRAG: &str = r#"#version 330 core
 in vec3 n;
+in vec3 atlas;
+uniform vec4 section;
+uniform float thickness;
 out vec4 pixel;
 uniform vec4 color;
 uniform float light;
 void main(){
+    float cut=abs(dot(atlas,section.xyz)-section.w);
+    if(thickness>0. && cut>thickness) discard;
     vec3 N=normalize(n);
     vec3 L=normalize(vec3(-.48,-.6,-.86));
     float diffuse=max(0.,dot(N,L));
     float rim=pow(1.0-clamp(abs(N.z),0.,1.),3.);
     float highlight=pow(max(dot(N,normalize(L-vec3(0,0,1))),0.),24.);
     pixel=vec4(color.rgb*(.33+.73*diffuse+light)+vec3(.24,.42,.46)*rim+.16*highlight,color.a);
+    if(thickness>0.){
+        float d=cut/thickness;
+        pixel=vec4(pixel.rgb+vec3(.2,.56,.44)*(1.-smoothstep(.06,.32,d)),pixel.a*(1.-smoothstep(.52,1.,d)));
+    }
 }"#;
 const SCREEN: &str = r#"#version 330 core
 out vec2 uv;
@@ -40,6 +51,8 @@ out vec4 pixel;
 uniform sampler2D frame;
 uniform vec2 extent;
 uniform vec2 lamp;
+uniform vec2 crown;
+uniform float opening;
 uniform int mode;
 uniform float intensity;
 void main(){
@@ -47,7 +60,18 @@ void main(){
     if(mode==2){
         vec2 d=(uv-lamp)*extent;
         float halo=exp(-dot(d,d)*.5);
-        pixel=vec4(1.,.66,.13,halo*intensity);
+        vec2 axis=(crown-lamp)*extent;
+        float len=max(length(axis),.01);
+        axis/=len;
+        float side=abs(dot(d,vec2(axis.y,-axis.x)))/len;
+        float h=dot(d,axis)/len;
+        float beam=exp(-900.*side*side)*smoothstep(-.03,.09,h)*(1.-smoothstep(.96,1.05,h));
+        float lens=length(vec2(side,2.3*(h-.96)))/.18;
+        float glass=exp(-abs(lens-1.)*18.)+.18*(1.-smoothstep(.2,1.,lens));
+        // 80 degrees each side. The fan starts at the crown.
+        float fan=smoothstep(-.018,.036,h-1.-.176327*side)*exp(-1.45*length(d/len-axis));
+        pixel=vec4(vec3(1.,.74,.25)+opening*glass*vec3(0.,.3,.74),
+                   min(.78,halo*intensity+opening*(.70*beam+.53*fan+.72*glass)));
     }else if(mode==1){
         vec3 body=texture(frame,vec2(.5)+vec2(-1.,1.)*offset*extent).rgb;
         pixel=vec4(mix(vec3(.018,.05,.065),body,.68),1.);
@@ -158,6 +182,8 @@ impl Renderer {
         plate: usize,
         opacity: f32,
         time: f32,
+        section: ([f32; 4], f32),
+        opening: f32,
     ) {
         unsafe {
             gl.viewport(0, 0, window.x as i32, window.y as i32);
@@ -190,6 +216,8 @@ impl Renderer {
                 uniform("color"),
                 uniform("light"),
             );
+            gl.uniform_4_f32_slice(uniform("section").as_ref(), &section.0);
+            gl.uniform_1_f32(uniform("thickness").as_ref(), section.1);
             let pulse = (time * 1.4).cos() * 0.10 + 0.31;
             // Depth prepass within each layer prevents the back surface of a
             // translucent bone from brightening its outline as it rotates.
@@ -242,15 +270,25 @@ impl Renderer {
             gl.depth_mask(true);
             gl.depth_func(g::LESS);
             gl.disable(g::DEPTH_TEST);
-            if plate == 9 {
+            if plate == 9 && section.1 == 0. {
                 let lamp = rig[2]
-                    .transform_point3(self.atlas.groups[2].pivot)
+                    .transform_point3(if opening > 0. {
+                        Vec3::new(7., -84., 1235.)
+                    } else {
+                        self.atlas.groups[2].pivot
+                    })
                     .truncate()
                     / window;
                 let spread = (rig[2].x_axis.length() * 95.).max(25.);
                 gl.use_program(Some(self.background));
                 gl.bind_vertex_array(Some(self.quad));
                 gl.uniform_1_i32(bg("mode").as_ref(), 2);
+                let crown = rig[1]
+                    .transform_point3(Vec3::new(0., -64., 1636.))
+                    .truncate()
+                    / window;
+                gl.uniform_2_f32(bg("crown").as_ref(), crown.x, crown.y);
+                gl.uniform_1_f32(bg("opening").as_ref(), opening * opacity);
                 gl.uniform_2_f32(bg("lamp").as_ref(), lamp.x, lamp.y);
                 gl.uniform_2_f32(bg("extent").as_ref(), window.x / spread, window.y / spread);
                 gl.uniform_1_f32(bg("intensity").as_ref(), pulse * opacity);

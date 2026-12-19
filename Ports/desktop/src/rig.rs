@@ -225,7 +225,7 @@ pub fn layer(plate: usize, i: usize) -> Option<(usize, [f32; 4])> {
         let alpha = match plate {
             5 => 1.,
             4 | 7 => 0.86,
-            1 | 2 | 3 => 0.29,
+            1..=3 => 0.29,
             8 => 0.41,
             _ => 0.59,
         };

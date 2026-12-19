@@ -15,15 +15,9 @@ use std::{
 };
 use ui::Action;
 
-const CUES: [(&str, usize); 6] = [
-    ("Feel both feet. Let your knees stay easy.", 6),
-    ("Notice the space between your palms.", 5),
-    ("Let the breath move without guiding it.", 2),
-    ("Rest a hand over your heart.", 1),
-    ("Feel the length of your back.", 4),
-    ("Let your gaze widen to include the room.", 9),
-];
-
+mod audio;
+mod practice;
+use practice::Practice;
 struct Viewer {
     root: PathBuf,
     plate: usize,
@@ -31,7 +25,7 @@ struct Viewer {
     zoom: f32,
     yaw: f32,
     pan: Vec2,
-    practice: Option<f32>,
+    practice: Practice,
     time: f32,
     paused: bool,
     camera: Option<Camera>,
@@ -50,7 +44,7 @@ impl Viewer {
             zoom: 1.,
             yaw: 0.,
             pan: Vec2::ZERO,
-            practice: None,
+            practice: Practice::default(),
             time: 0.,
             paused: false,
             camera: None,
@@ -71,25 +65,27 @@ impl Viewer {
         self.camera = None;
         self.frame = None;
         self.paused = false;
+        self.practice.pause(false);
         self.age = 0.;
         self.status = "Atlas";
         self.align()
     }
-    fn practice_step(&mut self, i: usize) {
-        if i >= CUES.len() {
-            self.practice = None;
-            return;
-        }
-        self.practice = Some(i as f32 * 10.);
-        self.plate = CUES[i].1;
-        if self.camera.is_none() {
-            self.align()
+    fn frame_cue(&mut self) {
+        self.paused = false;
+        if let Some(cue) = self.practice.cue() {
+            self.plate = cue.plate();
+            if self.camera.is_none() {
+                self.align();
+                if self.plate == 9 {
+                    self.zoom = 0.72;
+                }
+            }
         }
     }
     fn act(&mut self, action: Action) -> Result<(), String> {
         match action {
             Action::Plate(i) => {
-                self.practice = None;
+                self.practice.stop();
                 self.plate = i;
                 if self.camera.is_none() {
                     self.align()
@@ -105,19 +101,34 @@ impl Viewer {
                     self.camera = Some(Camera::open()?);
                     self.align();
                     self.paused = false;
+                    self.practice.pause(false);
                     self.status = "Starting";
                 }
             }
             Action::Practice => {
-                if self.practice.is_some() {
-                    self.practice = None
-                } else {
+                if self.practice.cue().is_some() {
+                    self.practice.stop();
                     self.paused = false;
-                    self.practice_step(0)
+                } else {
+                    self.practice.chapter(0);
+                    self.frame_cue();
                 }
+            }
+            Action::Prev | Action::Next => {
+                self.practice.step(matches!(action, Action::Next));
+                self.frame_cue();
+            }
+            Action::Chapter(dir) => {
+                self.practice.chapter(dir);
+                self.frame_cue()
+            }
+            Action::Voice => {
+                self.practice.toggle_voice();
+                self.practice.pause(self.paused)
             }
             Action::Pause => {
                 self.paused = !self.paused;
+                self.practice.pause(self.paused);
                 if !self.paused {
                     self.fit = Fit::default()
                 }
@@ -138,15 +149,7 @@ impl Viewer {
             return Ok(());
         }
         self.time += dt;
-        if let Some(before) = self.practice {
-            let next = before + dt;
-            let i = (next / 10.) as usize;
-            if i != (before / 10.) as usize {
-                self.practice_step(i)
-            } else {
-                self.practice = Some(next)
-            }
-        }
+        self.practice.advance(dt);
         let Some(camera) = &self.camera else {
             return Ok(());
         };
@@ -192,6 +195,11 @@ fn key(code: SDL_Keycode) -> Option<Action> {
         SDLK_SPACE => Action::Pause,
         SDLK_R => Action::Reset,
         SDLK_T => Action::Practice,
+        SDLK_N => Action::Voice,
+        SDLK_LEFT => Action::Prev,
+        SDLK_RIGHT => Action::Next,
+        SDLK_UP => Action::Chapter(-1),
+        SDLK_DOWN => Action::Chapter(1),
         SDLK_EQUALS | SDLK_PLUS => Action::Zoom(0.10),
         SDLK_MINUS => Action::Zoom(-0.10),
         SDLK_LEFTBRACKET => Action::Opacity(-0.05),
@@ -215,6 +223,8 @@ impl Window {
             }
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+            // The underlying SDL enum has target-dependent signedness.
+            #[allow(clippy::unnecessary_cast)]
             SDL_GL_SetAttribute(
                 SDL_GL_CONTEXT_PROFILE_MASK,
                 SDL_GL_CONTEXT_PROFILE_CORE.0 as i32,
@@ -322,8 +332,10 @@ fn run() -> Result<(), String> {
     let headless = mode.as_deref() == Some("--self-test");
     let smoke = mode.as_deref() == Some("--smoke");
     let atlas = Atlas::load(&root)?;
+    let mut practice = Practice::load(&root)?;
     if headless || smoke {
         validate(&root, &atlas)?;
+        practice.test()?;
         if headless {
             return Ok(());
         }
@@ -339,6 +351,7 @@ fn run() -> Result<(), String> {
     scene.clear_camera(&gl);
     let mut ui = ui::Ui::new(&gl)?;
     let mut state = Viewer::new(root);
+    state.practice = practice;
     let mut last = Instant::now();
     let mut drag = 0;
     let mut test_plate = 0;
@@ -414,6 +427,9 @@ fn run() -> Result<(), String> {
             continue;
         }
         let rig = state.pose(&scene.atlas, size);
+        let cue = state.practice.cue();
+        let mode = cue.map_or("", |c| c.mode.as_str());
+        let opening = cue.is_some_and(|c| c.chapter == "Opening");
         scene.draw(
             &gl,
             size,
@@ -422,8 +438,21 @@ fn run() -> Result<(), String> {
             state.plate,
             state.opacity,
             state.time,
+            practice::section(
+                if smoke && test_plate == 6 {
+                    "down"
+                } else {
+                    mode
+                },
+                state.practice.phase(),
+            ),
+            if opening || smoke && test_plate == 9 {
+                0.45 + 0.55 * state.practice.phase()
+            } else {
+                0.
+            },
         );
-        let cue = state.practice.map(|t| CUES[(t / 10.) as usize].0);
+
         ui.draw(
             &gl,
             size.x as i32,
@@ -434,7 +463,9 @@ fn run() -> Result<(), String> {
             state.paused,
             state.opacity,
             state.status,
-            cue,
+            cue.map(|c| c.text.as_str()),
+            cue.map_or("", |c| c.chapter.as_str()),
+            state.practice.audible,
         );
         unsafe {
             if smoke {
@@ -454,7 +485,7 @@ fn run() -> Result<(), String> {
         }
         let frame_ms = if state.camera.is_some() {
             30
-        } else if state.plate == 9 || drag != 0 {
+        } else if state.plate == 9 || drag != 0 || cue.is_some() {
             32
         } else {
             72
@@ -464,6 +495,7 @@ fn run() -> Result<(), String> {
         );
     }
     state.stop();
+    state.practice.stop();
     ui.destroy(&gl);
     Ok(())
 }

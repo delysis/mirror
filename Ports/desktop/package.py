@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import sys
 import subprocess as sp
 import tarfile
 import zipfile
@@ -99,6 +100,9 @@ def package():
     shutil.copy(BUILD/"SDL3-3.4.12"/"LICENSE.txt",licenses/"SDL3.txt")
     for name in ["LICENSE","ThirdPartyNotices.txt"]:
         shutil.copy(ort/name,licenses/("ONNXRuntime-"+name))
+    sys.path.insert(0,str(HERE.parent/"shared"))
+    from practice import stage
+    stage(ROOT,out)
     notices(licenses)
     for path in ("Resources/Anatomy.txt","Resources/mesh.bin","Atlas/layers.tsv","Atlas/groups.txt"):
         shutil.copy(ROOT/path,out)
@@ -121,7 +125,7 @@ def package():
         with tarfile.open(output,"w:gz") as z:
             z.add(out,arcname=label)
     print(output,sha(output))
-    (BUILD/(output.name+".sha256")).write_text(f"{sha(output)}  {output.name}\n")
+    (BUILD/(output.name+".sha256")).write_text(f"{sha(output)}  {output.name}\n", newline="\n")
 
 
 if __name__ == "__main__":
