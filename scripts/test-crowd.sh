@@ -3,8 +3,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 # --group scores 3–5 subjects. --turns adds independent head and limb motion.
+# --hidden adds face occlusions and timing jitter on separate seeds.
 mode=${1:-}
-case "$mode" in --group|--turns) shift ;; esac
+case "$mode" in --group|--turns|--hidden) shift ;; esac
 camera=${1:-"$root/Sources/Camera.swift"}
 out=$(mktemp -d "${TMPDIR:-/tmp}/mirror-crowd.XXXXXX")
 trap 'rm -rf "$out"' EXIT
@@ -15,7 +16,7 @@ trap 'rm -rf "$out"' EXIT
     sed -n '/^struct CrowdPose {/,/^struct CrowdTracker {/p' "$camera"
     sed -n '/^struct CrowdTracker {/,/^}$/ { /^struct CrowdTracker {/!p; }' "$camera"
 } > "$out/Association.swift"
-if [[ $mode == --group || $mode == --turns ]]; then
+if [[ $mode == --group || $mode == --turns || $mode == --hidden ]]; then
     swiftc -O -swift-version 5 "$root/Sources/Landmark.swift" "$out/Association.swift" \
         "$root/Tests/CrowdGroup.swift" -o "$out/check"
     if [[ $# -gt 0 ]]; then
@@ -24,15 +25,20 @@ if [[ $mode == --group || $mode == --turns ]]; then
     fi
     "$out/check" "$mode" --check | tee "$out/score.csv"
     awk -F, -v moving="$mode" '
+        BEGIN {turns=(moving=="--turns"); hidden=(moving=="--hidden")}
         $2==0 && $1=="clean" {clean=1; if ($7 || $12) exit 1}
+        $2==0 && $1=="blind" {
+            blind=1
+            if ($3!=108 || $9 || $10 || $7>1000 || $14>(hidden?35:20)) exit 1
+        }
         $2==0 && $1=="total" {
             total=1
-            turns=(moving=="--turns")
-            if ($3!=1080 || $5<430000 || $10 || $7/$5>(turns?0.035:0.009) ||
-                $12/$11>(turns?0.02:0.005) || $17>(turns?300:90) ||
-                $18>(turns?45:10) || $19>2200) exit 1
+            if ($3!=1080 || $5<(hidden?425000:430000) || $9 || $10 || $7/$5>(hidden?0.012:turns?0.010:0.007) ||
+                $12/$11>(hidden?0.004:0.003) || $14>(hidden?70:45) ||
+                $17>(hidden?120:turns?90:80) ||
+                $18>(hidden?14:8) || $19>2200) exit 1
         }
-        END {if (!total || !clean) exit 1}
+        END {if (!total || !clean || !blind) exit 1}
     ' "$out/score.csv"
     exit 0
 fi

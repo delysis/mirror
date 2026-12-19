@@ -23,12 +23,13 @@ private struct Actor {
 }
 private struct Trial {
     let count,seed,hz:Int
-    let turning:Bool
+    let turning,hiddenFaces:Bool
     let course:Course
     let width,height:Int
     let f,cameraHeight,pitch,roll:Double
     var draw:Draw
-    init(count:Int,seed:Int,hz:Int,course:Course,turning:Bool) {
+    init(count:Int,seed:Int,hz:Int,course:Course,turning:Bool,hiddenFaces:Bool) {
+        self.hiddenFaces=hiddenFaces
         self.turning=turning
         self.count=count
         self.seed=seed
@@ -153,6 +154,9 @@ private struct Trial {
             j.removeValue(forKey:"neck")
             j.removeValue(forKey:cos(12*t+phase)<0 ? "left_shoulder":"right_shoulder")
         }
+        if hiddenFaces && i%2==1 && abs(tick)<0.49 {
+            for key in ["nose","left_eye","right_eye"] {j.removeValue(forKey:key)}
+        }
         return j
     }
     mutating func run(_ score:inout Score,trace:Bool) {
@@ -162,7 +166,8 @@ private struct Trial {
         var damaged=false
         score.clips+=1
         for frame in 0...end {
-            let t=Double(frame)/Double(hz)
+            let jitter=hiddenFaces ? 0.3*sin(Double(frame)*1.449+Double(seed)):0
+            let t=(Double(frame)+jitter)/Double(hz)
             let people=(0..<count).map{subject($0,t)}
             var group=[(Int,J)]()
             for i in people.indices {
@@ -180,9 +185,14 @@ private struct Trial {
             var ids=[Int:Int]()
             var front:Int?
             for track in tracks {
-                // Find index by exact original measurements after the call, never by a hidden tag.
-                let p=track.joints["nose"]!
-                let matches=group.filter{$0.1["nose"]!.x==p.x && $0.1["nose"]!.y==p.y}
+                // Match after tracking without any hidden label or required
+                // face point. Even one stale or modified joint must fail.
+                let matches=group.filter { _,raw in
+                    raw.count==track.joints.count && raw.allSatisfy { key,source in
+                        guard let p=track.joints[key] else {return false}
+                        return p.x==source.x && p.y==source.y && p.confidence==source.confidence
+                    }
+                }
                 precondition(matches.count==1)
                 let i=matches[0].0
                 precondition(ids[i]==nil)
@@ -290,7 +300,10 @@ func checkWeakCrowd() {
 @main enum Runner {
     static func main() {
         let trace=CommandLine.arguments.contains("--events")
-        let turning=CommandLine.arguments.contains("--turns")
+        let hidden=CommandLine.arguments.contains("--hidden")
+        let turning=hidden || CommandLine.arguments.contains("--turns")
+        let rates=hidden ? [14,24,39] : turning ? [16,27,35]:[13,23,47]
+        let seeds=hidden ? 191...202 : turning ? 101...112:37...48
         if CommandLine.arguments.contains("--check") {checkWeakCrowd()}
         print("mode,count,clips,damaged,visible,hidden,wrong,transfers,fragments,missed,primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,finalWrong,finalPriority,longestTransferMS,maxSubjectDistanceMM")
         var total=Score(),bySize=[Int:Score]()
@@ -298,9 +311,9 @@ func checkWeakCrowd() {
             var group=Score()
             for n in 3...5 {
                 var score=Score()
-                for hz in (turning ? [16,27,35]:[13,23,47]) {
-                    for seed in (turning ? 101...112:37...48) {
-                        var trial=Trial(count:n,seed:seed,hz:hz,course:mode,turning:turning)
+                for hz in rates {
+                    for seed in seeds {
+                        var trial=Trial(count:n,seed:seed,hz:hz,course:mode,turning:turning,hiddenFaces:hidden)
                         trial.run(&score,trace:trace)
                     }
                 }

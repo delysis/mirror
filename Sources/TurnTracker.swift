@@ -862,7 +862,7 @@ struct ProfileTracker {
     private var prior:State?
     mutating func reset() { prior=nil }
 
-    mutating func update(_ f:PoseFrame, tracked:TrackingFit?, torsoRatio:Float?) -> TrackingFit? {
+    mutating func update(_ f:PoseFrame, tracked:TrackingFit?, torsoRatio:Float?, group:Bool=false) -> TrackingFit? {
         guard f.personCount<=1, f.time.isFinite else {reset();return nil}
         let size=V2(Float(f.width),Float(f.height))
         if let p=prior, p.size != size || f.time<=p.time || f.time-p.time>0.48 {reset()}
@@ -939,8 +939,22 @@ struct ProfileTracker {
                   shoulder != nil || hip != nil else {return nil}
         }
         let u = -perpendicular(unit(shaft))
-        let spread:Float? = l.flatMap { left in r.map{abs(simd_dot(left-$0,u))/span} }
-        if let spread,spread>0.68 {
+        let across=l.flatMap { left in r.map{simd_dot(left-$0,u)/span} }
+        let pelvis=a.flatMap { left in b.map{simd_dot(left-$0,u)/span} }
+        let spread=across.map {abs($0)}
+        let face=data.facing(u,span:span)
+        // The pinhole projects shoulder width in proportion to
+        // cos(yaw) - (X/Z)*sin(yaw). Near an edge this can look frontal
+        // when someone faces inward. Require a compressed pelvis and a
+        // short frontal estimate before widening the acquisition range.
+        let off=(origin.x-size.x*0.5)/span
+        let inward=abs(off)>1 && off*face<0 && abs(face)>0.66
+        let narrow=tracked.map{abs($0.yaw)<0.28 && simd_length($0.projection.right)*320<span*0.90} ?? true
+        let oblique=group && !deep && abs(pelvis ?? 1)<0.49 && inward && narrow
+        // Allow more spread on the way back to avoid bouncing between
+        // two scale estimates when the observations straddle the cutoff.
+        let limit:Float=group && prior != nil ? 0.93:(oblique ? 0.88:0.68)
+        if let spread,spread>limit {
             reset()
             return f.personCount==1 && tracked?.bridging==false ? tracked:nil
         }
@@ -952,7 +966,6 @@ struct ProfileTracker {
                 !(0.58...1.72).contains(span/p.span) {reset()}
         }
         let old=prior
-        let face=data.facing(u,span:span)
         let near=data.nearSide()
         let depth=f.spatial.flatMap { s -> Float? in
             guard s.quality>0.35,(0...0.23).contains(f.time-s.time),
@@ -1000,7 +1013,10 @@ struct ProfileTracker {
         // Near 90 degrees the projected separation is dominated by landmark
         // noise. Suppress this floor before resolving a genuine oblique turn.
         let cosine=spread.map{$0*clipped(($0-0.09)/0.18,0,1)} ?? 0
-        var yaw=acos(cosine)*(sign>0 ? 1:-1)
+        // Past profile, taking the absolute width alone exchanges the
+        // near and far shoulders. Require both baselines to reverse.
+        let beyond=group && (across ?? 0)<0 && (pelvis ?? 0)<0
+        var yaw=acos(beyond ? -cosine:cosine)*(sign>0 ? 1:-1)
         if let old {
             let dt=f.time-old.time
             func gain(_ tau:Double)->Float {Float(1-exp(-dt/tau))}

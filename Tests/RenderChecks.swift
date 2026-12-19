@@ -448,6 +448,8 @@ import ImageIO
             try checkCrowd(save)
             checkCrowdPair()
             checkCrowdPlacement()
+            checkCrowdLens()
+            checkCrowdReach()
             try checkGroupDetection(fixtures)
         }
         if crowdOnly {return}

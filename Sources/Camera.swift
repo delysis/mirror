@@ -30,10 +30,14 @@ struct CrowdPose {
 /// A new bystander must not take over simply because Vision changed its order.
 struct CrowdTracker {
     static let retention=0.5
+    // An individual landmark can drop out before the detector loses the
+    // whole person. Its age never extends the ID lifetime.
+    private static let geometryAge=0.70
     private typealias P=SIMD2<Double>
     private struct Track {
         let id:Int
         let cues:[P?]
+        var seen:[Double]
         let span:Double
         let time,supported:Double
         var velocity=P.zero
@@ -44,9 +48,11 @@ struct CrowdTracker {
         let center:P
         var cues:[P?]
         let complete,weak:Bool
+        let hasHips:Bool
         let span,priority:Double
     }
     private var tracks=[Track]()
+    private var lastGroup:Double?
     private var primary:Int?
     private var nextID=1
     private var size=P.zero
@@ -85,7 +91,7 @@ struct CrowdTracker {
             // Keep the independently moving head cue last for weighting.
             let cues=[l,r,neck,point("left_hip"),point("right_hip"),point("root"),point("nose")]
             observed.append(Candidate(joints:joints,center:center,cues:cues,complete:l != nil && r != nil,weak:weak,
-                                      span:span,priority:score))
+                                      hasHips:hip != nil,span:span,priority:score))
         }
         observed.sort { a,b in
             if a.weak != b.weak {return !a.weak}
@@ -93,6 +99,13 @@ struct CrowdTracker {
             return a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority
         }
         guard !observed.isEmpty else {return []}
+
+        // A crossing can leave only one detection for several frames.
+        // Keep group matching for the same window as the absent subjects,
+        // but do not carry hidden offsets through a solo turn.
+        if tracks.isEmpty {lastGroup=nil}
+        if observed.count>1 {lastGroup=time}
+        let competing=lastGroup.map {time-$0<=Self.retention} ?? false
 
         // Compare the same landmarks in both observations. A lone
         // shoulder jumping to the other side is not torso motion.
@@ -109,8 +122,10 @@ struct CrowdTracker {
                 for (k,pair) in zip(old.cues,new.cues).enumerated() {
                     let (a,b)=pair
                     guard let a,let b else {continue}
-                    // A turned head can move the nose across a stationary chest.
-                    let weight=k==old.cues.count-1 ? 0.25:1.0
+                    guard time-old.seen[k]<=Self.geometryAge else {continue}
+                    // A head turn can move the nose across a still chest.
+                    // Keep more weight on it when the hips vanish.
+                    let weight=k==old.cues.count-1 ? (competing && new.hasHips ? 0.03:0.25):1.0
                     let change=b-a
                     start+=a*weight;end+=b*weight
                     aa+=weight*simd_length_squared(a);bb+=weight*simd_length_squared(b)
@@ -172,8 +187,14 @@ struct CrowdTracker {
                 // pattern by this observation's common motion before blending.
                 let keep=exp(-dt/0.11)
                 for k in track.cues.indices {
-                    if let a=track.cues[k],let b=observed[edge.new].cues[k] {
-                        observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep
+                    let prior=time-track.seen[k]<=Self.geometryAge ? track.cues[k]:nil
+                    if let b=observed[edge.new].cues[k] {
+                        if let a=prior {observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep}
+                        track.seen[k]=time
+                    } else if competing,k+1<track.cues.count,let a=prior {
+                        // Preserve recently hidden torso offsets for association only.
+                        // Never advance their timestamps or copy them into the output.
+                        observed[edge.new].cues[k]=a+edge.motion
                     }
                 }
                 // Alpha-beta update on the shared translation only. Sparse
@@ -197,7 +218,8 @@ struct CrowdTracker {
             if poses.count==5 {break}
             let new=observed[j],old=matches[j]
             if new.weak && old==nil {continue}
-            let track=Track(id:old?.id ?? nextID,cues:new.cues,span:new.span,time:time,
+            let track=Track(id:old?.id ?? nextID,cues:new.cues,
+                            seen:old?.seen ?? Array(repeating:time,count:new.cues.count),span:new.span,time:time,
                             supported:new.weak ? (old?.supported ?? time):time,
                             velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero)
             if old==nil {nextID+=1}

@@ -2,7 +2,7 @@
 
 The same 62.4-second sequence runs through two independent virtual cameras and the app's paired session. The benchmark reads the skeleton sent to each renderer. It can catch two views that agree with each other while placing a hand or rib cage in the wrong place.
 
-[Group placement and identity tests](hatha-v21.41.md) and [earlier handoff tests](hatha-v21.40.md) cover crossings and the effect of the camera’s person selection on this benchmark. Since 21.40 the replay runs the same local identity tracker during both enrollment and movement.
+[Group occlusions and off-axis poses](hatha-v21.42.md), [group placement and identity tests](hatha-v21.41.md) and [earlier handoff tests](hatha-v21.40.md) cover crossings and the effect of the camera’s person selection on this benchmark. Since 21.40 the replay runs the same local identity tracker during both enrollment and movement.
 
 ## Run
 
