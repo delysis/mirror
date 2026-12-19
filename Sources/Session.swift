@@ -77,6 +77,9 @@ private struct PairSnapshot {
     let offset:Float?
     let head:PairedHead?
     let previous:SharedBody?
+    let exposurePeriod:Float
+    var submissionStep:Double?
+    var heldFrom:Rig?
     var rendered:(settings:PairSettings,main:Rig?,side:Rig?,shared:Bool)?
     var excursion:Float {abs(main.excursion)>abs(side.excursion) ? main.excursion:side.excursion}
 }
@@ -174,6 +177,7 @@ final class Session:ObservableObject {
     private var recent=[Match]()
     private var snapshot:PairSnapshot?
     private var lastBody:SharedBody?
+    private var lastSubmission:Double?
     private var pair:PairSnapshot? {
         guard let base=isPhone ? front:self,base.fixed==nil,base.progress==nil,
               base.phone?.fixed==nil else {return nil}
@@ -195,6 +199,7 @@ final class Session:ObservableObject {
         base.phone?.recent.removeAll()
         base.snapshot=nil
         base.lastBody=nil
+        base.lastSubmission=nil
         if isPhone {base.objectWillChange.send()}
     }
     // Only the leading stream needs history. At 30 fps two prior samples
@@ -206,12 +211,23 @@ final class Session:ObservableObject {
         }
         return best
     }
+    // Estimate exposure spacing over the same short history used for
+    // pairing. Use the faster lens so one stalled camera cannot inflate it.
+    private func period(endingAt time:Double)->Double {
+        guard let first=recent.last else {return 1/30}
+        return (time-first.frame.time)/Double(recent.count)
+    }
     private func publishPair() {
         guard let phone else {return}
         defer {objectWillChange.send()}
         guard progress==nil,fixed==nil,phone.fixed==nil,
               let main=match,let side=phone.match,
-              main.frame.personCount<=1,side.frame.personCount<=1 else {snapshot=nil;return}
+              main.frame.personCount<=1,side.frame.personCount<=1 else {snapshot=nil;lastSubmission=nil;return}
+        // A held nearest pair still consumed a submission. Measure spacing
+        // before matching, without changing the solver's observation times.
+        let stamp=max(main.frame.time,side.frame.time)
+        let step=lastSubmission.map { stamp-$0 }
+        lastSubmission=max(stamp,lastSubmission ?? stamp)
         var a=main,b=side
         let leading=a.frame.time>b.frame.time
         if abs(a.frame.time-b.frame.time)<=0.15 {
@@ -226,7 +242,18 @@ final class Session:ObservableObject {
         let f=a.frame,g=b.frame
         if let lastBody,max(f.time,g.time)<lastBody.time-0.001 {return}
         if let old=snapshot,old.main.frame.time==f.time,old.side.frame.time==g.time,
-           old.offset==fusion.offset {return}
+           old.offset==fusion.offset {
+            // Finish a pending display correction on a held pair without
+            // integrating its landmarks again. Preserve the same starting
+            // pose on a settings redraw. Getters never advance the clock.
+            if let from=lastBody?.displayed,let step,step>0 {
+                snapshot?.heldFrom=from
+                snapshot?.submissionStep=step
+                snapshot?.rendered=nil
+                lastBody?.prepareDisplay(previous:nil,step:step,heldFrom:from,period:old.exposurePeriod)
+            }
+            return
+        }
         var pose:PairedPose.Solution?
         // A close crop can still supply face evidence when neither body
         // detector reports a skeleton.
@@ -250,7 +277,9 @@ final class Session:ObservableObject {
                           ratio:shape?.torsoLength ?? torsoRatio ?? 1.575)
             pose=fusion.current(max(f.time,g.time))
         }
-        snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head,previous:lastBody)
+        let period=min(period(endingAt:main.frame.time),phone.period(endingAt:side.frame.time))
+        snapshot=PairSnapshot(main:a,side:b,pose:pose,offset:fusion.offset,head:head,previous:lastBody,
+                              exposurePeriod:Float(period),submissionStep:step)
         // Integrate at capture cadence, even if the view coalesces several
         // updates. Redraws reuse this same initial condition and time step.
         if let snapshot,snapshot.offset != nil {
@@ -1252,16 +1281,19 @@ final class Session:ObservableObject {
                     head:pair.head?.projected(pair.offset ?? 0),portrait:portrait)
         let single:Bool? = first == nil ? true:(second == nil ? false:nil)
         if let mainRig=first?.rig ?? second?.rig,let phoneRig=second?.rig ?? first?.rig,let offset=pair.offset,
-           let model=SharedBody(mainRig,phoneRig,front:a.frame,other:b.frame,
+           var model=SharedBody(mainRig,phoneRig,front:a.frame,other:b.frame,
                                 macSource:first?.source ?? .held,
                                 phoneSource:second?.source ?? .held,
                                 offset:offset,head:pair.head,plate:plate,shape:shape,
                                 headFactor:Float(headFactor),trim:applied,
                                 previous:pair.previous,onlyPhone:single,rawProfile:BodyAxes(pair.side.frame)) {
+            model.prepareDisplay(previous:pair.previous,step:pair.submissionStep,
+                                 heldFrom:pair.heldFrom,period:pair.exposurePeriod)
             if advance {lastBody=model}
             snapshot?.rendered=(settings,first == nil ? nil:model.view(phone:false),
                                 second == nil ? nil:model.view(phone:true),single==nil)
         } else {
+            if advance {lastSubmission=nil}
             snapshot?.rendered=(settings,first?.rig,second?.rig,false)
         }
         return side ? snapshot?.rendered?.side:snapshot?.rendered?.main

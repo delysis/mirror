@@ -276,7 +276,8 @@ extension HathaChecks {
         }
 
         func validateArm(side:Int,maxWristStep:Float,maxForearmAngle:Float?=nil,
-                         maxUpperAngle:Float?=nil,bounds:(position:Float,image:Float)?=nil) {
+                         maxUpperAngle:Float?=nil,bounds:(position:Float,image:Float)?=nil,
+                         maxWristVelocityError:Float?=nil) {
             precondition(region == .arms && (0...1).contains(side) && phoneCount>0)
             for i in 0...1 {
                 let arm=links[4*i+side],forearm=links[4*i+side+2]
@@ -296,6 +297,10 @@ extension HathaChecks {
                 if let maxForearmAngle {
                     precondition((forearm.angle.value ?? .infinity)<maxForearmAngle,
                                  "Forearm reversed in \(window), lens \(i): \(forearm.angle.fields)")
+                }
+                if let maxWristVelocityError {
+                    precondition((forearm.velocity.value ?? .infinity)<maxWristVelocityError,
+                                 "Wrist correction too fast in \(window), lens \(i) at \(forearm.velocity.at)")
                 }
                 precondition((forearm.step.value ?? .infinity)<maxWristStep,
                              "Wrist jump in \(window), lens \(i): \(forearm.step.fields) mm")

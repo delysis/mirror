@@ -162,6 +162,7 @@ func checkLimbMotion() {
     checkSocketClearance(surface!,marks)
     checkPocketOcclusion(surface!)
     checkIsolatedWrist()
+    checkArmPacing()
     print("PASS rear turn, swapped sides, limb gaps, wrist spin, fast reach and time discontinuity")
 }
 
@@ -377,5 +378,120 @@ private func checkIsolatedWrist() {
             checkRibClearance(model,0)
             prior=model
         }
+    }
+}
+
+// Check the display correction separately from observation filtering. The
+// chest turns between poses, the forearm has a fitted length and the hand
+// changes its curl. Only the large reach should consume a correction.
+private func checkArmPacing() {
+    typealias P=CameraPoint
+    let dt:Float=0.02875
+    for i in 0...1 {
+        let s:Float=i==0 ? -1:1
+        let shoulder=Rig.glenohumeral[i],elbow=P(s*212,-69,1040),wrist=EndAtlas.wrist[i]
+        let upper=10+i,lower=12+i,palm=14+i,first=30+19*i
+        func pose(_ yaw:Float,_ swing:Float,_ pitch:Float=0)->Rig {
+            var r=Rig(scale:1)
+            let chest=Bone.rotation(0.19,yaw,0.42)
+            let torso=Bone.basis(chest,P(repeating:1),pivot:P(0,-77,1315),target:.zero,scale:1)
+            for id in [0,28+i,16+i,18+i,20+i,68+19*i] {r.transforms[id]=torso}
+            let q=chest*simd_quatf(angle:pitch,axis:P(1,0,0))*simd_quatf(angle:-s*swing,axis:P(0,1,0))
+            let a=torso.camera(shoulder,1)
+            let b=a+q.act(elbow-shoulder)*1.13,c=b+q.act(wrist-elbow)*0.92
+            r.limbs[i]=V4(0.89,0,0,1.13)
+            r.limbs[i+2]=V4(1.07,0,0,0.92)
+            r.limbs[i+4].w=0.94
+            r.transforms[upper]=Bone.link(shoulder,elbow,a,b,basis:q,width:0.89,scale:1)
+            r.transforms[lower]=Bone.link(elbow,wrist,b,c,basis:q,width:1.07,scale:1)
+            r.handAge[i]=yaw>0 ? 0.045:0.14
+            let size=P(repeating:0.94)
+            let tilt=simd_quatf(angle:s*0.28,axis:P(0,1,0))
+            r.transforms[palm]=Bone.basis(q*tilt,size,pivot:wrist,target:c,scale:1)
+            var id=first
+            for finger in EndAtlas.hand[i] {
+                var parent=r.transforms[palm]
+                for pivot in finger.dropLast() {
+                    let curl=simd_quatf(angle:yaw>0 ? 0.25:0.05,axis:P(1,0,0))
+                    parent=Bone.basis(parent.orientation(1)*curl,size,pivot:pivot,
+                                      target:parent.camera(pivot,1),scale:1)
+                    r.transforms[id]=parent
+                    id+=1
+                }
+            }
+            return r
+        }
+        func checkHand(_ r:Rig,_ target:Rig) {
+            let b=r.transforms
+            let point=b[lower].camera(wrist,1)
+            precondition(simd_distance(b[palm].camera(wrist,1),point)<0.005 && r.handAge==target.handAge)
+            let delta=b[palm].orientation(1)*target.transforms[palm].orientation(1).inverse
+            let origin=target.transforms[palm].camera(wrist,1)
+            func check(_ id:Int,_ p:P) {
+                let expected=point+delta.act(target.transforms[id].camera(p,1)-origin)
+                precondition(b[id].active && simd_distance(b[id].camera(p,1),expected)<0.005)
+            }
+            check(lower,elbow)
+            check(lower,elbow+P(30,20,0))
+            var id=first
+            for finger in EndAtlas.hand[i] {
+                var parent=palm
+                for (joint,tip) in zip(finger,finger.dropFirst()) {
+                    precondition(simd_distance(b[parent].camera(joint,1),b[id].camera(joint,1))<0.005)
+                    check(id,tip)
+                    parent=id
+                    id+=1
+                }
+            }
+        }
+        let prior=pose(-0.85,0),rest=pose(0.70,0),target=pose(0.70,0.71)
+        var modest=pose(0.70,0.14)
+        precondition(!modest.paceArms(from:prior,dt:dt),"Torso turn slowed a modest reach")
+        var shown=target
+        precondition(shown.paceArms(from:prior,dt:dt))
+        let step=simd_distance(shown.transforms[lower].camera(wrist,1),rest.transforms[lower].camera(wrist,1))
+        precondition(step>40 && step<184,"Abrupt or frozen wrist correction")
+        let elbowStep=simd_distance(shown.transforms[upper].camera(elbow,1),rest.transforms[upper].camera(elbow,1))
+        precondition(elbowStep>20 && elbowStep<150,"Abrupt or frozen elbow correction")
+        checkRibClearance(shown,i)
+        checkHand(shown,target)
+        for id in [0,28+i,16+i,18+i,20+i,68+19*i] {
+            let a=target.transforms[id],b=shown.transforms[id]
+            precondition(a.baseX==b.baseX && a.depth==b.depth && a.zDepth==b.zDepth && a.side==b.side)
+        }
+        // The next exposure may arrive almost simultaneously. A continuing
+        // correction uses the new interval and cannot spend the first one again.
+        var previous=shown
+        for elapsed:Float in [0,0.00458,1/30,1/30] {
+            var next=target
+            _=next.paceArms(from:previous,dt:elapsed,solved:target)
+            let from=previous.transforms[lower].camera(wrist,1)
+            let to=next.transforms[lower].camera(wrist,1)
+            precondition(simd_distance(from,to)<elapsed*5500+0.11)
+            checkRibClearance(next,i)
+            checkHand(next,target)
+            previous=next
+        }
+        precondition(simd_distance(previous.transforms[lower].camera(wrist,1),
+                                   target.transforms[lower].camera(wrist,1))<0.005)
+        // Both endpoints clear the moving ribs. The intermediate pose can enter them.
+        let start=pose(-0.85,-0.35,-1.10),end=pose(0.70,-0.35,0.70)
+        checkRibClearance(start,i)
+        checkRibClearance(end,i)
+        var crossing=end
+        precondition(crossing.paceArms(from:start,dt:dt))
+        checkRibClearance(crossing,i)
+        checkHand(crossing,end)
+        var missing=target
+        missing.transforms[first+18]=Bone()
+        precondition(missing.paceArms(from:prior,dt:dt) && !missing.transforms[first+18].active)
+        missing=target
+        for id in first..<(first+19) {missing.transforms[id]=Bone()}
+        missing.transforms[palm]=Bone()
+        precondition(missing.paceArms(from:prior,dt:dt) && !missing.transforms[palm].active)
+        missing.transforms[lower]=Bone()
+        precondition(!missing.paceArms(from:prior,dt:dt) && !missing.transforms[lower].active)
+        var returned=target
+        precondition(!returned.paceArms(from:missing,dt:dt),"Reused an expired wrist")
     }
 }

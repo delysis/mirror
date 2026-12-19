@@ -1288,7 +1288,7 @@ private struct LimbMotion {
     let prior: Rig
     let dt: Float
     // One 15 Hz exposure, the longest step the angular limiter accepts.
-    private static let horizon: Float = 0.067
+    static let horizon: Float = 0.067
     var jumpLimit: Float { max(95,dt*4200) }
 
     // Compare observations in their own image planes. A dropped lens
@@ -1317,7 +1317,7 @@ private struct LimbMotion {
 
     // Bone.link can stretch just its long axis to match a scan.
     // Recover that exact direction before constraining the swing.
-    private func frame(_ b: Bone, _ axis: CameraPoint?) -> simd_quatf {
+    func frame(_ b: Bone, _ axis: CameraPoint?) -> simd_quatf {
         let q = b.orientation(1)
         guard b.active, let axis else { return q }
         let d = simd_normalize(b.camera(axis, 1) - b.camera(.zero, 1))
@@ -1367,11 +1367,13 @@ private struct LimbMotion {
     // At full extension a modest rotation at each joint can add up to a
     // large step at the tip. Give the entire chain one travel budget in
     // the chest or pelvis frame, so turning the torso does not slow a reach.
+    @discardableResult
     func limitChain(_ rig:inout Rig, _ upper:Int, hand:Bool,
-                    root:CameraPoint, mid:CameraPoint, end:CameraPoint, hipTransfer:simd_quatf?=nil) {
+                    root:CameraPoint, mid:CameraPoint, end:CameraPoint, hipTransfer:simd_quatf?=nil,
+                    budget:Float?=nil) -> Bool {
         let lower=upper+2,parent=hand ? 0:130
         guard rig.transforms[lower].active, prior.transforms[lower].active,
-              prior.transforms[upper].active, prior.transforms[parent].active else {return}
+              prior.transforms[upper].active, prior.transforms[parent].active else {return false}
         let pivot=rig.transforms[upper].camera(root,1)
         let transfer=hipTransfer ?? (rig.transforms[parent].orientation(1)*prior.transforms[parent].orientation(1).inverse)
         let expected=pivot+transfer.act(prior.transforms[lower].camera(end,1)-prior.transforms[upper].camera(root,1))
@@ -1379,21 +1381,34 @@ private struct LimbMotion {
         // A short interval between different cameras can resolve depth
         // accumulated over a full exposure. Allow the same correction
         // floor as legPoint, with extra travel for the faster wrist.
-        let limit=hand ? max(115,dt*5500):jumpLimit
-        guard step>limit else {return}
+        let limit=budget ?? (hand ? max(115,dt*5500):jumpLimit)
+        guard step>limit else {return false}
         // Advance both relative rotations by the same fraction. Rebuild
         // against their two fixed lengths before checking rib clearance.
-        let fraction=limit/step
+        var fraction=limit/step
         let a=frame(prior.transforms[upper],mid-root)
         let b=frame(prior.transforms[lower],end-mid)
         let c=frame(rig.transforms[upper],mid-root)
         let d=frame(rig.transforms[lower],end-mid)
-        let q=simd_slerp(transfer*a,c,fraction)
-        let r=q*simd_slerp(a.inverse*b,c.inverse*d,fraction)
         let proximal=rig.limbs[upper-10], distal=rig.limbs[lower-10]
-        let bend=pivot+q.act(mid-root)*proximal.w
+        var q=simd_slerp(transfer*a,c,fraction)
+        var r=q*simd_slerp(a.inverse*b,c.inverse*d,fraction)
+        var bend=pivot+q.act(mid-root)*proximal.w
+        // The wrist travels an arc. Refine a display correction if its
+        // chord overshoots, before giving rib clearance final priority.
+        if budget != nil {
+            for _ in 0..<3 {
+                let travel=simd_distance(expected,bend+r.act(end-mid)*distal.w)
+                if travel<=limit+0.1 {break}
+                fraction*=limit/travel
+                q=simd_slerp(transfer*a,c,fraction)
+                r=q*simd_slerp(a.inverse*b,c.inverse*d,fraction)
+                bend=pivot+q.act(mid-root)*proximal.w
+            }
+        }
         rig.transforms[upper]=Bone.link(root,mid,pivot,bend,basis:q,width:proximal.x,scale:1)
         rig.transforms[lower]=Bone.link(mid,end,bend,bend+r.act(end-mid)*distal.w,basis:r,width:distal.x,scale:1)
+        return true
     }
 
     // Compare both sides before fitting segment lengths. A mislabeled
@@ -1423,6 +1438,45 @@ private struct LimbMotion {
 }
 
 extension Rig {
+    private static let armElbows = [CameraPoint(-212, -69, 1040), CameraPoint(212, -69, 1040)]
+
+    // A new profile can resolve several frames of depth at once. Give
+    // the displayed arm one exposure for the first correction. Keep a
+    // nominal 30 Hz allowance for nearly coincident cameras and bound
+    // slow feeds by the same horizon as the angular constraints.
+    mutating func paceArms(from prior:Rig,dt:Float,solved:Rig?=nil,period:Float=1/30) -> Bool {
+        let motion=LimbMotion(prior:prior,dt:dt)
+        var changed=false
+        for i in 0...1 {
+            let root=Self.glenohumeral[i],mid=Self.armElbows[i],end=EndAtlas.wrist[i]
+            let forearm=transforms[12+i]
+            // Once correction has started, a second submission receives
+            // only its elapsed time, even if the two timestamps coincide.
+            let continuing=solved.map {
+                simd_distance_squared(prior.transforms[12+i].camera(end,1),$0.transforms[12+i].camera(end,1))>0.001
+            } ?? false
+            let allowance:Float=(continuing ? dt:max(dt,clipped(period,1/30,LimbMotion.horizon)))*5500
+            guard transforms[10+i].active,
+                  motion.limitChain(&self,10+i,hand:true,root:root,mid:mid,end:end,budget:allowance) else {continue}
+            changed=true
+            clearRibs(10+i,root,mid,end)
+            guard transforms[14+i].active else {continue}
+            // Carry the observed articulation as a rigid unit about the
+            // wrist. Missing links and their observation ages stay missing.
+            let next=transforms[12+i],start=forearm.camera(end,1),target=next.camera(end,1)
+            let q=motion.frame(next,end-mid)*motion.frame(forearm,end-mid).inverse
+            let size=CameraPoint(repeating:limbs[4+i].w)
+            func carry(_ bone:Bone) -> Bone {
+                let p=target+q.act(bone.camera(end,1)-start)
+                return Bone.basis(q*bone.orientation(1),size,pivot:end,target:p,scale:1)
+            }
+            transforms[14+i]=carry(transforms[14+i])
+            let base=30+19*i
+            for j in base..<(base+19) where transforms[j].active {transforms[j]=carry(transforms[j])}
+        }
+        return changed
+    }
+
     mutating func mergeLimbs(_ a: Rig, _ b: Rig, offset: Float, front: PoseFrame, side: PoseFrame,
                              previous: Rig? = nil, dt: Float = 0, projection:PairedProjection?=nil,
                              single:(phone:Bool,lens:PairedProjection.Lens)?=nil,
@@ -1434,7 +1488,7 @@ extension Rig {
         let motion = previous.flatMap { dt >= 0 && dt <= 0.25 ? LimbMotion(prior: $0, dt: dt) : nil }
         hiddenLinks.removeAll()
         let chest = CameraPoint(0, -77, 1315), pelvis = CameraPoint(0, -80, 811)
-        let elbows = [CameraPoint(-212, -69, 1040), CameraPoint(212, -69, 1040)]
+        let elbows = Self.armElbows
         views.assignArms(transforms[0], elbows, lengths:limbs)
         let knees = [CameraPoint(-73, -82, 374), CameraPoint(73, -82, 374)]
         let swappedShoulders = motion?.exchanged(views, 28, Self.glenohumeral, "shoulder", parent: 0, pivot: chest, in: self) == true

@@ -173,6 +173,23 @@ extension HathaChecks {
                               maxVelocityError:2200)
     }
 
+    // The Mac holds tick 85. The phone resolves depth at 86p and
+    // the Mac reports again 4.6 ms later. Splitting the original jump
+    // into two rapid steps can pass the step check and triple velocity.
+    private static func checkHeldReach(_ result:Metrics,_ audit:LimbAudit) {
+        precondition(result.fit && result.linked && result.frames==120 && result.detached==0)
+        audit.validateArm(side:0,maxWristStep:180,maxForearmAngle:55,maxUpperAngle:65,
+                          bounds:(490,145),maxWristVelocityError:6000)
+        audit.validateArm(side:1,maxWristStep:170,maxForearmAngle:35,maxUpperAngle:40,
+                          bounds:(325,80),maxWristVelocityError:8000)
+        // Check the compound move at display cadence too. The initial
+        // wrist depth is still wrong. Require catch-up on the held image.
+        let joints=["right_elbow","right_wrist"]
+        result.validateWindow(85...92,joints,under:490,maxVelocityError:6000)
+        result.validateWindow(87...87,joints,under:235)
+        result.validateWindow(91...98,joints,under:120,maxVelocityError:1900)
+    }
+
     private static func sleeveTrial(_ seed:UInt64)->Trial {
         Trial(path:.moving,build:.standard,outfit:.fitted,separation:86,yaw:2,
               pitch:V2(0,-1),focal:V2(785,731),phoneFPS:19,macFPS:30,noise:1.85,
@@ -304,6 +321,10 @@ extension HathaChecks {
                 if seed==43984107,test.phoneFPS==19,sleeveLeads.contains(test.phoneLead) {
                     guard let audit else {preconditionFailure("Missing sleeve audit")}
                     checkSleeve(result,audit)
+                }
+                if seed==2155522564,test.phoneFPS==15,test.phoneLead==0.005 {
+                    guard let audit else {preconditionFailure("Missing held reach audit")}
+                    checkHeldReach(result,audit)
                 }
                 continue
             }
@@ -505,6 +526,11 @@ extension HathaChecks {
                             let descent=replay(sleeve,record:false,limbAudit:probe)
                             checkSleeve(descent,probe)
                         }
+                        var held=sleeveTrial(2155522564)
+                        held.phoneFPS=15
+                        held.phoneLead=0.005
+                        let heldAudit=LimbAudit(window:sleeveWindow,region:.arms)
+                        checkHeldReach(replay(held,record:false,limbAudit:heldAudit),heldAudit)
                         for trial in wristRayTrials {
                             var variant=matrix(seed:seed,noiseOverride:trial.noise)[i]
                             precondition(variant.label==test.label)

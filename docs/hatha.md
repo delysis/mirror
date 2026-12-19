@@ -1169,3 +1169,7 @@ The [profile wrist study](hatha-v21.33.md) follows the arm down from an overhead
 ## Mirror 21.34 • When a sleeve hides the elbow
 
 A microsecond of camera timing could move the elbow by 341 mm during a forward reach. The [paired exposure test](hatha-v21.34.md) now checks both absolute placement and agreement between nearby timings. In 288 additional runs, arm errors of at least 350 mm fell from 10,861 to 8,621. The tracker still makes abrupt corrections after holding a pose. The full matrix remained at 75.14% within 100 mm.
+
+## Mirror 21.35 • Wrist motion between camera updates
+
+In the [held reach replay](hatha-v21.35.md) the largest change in wrist position error during the correction fell from 318 to 164 mm. Both views now draw the same intermediate arm pose. Fast reaches can lag. The full matrix stayed near 75.14% within 100 mm. A separate stationary test found that a 0.02-pixel change in the measured elbow could shift the wrist 191 mm in depth. The report includes the failed alternatives and their moving-arm controls.

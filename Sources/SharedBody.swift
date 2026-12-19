@@ -224,7 +224,24 @@ struct SharedBody {
     private var hipSpeed=CameraPoint.zero
     private var headSpeed=CameraPoint.zero
     let time:Double
-    func view(phone side:Bool)->Rig {(side ? phone:mac).project(world,plate)}
+    // Both lenses render the same arm correction. Only the unmodified
+    // solution in world may seed a later measurement.
+    private(set) var displayed:Rig?
+    mutating func prepareDisplay(previous:SharedBody?,step:Double?,heldFrom:Rig?,period:Float) {
+        displayed=nil
+        guard let step,(0...0.25).contains(step) else {return}
+        let start:Rig,solved:Rig?
+        if let heldFrom {
+            start=heldFrom
+            solved=world
+        } else if let previous,time-previous.time<=0.25 {
+            start=previous.displayed ?? previous.world
+            solved=previous.displayed == nil ? nil:previous.world
+        } else {return}
+        var rig=world
+        if rig.paceArms(from:start,dt:Float(step),solved:solved,period:period) {displayed=rig}
+    }
+    func view(phone side:Bool)->Rig {(side ? phone:mac).project(displayed ?? world,plate)}
     func pillar(_ light:Illumination)->PillarPose? {PillarPose(world,light)}
 
     // Horizontal image equations are x and x cos(phi) - z sin(phi).
