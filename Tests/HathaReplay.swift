@@ -36,15 +36,18 @@ extension HathaChecks {
         var legProbe:LegProbe?
         var riseFromLunge=false
         var slideLeftHand=false
-        enum Salute {case ordinary,drift,sleeve}
+        enum Salute {case ordinary,drift,sleeve,axial}
         var salute:Salute?
+        enum WristSwap {case mac,phone}
+        var wristSwap:WristSwap?
         var holdAfter:Float?
         var label:String {name.isEmpty ? path.rawValue:name}
-        // Sample two independent clocks. The sleeve trial also draws
+        // Sample two independent clocks. Sleeve and axial reaches draw
         // independent landmark noise so that jitter which reorders two
         // exposures cannot switch their noise streams.
         func phoneTime(_ tick:Int)->Float {
             let n=Float(tick),t=n/phoneFPS-phoneLead
+            if salute == .axial {return t+0.00163*sin(n*0.419+Float(seed%43))}
             guard salute == .sleeve else {return t}
             let b=Float(seed%97)
             return t+0.0018*sin(0.514*n+b)+0.00085*sin(0.037*n-b)
@@ -110,7 +113,48 @@ extension HathaChecks {
             return body
         }
 
+        // Three reaches along the phone axis with shorter and shorter
+        // turnarounds. The image of the hand barely moves in that view.
+        private static func reachCycle(_ t:Float)->(Int,Float) {
+            let k=max(0,min(2,Int(floor((t-1.3)/2.2))))
+            return (k,t-(2.15+Float(k)*2.2))
+        }
+
+        private func axialReach(_ t:Float)->[P] {
+            var body=mannequin(Pose("Standing",874,0,0,6),build:build)
+            let i=separation>0 ? 0:1
+            let y=(yaw+separation)*rad
+            let pitchAngle=pitch.y*rad
+            let along=P(-sin(y)*cos(pitchAngle),-sin(pitchAngle),-cos(y)*cos(pitchAngle))
+            let down=P(-sin(y)*sin(pitchAngle),cos(pitchAngle),-cos(y)*sin(pitchAngle))
+            func smooth(_ x:Float)->Float {
+                let u=clipped(x,0,1)
+                return u*u*(3-2*u)
+            }
+            let (k,local)=Self.reachCycle(t)
+            let hold:Float=[0.18,0.026,0.002][k]
+            let duration:Float=[0.59,0.43,0.33][k]
+            let extensionProgress=1-smooth((abs(local)-hold)/duration)
+            let rise=smooth((t-0.27)/0.89)
+            let theta=(1-rise)*(Float.pi/2+pitchAngle)
+            let u=along*cos(theta)+down*sin(theta)
+            let v=down*cos(theta)-along*sin(theta)
+            let total=(508+Float(seed%37))*build.proportions.arm
+            let a=total*(0.533+0.001*Float(seed%19)),b=total-a
+            let flex=(6+(113-112*extensionProgress)*rise)*rad
+            let d=sqrt(a*a+b*b+2*a*b*cos(flex))
+            let axial=(a*a+d*d-b*b)/(2*d)
+            let h=sqrt(max(0,a*a-axial*axial))
+            body[i+2]=body[i]+(axial*u+h*v)
+            body[i+4]=body[i]+d*u
+            precondition(abs(simd_distance(body[i],body[i+2])-a)<0.002)
+            precondition(abs(simd_distance(body[i+2],body[i+4])-b)<0.002)
+            if t>=1.3 { precondition(simd_length(simd_cross(body[i+4]-body[i],along))<0.003) }
+            return body
+        }
+
         func model(_ pose:Pose,_ frame:Float)->[P] {
+            if salute == .axial {return axialReach(frame/20)}
             if salute == .sleeve {return sleeveRaise(frame/20)}
             var body=mannequin(pose,build:build)
             if slideLeftHand {
@@ -224,6 +268,14 @@ extension HathaChecks {
                 noiseState=noiseState &* 6364136223846793005 &+ 1442695040888963407
                 return Double(noise)*((Double(noiseState>>40)/16777216)*2-1)
             }
+            // During a paired arm dropout swap just one detector's wrist
+            // labels. Keep the pose and all other joint positions fixed.
+            let axialLoss:Bool
+            if wristSwap != nil,t>=5.3 {
+                let (k,d)=Self.reachCycle(Float(t-4))
+                let duration:Float=[0.23,0.64,1.16][k]
+                axialLoss=(-0.68*duration..<0.32*duration).contains(d)
+            } else {axialLoss=false}
             // Draw for every joint in stable order, even across occlusion.
             for key in names {
                 var dx=jitter()/1280,dy=jitter()/720
@@ -235,6 +287,33 @@ extension HathaChecks {
                     let amplitude=(1-cos((t-4)*1.8))*0.5
                     dx+=amplitude*17*sin(phase)/1280
                     dy+=amplitude*21*cos(phase)/720
+                }
+                if axialLoss {
+                    let profile=abs(lens.yaw)>Float.pi/4
+                    let arm=separation>0 ? "right_elbow":"left_elbow"
+                    if key.hasSuffix("_wrist") {hidden.remove(key)}
+                    if key==arm {
+                        if profile {hidden.remove(key)} else {hidden.insert(key)}
+                    }
+                    if profile,key.hasSuffix("_shoulder") {hidden.insert(key)}
+                } else if salute == .axial,wristSwap==nil,t>5.3 {
+                    let arm=separation>0 ? "right_":"left_"
+                    if key==arm+"wrist" || key==arm+"elbow" {
+                        // In-frame arm detections survive except for the
+                        // frontal elbow during extension. The shoulders
+                        // remain subject to ordinary geometric occlusion.
+                        hidden.remove(key)
+                        if abs(lens.yaw)<Float.pi/4 {
+                            let (_,phase)=Self.reachCycle(Float(t-4))
+                            if key==arm+"elbow",(-0.56..<0.61).contains(phase) {
+                                points[key]=nil
+                                continue
+                            }
+                            if key==arm+"wrist",abs(phase)<0.42 {
+                                dx+=(separation>0 ? -1.0:1.0)/1280
+                            }
+                        }
+                    }
                 }
                 if salute == .sleeve,t>4 {
                     // The phone loses the elbow while both wrist
@@ -259,6 +338,11 @@ extension HathaChecks {
                 let x=p.x+dx,y=p.y+dy
                 points[key]=(0...1).contains(x) && (0...1).contains(y) ?
                     Landmark(x:x,y:y,confidence:p.confidence):nil
+            }
+            if let wristSwap,axialLoss,(wristSwap == .phone)==(abs(lens.yaw)>Float.pi/4) {
+                let right=points["right_wrist"]
+                points["right_wrist"]=points["left_wrist"]
+                points["left_wrist"]=right
             }
             // The harder scan cannot fall back on a perfect head pose and
             // exact face rectangle computed by the test environment.
@@ -350,7 +434,7 @@ extension HathaChecks {
             precondition(start==4 && trial.macFPS==30 && poses[25].name=="Right lunge")
         }
         func at(_ frame:Float)->Pose {
-            if trial.salute == .sleeve {return poses[0]}
+            if trial.salute == .sleeve || trial.salute == .axial {return poses[0]}
             // Same enrollment, grounded feet, noise and camera path. At
             // the end of Right lunge, rise in 850 ms instead of folding.
             if trial.riseFromLunge,frame>=823 {
@@ -364,8 +448,9 @@ extension HathaChecks {
         // the physical scene at the *newest* exposure, including stale-view
         // lag. Never stamp two different timestamps on the same model.
         var sideTick=1
-        var sideNoise=trial.seed ^ 0x531EB03715BF
-        let duration=trial.salute == .sleeve ? 4:Float(poses.count)*1.6
+        let independent=trial.salute == .sleeve || trial.salute == .axial
+        var sideNoise=trial.seed ^ (trial.salute == .axial ? 0x4f529a928:0x531EB03715BF)
+        let duration=trial.salute == .axial ? 8:trial.salute == .sleeve ? 4:Float(poses.count)*1.6
         let ticks=1...Int((duration*trial.macFPS).rounded())
         let audit=limbAudit ?? (record ? LimbAudit(window:ticks):nil)
         // Freeze the mannequin and camera geometry together. The exposure
@@ -384,10 +469,10 @@ extension HathaChecks {
                 let u=trial.phoneTime(sideTick)
                 let g=sceneFrame(u),prior=at(g)
                 let lenses=trial.lenses(g),sideBody=trial.model(prior,g)
-                if trial.salute != .sleeve {sideNoise=noiseState}
+                if !independent {sideNoise=noiseState}
                 let side=trial.observation(lenses.1,sideBody,start+Double(u),
                                            prior.hinge,gap(g),noiseState:&sideNoise)
-                if trial.salute != .sleeve {noiseState=sideNoise}
+                if !independent {noiseState=sideNoise}
                 evidence.observe(side,lens:1)
                 phone.accept(side)
                 // The pair can change twice before the next display tick.

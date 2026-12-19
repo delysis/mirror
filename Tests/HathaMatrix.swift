@@ -206,6 +206,44 @@ extension HathaChecks {
         result.validateWindow(91...98,joints,under:120,maxVelocityError:1900)
     }
 
+    private static let axialWindow=45...236
+    private static let axialLeads:[Float]=[0,6,7,8,14].map{$0/1000}
+    private static let axialNames=["axial","axial-right","axial-mac-swap","axial-phone-swap"]
+
+    private static func axialTrial(_ seed:UInt64,_ name:String)->Trial {
+        let swap:Trial.WristSwap? = name=="axial-mac-swap" ? .mac : name=="axial-phone-swap" ? .phone:nil
+        let right=name=="axial-right"
+        return Trial(path:.mid,build:.tall,outfit:.loose,separation:right ? 74:-74,
+              pitch:V2(3,-2),focal:V2(801,772),phoneFPS:24,macFPS:30,noise:1.27,
+              selfOcclusion:true,seed:seed,name:name,
+              scan:.field,phoneLead:0.007,salute:.axial,wristSwap:swap)
+    }
+
+    // Point toward the profile camera, then withdraw. Cover all three
+    // reversals and every intervening exposure in both rendered views.
+    private static func checkAxial(_ test:Trial,_ result:Metrics,_ audit:LimbAudit) {
+        precondition(result.fit && result.linked && result.frames==240 && result.detached==0)
+        switch test.wristSwap {
+        case nil:
+            let right=test.separation>0
+            audit.validateArm(side:right ? 0:1,maxWristStep:100,maxForearmAngle:35,
+                              maxUpperAngle:35,bounds:(250,65))
+            let arm=right ? "right_":"left_"
+            result.validateWindow(axialWindow,[arm+"elbow",arm+"wrist"],under:250,
+                                  maxVelocityError:3000)
+        case .mac:
+            // The only anchored wrist ray now belongs to the other arm.
+            // Reject the near-metre lure even if true depth remains lost.
+            audit.validateArm(side:1,maxWristStep:220,maxForearmAngle:90,
+                              maxUpperAngle:45,bounds:(450,125))
+        case .phone:
+            // The phone can lose its entire lower chain here. Previously
+            // each renderer lost the forearm for 30 exposures.
+            audit.validateArm(side:1,maxWristStep:130,maxForearmAngle:100,
+                              maxUpperAngle:45,bounds:(325,125))
+        }
+    }
+
     private static func sleeveTrial(_ seed:UInt64,hold:Bool=false)->Trial {
         Trial(path:.moving,build:.standard,outfit:.fitted,separation:86,yaw:2,
               pitch:V2(0,-1),focal:V2(785,731),phoneFPS:19,macFPS:30,noise:1.85,
@@ -242,6 +280,9 @@ extension HathaChecks {
                          selfOcclusion:true,seed:seed,name:selected,scan:.field,
                          salute:selected=="salute" ? .ordinary:.drift)]
         }
+        if let selected,axialNames.contains(selected) {
+            tests=[axialTrial(seed,selected)]
+        }
         if selected=="sleeve" || selected=="sleeve-hold" {
             tests=[sleeveTrial(seed,hold:selected=="sleeve-hold")]
         }
@@ -264,6 +305,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case _ where test.salute == .axial:
+                window=axialWindow;region = .arms
             case (_,_,"sleeve"):
                 window=sleeveWindow;region = .arms
             case (_,_,"sleeve-hold"):
@@ -333,6 +376,15 @@ extension HathaChecks {
                 if test.path == .moving && test.phoneLead==base.phoneLead {
                     result.validateWindow(332...342,["left_knee","left_ankle"],under:150)
                 }
+            }
+            if test.salute == .axial {
+                precondition(result.frames==240 || !result.fit)
+                if seed==5197247,test.phoneFPS==24,axialLeads.contains(test.phoneLead),
+                   test.wristSwap==nil || test.phoneLead==base.phoneLead {
+                    guard let audit else {preconditionFailure("Missing axial reach audit")}
+                    checkAxial(test,result,audit)
+                }
+                continue
             }
             if test.salute == .sleeve {
                 precondition(result.frames==120 || !result.fit)
@@ -538,6 +590,14 @@ extension HathaChecks {
                     result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
                                           maxVelocityError:4500)
                     if only==nil {
+                        for name in axialNames {
+                            var reach=axialTrial(5197247,name)
+                            for lead in reach.wristSwap==nil ? axialLeads:[reach.phoneLead] {
+                                reach.phoneLead=lead
+                                let probe=LimbAudit(window:axialWindow,region:.arms)
+                                checkAxial(reach,replay(reach,record:false,limbAudit:probe),probe)
+                            }
+                        }
                         var sleeve=sleeveTrial(43984107)
                         var still=sleeveTrial(43984107,hold:true)
                         for lead in sleeveLeads {

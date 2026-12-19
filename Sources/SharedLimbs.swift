@@ -140,6 +140,22 @@ private struct LimbViews {
                                 phone:single.phone ? single.lens:anchored,c:c,s:s)
     }
 
+    // One camera can lose the elbow yet still have the only measured
+    // chest origin. Use its wrist for the two observable coordinates.
+    // Depth stays with the partner arm or the last connected wrist.
+    func supportedWrist(_ name:String, elbow:V2, bend:CameraPoint, length:Float,
+                        depth:CameraPoint)->CameraPoint? {
+        guard let single,projection==nil,!reverseFrontArms,!reverseSideArms,
+              front.personCount==1,side.personCount==1,abs(front.time-side.time)<=0.050,
+              elbow[single.phone ? 1:0]==0,elbow.max()>0.5,
+              let p=pixel(single.phone ? side:front,name+"wrist") else {return nil}
+        let (o,d)=single.lens.ray(p,c:single.phone ? c:1,s:single.phone ? s:0)
+        // A wrist that cannot reach the elbow at any depth may belong
+        // to the other arm. Don't let it redirect the chain.
+        guard simd_length(simd_cross(bend-o,d))<=1.38*length else {return nil}
+        return atDepth(depth,origin:o,ray:d,phone:single.phone)
+    }
+
     func confidence(_ key: String) -> V2 {
         func read(_ f: PoseFrame) -> Float {
             guard let j = f.joints[key], j.confidence >= 0.25,
@@ -1897,6 +1913,34 @@ extension Rig {
                 } else if let stereo, simd_distance(stereo,start) < a+b,
                           abs(simd_distance(stereo,bend)-b) < 0.38*b {
                     tip = stereo
+                }
+            }
+            if hand,!swapped,!swappedShoulders,(oneChain || tip==nil),observedDistal.min()>0.5,
+               views.single != nil {
+                var depth=tip
+                if depth==nil,let old=motion?.prior.transforms,old[lower].active,old[upper].active {
+                    depth=start+old[lower].camera(end,1)-old[upper].camera(root,1)
+                }
+                if let depth,
+                   let wrist=views.supportedWrist(name,elbow:joint,bend:bend,length:b,depth:depth),
+                   simd_distance(wrist,start)<1.20*(a+b) {
+                    // A shared reference error in the local arm can put
+                    // the elbow on the wrong side of a straight reach.
+                    // Share that displacement by link length before IK.
+                    // Taper small jitter and corrections approaching a
+                    // full forearm reversal. A carried depth alone tells
+                    // us nothing about an error in the current elbow.
+                    if let tip {
+                        let correction=wrist-tip
+                        let span=simd_length(correction)/b
+                        let weight=max(0,min(span,2-span))
+                        let shifted=measured+correction*(a/(a+b)*weight)
+                        if simd_distance(shifted,start)>1 {
+                            measured=shifted
+                            bend=start+simd_normalize(measured-start)*a
+                        }
+                    }
+                    tip=wrist
                 }
             }
             if let tip, simd_distance(tip, bend) > 1 {

@@ -1177,3 +1177,7 @@ In the [held reach replay](hatha-v21.35.md) the largest change in wrist position
 ## Mirror 21.36 • Holding a reach
 
 A stationary sleeve test caught a wrist jumping almost 20 cm after one camera lost the elbow. The [four reference holds](hatha-v21.36.md) now stay under 41 mm. Wider trials still show errors during depth reversals and when the phone loses both shoulders.
+
+## Mirror 21.37 • Reaching toward the profile camera
+
+With one elbow hidden, the Mac could still see the wrist moving toward the phone. The [paired reach tests](hatha-v21.37.md) show the worst wrist jump falling from 184 to 86 mm across ten timing and direction combinations. Depth remains unreliable when the wrist labels swap, especially after both local forearms disappear.
