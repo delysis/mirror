@@ -26,12 +26,40 @@ private struct Match {
         return Match(frame:blank,excursion:0)
     }
 
+    // With both shoulders hidden the wrist labels can invert independently.
+    // Require the other view to contradict their height order and the local
+    // elbow evidence to favor the shorter assignment. Crossed arms alone
+    // cannot trigger this correction.
+    private func reversedWrists(_ partner:PoseFrame)->Bool {
+        guard frame.personCount==1,partner.personCount==1,abs(frame.time-partner.time)<=0.05 else {return false}
+        func point(_ f:PoseFrame,_ key:String)->V2? {
+            guard let j=f.joints[key],j.confidence>0.5,(0...1).contains(j.x),(0...1).contains(j.y) else {return nil}
+            return V2(Float(j.x)*Float(f.width),Float(j.y)*Float(f.height))
+        }
+        guard point(frame,"left_shoulder")==nil,point(frame,"right_shoulder")==nil,
+              point(partner,"left_shoulder") != nil || point(partner,"right_shoulder") != nil,
+              let l=point(frame,"left_wrist"),let r=point(frame,"right_wrist"),
+              let a=point(partner,"left_wrist"),let b=point(partner,"right_wrist") else {return false}
+        let d=l-r,e=a-b
+        guard d.y*e.y<0,abs(d.y)>abs(d.x),abs(e.y)>abs(e.x) else {return false}
+        // A few pixels of wrist jitter can reverse both projected orders.
+        // Require separated observations and a meaningful reduction in the
+        // sum of squared projected forearm lengths.
+        let span=BodyAxes(frame).minimumSpan
+        guard abs(d.y)>span,abs(e.y)>BodyAxes(partner).minimumSpan else {return false}
+        var gain:Float=0
+        if let p=point(frame,"left_elbow") {gain+=simd_distance_squared(l,p)-simd_distance_squared(r,p)}
+        if let p=point(frame,"right_elbow") {gain+=simd_distance_squared(r,p)-simd_distance_squared(l,p)}
+        return gain>span*span
+    }
+
     // Keep the raw observations available to calibration and diagnostics.
     // Relabel the whole chain on the local copy used to build the rig.
-    func assigned(_ pose:PairedPose.Solution?,phone:Bool)->Match {
+    func assigned(_ pose:PairedPose.Solution?,phone:Bool,partner:PoseFrame)->Match {
         guard let pose,let fit else {return self}
         let arms=pose.swapped(phone:phone,hips:false),legs=pose.swapped(phone:phone,hips:true)
-        guard arms || legs else {return self}
+        let wrists = !arms && !pose.swapped(phone:!phone,hips:false) && reversedWrists(partner)
+        guard arms || legs || wrists else {return self}
         var result=self,joints=fit.joints,raw=frame.joints,ends=frame.extremities
         func reverse(_ parts:[String]) {
             for part in parts {
@@ -45,6 +73,9 @@ private struct Match {
             ends.hands.swapAt(0,1)
             result.trunk?.shoulders.swapAt(0,1)
             result.trunk?.arm.swapAt(0,1)
+        } else if wrists {
+            reverse(["wrist"])
+            ends.hands.swapAt(0,1)
         }
         if legs {
             reverse(["hip","knee","ankle"])
@@ -1274,7 +1305,8 @@ final class Session:ObservableObject {
         let settings=PairSettings(plate:plate,trim:applied,otherTrim:phone.applied,
                                   head:headFactor,scapula:scapula)
         if let cached=pair.rendered,cached.settings==settings {return side ? cached.side:cached.main}
-        let a=pair.main.assigned(pair.pose,phone:false),b=pair.side.assigned(pair.pose,phone:true)
+        let a=pair.main.assigned(pair.pose,phone:false,partner:pair.side.frame)
+        let b=pair.side.assigned(pair.pose,phone:true,partner:pair.main.frame)
         let portrait=plate == .head || (pair.offset != nil && (a.fit != nil || b.fit != nil))
         let first=candidate(a,controls:self,pose:pair.pose,head:pair.head,portrait:portrait)
         let second=phone.candidate(b,controls:self,pose:pair.pose,

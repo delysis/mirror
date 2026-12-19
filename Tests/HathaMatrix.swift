@@ -79,15 +79,36 @@ extension HathaChecks {
 
     // Score the wrist on both display ticks and intervening phone exposures.
     // A returning wrist can contradict the transported depth while its
-    // elbow remains hidden in that camera. The last three trials cover
-    // the earlier motion that can put Half Lift on the wrong branch.
+    // elbow remains hidden in that camera. Keep checking after the
+    // elbow returns, when the prior can select the wrong wrist depth.
     private struct WristReturn {
         let window:ClosedRange<Int>
         let side:Int
         let position,velocity,step:Float
+        var arm:(angle:Float,position:Float,image:Float,speed:Float)?
 
         static func sample(_ seed:UInt64,_ noise:String?,_ course:String)->Self? {
             switch (seed,noise,course) {
+            case (57219831,"52731892","mac-center-phone-ultra13-r-stress"):
+                // Losing the elbow at 887 used to reverse the forearm at 892.
+                return Self(window:879...909,side:1,position:150,velocity:3400,step:115,
+                            arm:(70,310,60,14000))
+            case (4117315,"10912367","mac-center-phone-crop-r-field"):
+                // One contradictory measurement affected the following half second.
+                return Self(window:1818...1850,side:1,position:255,velocity:3200,step:140,
+                            arm:(45,255,105,17500))
+            case (219203,"394529","mac-center-phone-main26-l-stress"):
+                return Self(window:1593...1624,side:0,position:325,velocity:4200,step:140,
+                            arm:(70,325,125,17000))
+            case (218306,"482671","mac-1080-phone-main26-r-field"):
+                // Positive control. Ignoring the isolated wrist loses the
+                // hand completely through the middle of Downward Dog.
+                return Self(window:1555...1587,side:1,position:250,velocity:6000,step:205,
+                            arm:(50,250,85,25000))
+            case (2317029,"8930145","mac-center-phone-main26-r-stress"):
+                // A difficult lunge still has poor depth. Track its whole handoff.
+                return Self(window:410...459,side:1,position:480,velocity:5650,step:190,
+                            arm:(90,480,200,23000))
             case (217019,nil,"mac-center-phone-sensor-r-field"):
                 return Self(window:1734...1754,side:1,position:400,velocity:6200,step:190)
             case (217912,"984251","mac-center-phone-ultra13-l-stress"):
@@ -206,6 +227,31 @@ extension HathaChecks {
         result.validateWindow(91...98,joints,under:120,maxVelocityError:1900)
     }
 
+    // Broad torso, low phone cadence. Lose its shoulder reference and
+    // reverse its wrist labels while the Mac loses the reaching elbow.
+    private static let identityWindow=173...190
+    private static func identityTrial(_ seed:UInt64)->Trial {
+        Trial(path:.mid,build:.broad,outfit:.fitted,separation:101,yaw:-4,
+              pitch:V2(0,1),focal:V2(811,793),phoneFPS:14,macFPS:30,noise:0.54,
+              selfOcclusion:true,seed:seed,name:"wrist-identity",scan:.field,
+              phoneLead:0.022,salute:.axial,wristSwap:.phone,reachTowardMac:true)
+    }
+
+    private static func checkIdentity(_ result:Metrics,_ audit:LimbAudit,phoneFPS:Float) {
+        precondition(result.fit && result.linked && result.frames==240 && result.detached==0)
+        audit.validateArm(side:0,maxWristStep:100,maxForearmAngle:75,maxUpperAngle:60,
+                          bounds:(210,65))
+        let arm=["right_elbow","right_wrist"]
+        result.validateWindow(identityWindow,arm,under:210,maxVelocityError:2200)
+        // Reacquisition depends on which exposures fall in the gap.
+        // Keep the original 14 Hz regression tight and bound the rate sweep too.
+        if phoneFPS==14 {
+            result.validateWindow(204...215,arm,under:210,maxVelocityError:2800)
+        } else {
+            result.validateWindow(204...215,arm,under:320,maxVelocityError:7000)
+        }
+    }
+
     private static let axialWindow=45...236
     private static let axialLeads:[Float]=[0,6,7,8,14].map{$0/1000}
     private static let axialNames=["axial","axial-right","axial-mac-swap","axial-phone-swap"]
@@ -280,6 +326,7 @@ extension HathaChecks {
                          selfOcclusion:true,seed:seed,name:selected,scan:.field,
                          salute:selected=="salute" ? .ordinary:.drift)]
         }
+        if selected=="wrist-identity" {tests=[identityTrial(seed)]}
         if let selected,axialNames.contains(selected) {
             tests=[axialTrial(seed,selected)]
         }
@@ -305,6 +352,8 @@ extension HathaChecks {
             let window:ClosedRange<Int>?
             var region=LimbAudit.Region.legs
             switch (seed,noise,test.label) {
+            case _ where test.reachTowardMac:
+                window=identityWindow;region = .arms
             case _ where test.salute == .axial:
                 window=axialWindow;region = .arms
             case (_,_,"sleeve"):
@@ -379,6 +428,11 @@ extension HathaChecks {
             }
             if test.salute == .axial {
                 precondition(result.frames==240 || !result.fit)
+                if test.reachTowardMac,seed==243553499,test.phoneLead==base.phoneLead,
+                   [12,13,14,15,20,24,27,30].contains(test.phoneFPS) {
+                    guard let audit else {preconditionFailure("Missing identity audit")}
+                    checkIdentity(result,audit,phoneFPS:test.phoneFPS)
+                }
                 if seed==5197247,test.phoneFPS==24,axialLeads.contains(test.phoneLead),
                    test.wristSwap==nil || test.phoneLead==base.phoneLead {
                     guard let audit else {preconditionFailure("Missing axial reach audit")}
@@ -515,7 +569,10 @@ extension HathaChecks {
             // The recorded failure windows belong to their exact inputs.
             if let wrist,let audit {
                 if test.phoneLead==base.phoneLead {
-                    audit.validateArm(side:wrist.side,maxWristStep:wrist.step)
+                    audit.validateArm(side:wrist.side,maxWristStep:wrist.step,
+                                      maxForearmAngle:wrist.arm?.angle,maxUpperAngle:wrist.arm?.angle,
+                                      bounds:wrist.arm.map{($0.position,$0.image)},
+                                      maxWristVelocityError:wrist.arm?.speed)
                     let joint=wrist.side==0 ? "right_wrist":"left_wrist"
                     result.validateWindow(wrist.window,[joint],under:wrist.position,maxVelocityError:wrist.velocity)
                 }
@@ -590,6 +647,9 @@ extension HathaChecks {
                     result.validateWindow(audit.window,["right_elbow","right_wrist"],under:210,
                                           maxVelocityError:4500)
                     if only==nil {
+                        let identity=identityTrial(243553499)
+                        let loss=LimbAudit(window:identityWindow,region:.arms)
+                        checkIdentity(replay(identity,record:false,limbAudit:loss),loss,phoneFPS:identity.phoneFPS)
                         for name in axialNames {
                             var reach=axialTrial(5197247,name)
                             for lead in reach.wristSwap==nil ? axialLeads:[reach.phoneLead] {

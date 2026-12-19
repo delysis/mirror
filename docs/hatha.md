@@ -1181,3 +1181,7 @@ A stationary sleeve test caught a wrist jumping almost 20 cm after one camera lo
 ## Mirror 21.37 • Reaching toward the profile camera
 
 With one elbow hidden, the Mac could still see the wrist moving toward the phone. The [paired reach tests](hatha-v21.37.md) show the worst wrist jump falling from 184 to 86 mm across ten timing and direction combinations. Depth remains unreliable when the wrist labels swap, especially after both local forearms disappear.
+
+## Mirror 21.38 • Wrist depth and identity
+
+During a forward fold, one view could pull the other wrist estimate back toward the shoulder. A separate detector error traded the two wrists while both shoulders were hidden. The [occlusion and timing tests](hatha-v21.38.md) measure both failures, including the intervals when a missing camera reference prevents scoring a drawn wrist in 3D.

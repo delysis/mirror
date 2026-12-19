@@ -40,6 +40,7 @@ extension HathaChecks {
         var salute:Salute?
         enum WristSwap {case mac,phone}
         var wristSwap:WristSwap?
+        var reachTowardMac=false
         var holdAfter:Float?
         var label:String {name.isEmpty ? path.rawValue:name}
         // Sample two independent clocks. Sleeve and axial reaches draw
@@ -123,8 +124,8 @@ extension HathaChecks {
         private func axialReach(_ t:Float)->[P] {
             var body=mannequin(Pose("Standing",874,0,0,6),build:build)
             let i=separation>0 ? 0:1
-            let y=(yaw+separation)*rad
-            let pitchAngle=pitch.y*rad
+            let y=(reachTowardMac ? yaw:yaw+separation)*rad
+            let pitchAngle=(reachTowardMac ? pitch.x:pitch.y)*rad
             let along=P(-sin(y)*cos(pitchAngle),-sin(pitchAngle),-cos(y)*cos(pitchAngle))
             let down=P(-sin(y)*sin(pitchAngle),cos(pitchAngle),-cos(y)*sin(pitchAngle))
             func smooth(_ x:Float)->Float {
@@ -287,6 +288,10 @@ extension HathaChecks {
                     let amplitude=(1-cos((t-4)*1.8))*0.5
                     dx+=amplitude*17*sin(phase)/1280
                     dy+=amplitude*21*cos(phase)/720
+                }
+                if reachTowardMac,t>5.3 {
+                    let arm=separation>0 ? "right_":"left_"
+                    if key==arm+"elbow" || key==arm+"wrist" {hidden.remove(key)}
                 }
                 if axialLoss {
                     let profile=abs(lens.yaw)>Float.pi/4

@@ -1916,13 +1916,13 @@ extension Rig {
                 }
             }
             if hand,!swapped,!swappedShoulders,(oneChain || tip==nil),observedDistal.min()>0.5,
-               views.single != nil {
+               let single=views.single {
                 var depth=tip
                 if depth==nil,let old=motion?.prior.transforms,old[lower].active,old[upper].active {
                     depth=start+old[lower].camera(end,1)-old[upper].camera(root,1)
                 }
                 if let depth,
-                   let wrist=views.supportedWrist(name,elbow:joint,bend:bend,length:b,depth:depth),
+                   var wrist=views.supportedWrist(name,elbow:joint,bend:bend,length:b,depth:depth),
                    simd_distance(wrist,start)<1.20*(a+b) {
                     // A shared reference error in the local arm can put
                     // the elbow on the wrong side of a straight reach.
@@ -1931,6 +1931,21 @@ extension Rig {
                     // full forearm reversal. A carried depth alone tells
                     // us nothing about an error in the current elbow.
                     if let tip {
+                        // A wrist alone cannot reliably shorten the other
+                        // camera's reach. Keep that chain's image components
+                        // and project its prior depth onto the interval
+                        // between the two estimates.
+                        if views.confidence(name+"shoulder")[single.phone ? 1:0]<0.5,
+                           simd_distance_squared(wrist,start)<simd_distance_squared(tip,start) {
+                            let axis=single.phone ? CameraPoint(0,0,1):CameraPoint(views.s,0,views.c)
+                            let change=simd_dot(wrist-tip,axis)
+                            wrist=tip
+                            if let old=motion?.prior.transforms,old[upper].active,old[lower].active {
+                                let last=start+old[lower].camera(end,1)-old[upper].camera(root,1)
+                                let previous=simd_dot(last-tip,axis)
+                                wrist+=axis*clipped(previous,min(0,change),max(0,change))
+                            }
+                        }
                         let correction=wrist-tip
                         let span=simd_length(correction)/b
                         let weight=max(0,min(span,2-span))
