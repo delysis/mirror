@@ -315,6 +315,15 @@ fn validate(root: &Path, atlas: &Atlas) -> Result<(), String> {
     if pose.active() {
         return Err("Stale pose".into());
     }
+    // A front view puts the heart nearer the viewer, Back puts the
+    // posterior muscle layer nearer. Compare the actual atlas landmarks.
+    for plate in [0, 4] {
+        let pose = rig::static_pose(Vec2::splat(900.), plate, 1., 0., Vec2::ZERO);
+        let depth = |i: usize| pose[i].transform_point3(atlas.groups[i].pivot).z;
+        if (depth(9) < depth(2)) != (plate == 4) {
+            return Err("Front and back orientation".into());
+        }
+    }
     for plate in 0..10 {
         if !(0..rig::GROUPS).any(|i| rig::layer(plate, i).is_some()) {
             return Err("Empty view".into());
@@ -560,7 +569,10 @@ mod tests {
     fn toggles_and_mirror() {
         for plate in 0..10 {
             let t = rig::static_pose(Vec2::new(1920., 1080.), plate, 1., 0., Vec2::ZERO)[0];
-            assert!(t.transform_vector3(Vec3::X).x < 0.);
+            // Back rotates the atlas a half turn about the vertical axis.
+            let sign = if plate == 4 { 1. } else { -1. };
+            assert!(t.transform_vector3(Vec3::X).x * sign > 0.);
+            assert!(t.transform_vector3(Vec3::Y).z * sign < 0.);
             assert!(t.transform_vector3(Vec3::Z).y < 0.);
             assert!(rig::layer(plate, 1).is_some() || rig::layer(plate, 0).is_some());
         }

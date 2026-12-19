@@ -94,6 +94,12 @@ pub fn static_pose(window: Vec2, plate: usize, zoom: f32, yaw: f32, pan: Vec2) -
         3 => (1060., 835.),
         _ => (1195., 1140.),
     };
+    // Start the Back atlas facing away. Live poses always follow the camera.
+    let yaw = if plate == 4 {
+        yaw + std::f32::consts::PI
+    } else {
+        yaw
+    };
     let scale = window.y / height * zoom;
     let transform = Mat4::from_translation((window * 0.5 + pan).extend(0.))
         * Mat4::from_scale(Vec3::splat(scale))
