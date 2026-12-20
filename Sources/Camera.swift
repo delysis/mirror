@@ -23,6 +23,9 @@ struct ExtremityPose {
 struct CrowdPose {
     let id:Int
     let joints:[String:Landmark]
+    // Keep detections intact for association diagnostics. Only the fit
+    // may use the same measured endpoints with their labels exchanged.
+    var aligned:[String:Landmark]?=nil
     var partialMatch=false  // previously supported ID under a brief crop
 }
 
@@ -37,6 +40,7 @@ struct CrowdTracker {
     private struct Track {
         let id:Int
         let cues:[P?]
+        let direct:[P?]  // last measurement, before smoothing or filling gaps
         var seen:[Double]
         let span:Double
         let time,supported:Double
@@ -47,6 +51,8 @@ struct CrowdTracker {
         let joints:[String:Landmark]
         let center:P
         var cues:[P?]
+        var direct:[P?]
+        var aligned:[String:Landmark]?=nil
         let complete,weak:Bool
         let hasHips:Bool
         let span,priority:Double
@@ -90,7 +96,7 @@ struct CrowdTracker {
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
             // Keep the independently moving head cue last for weighting.
             let cues=[l,r,neck,point("left_hip"),point("right_hip"),point("root"),point("nose")]
-            observed.append(Candidate(joints:joints,center:center,cues:cues,complete:l != nil && r != nil,weak:weak,
+            observed.append(Candidate(joints:joints,center:center,cues:cues,direct:cues,complete:l != nil && r != nil,weak:weak,
                                       hasHips:hip != nil,span:span,priority:score))
         }
         observed.sort { a,b in
@@ -109,17 +115,49 @@ struct CrowdTracker {
 
         // Compare the same landmarks in both observations. A lone
         // shoulder jumping to the other side is not torso motion.
-        var edges=[(cost:Double,old:Int,new:Int,residual:P,motion:P,count:Double)]()
+        var edges=[(cost:Double,old:Int,new:Int,residual:P,motion:P,count:Double,cues:[P?])]()
         for (i,old) in tracks.enumerated() {
             let dt=time-old.time
             let horizon=min(dt,0.22)
             let predicted=old.velocity*horizon+old.lag
+            // When a pair was already narrowing before a gap, the unseen
+            // motion may have taken it through profile. Trust the new labels.
+            let narrowing=competing && dt>0.10 && [0,3].contains { k in
+                guard let a=old.direct[k],let b=old.direct[k+1],
+                      let p=old.cues[k],let q=old.cues[k+1] else {return false}
+                return simd_length(a-b)<0.92*simd_length(p-q)
+            }
             for (j,new) in observed.enumerated() {
                 let span=(old.span+new.span)*0.5
                 if new.weak && time-old.supported>0.35 {continue}
+                // A full-width pair reversing abruptly during a crossing
+                // suggests a detector label swap. A turn passes through
+                // profile. Compare consecutive measured axes here, since
+                // the smoothed cues can keep pointing the old way.
+                var cues=new.cues
+                if competing && dt<=0.40 && !narrowing {
+                    for row in [0,3] {
+                        guard let a=old.direct[row],let b=old.direct[row+1],
+                              let l=cues[row],let r=cues[row+1],
+                              time-min(old.seen[row],old.seen[row+1])<=Self.retention else {continue}
+                        let margin=span*(row==0 ? 0.50:0.30)
+                        let prior=a-b,now=l-r
+                        if min(simd_length_squared(prior),simd_length_squared(now))>margin*margin,
+                           simd_dot(prior,now) < -margin*margin {
+                            cues.swapAt(row,row+1)
+                        }
+                    }
+                    // A noisy first observation can itself be backwards.
+                    // Never split two clearly agreeing axes into a twist.
+                    if (cues[0] != new.cues[0]) != (cues[3] != new.cues[3]),
+                       let l=cues[0],let r=cues[1],let a=cues[3],let b=cues[4],
+                       simd_dot(l-r,a-b) < -0.10*span*span {
+                        cues=new.cues
+                    }
+                }
                 var count=0.0,error=0.0
                 var start=P.zero,end=P.zero,aa=0.0,bb=0.0
-                for (k,pair) in zip(old.cues,new.cues).enumerated() {
+                for (k,pair) in zip(old.cues,cues).enumerated() {
                     let (a,b)=pair
                     guard let a,let b else {continue}
                     guard time-old.seen[k]<=Self.geometryAge else {continue}
@@ -140,7 +178,10 @@ struct CrowdTracker {
                 if count>1 {
                     let u=aa-simd_length_squared(start)/count
                     let v=bb-simd_length_squared(end)/count
-                    if max(u,v)>minimum*minimum && min(u,v)<0.16*max(u,v) {continue}
+                    // With several common points a sudden size discontinuity
+                    // is stronger evidence of a new entrant than translation.
+                    let minRatio=competing && dt<0.10 && count>=5 ? 0.36:0.16
+                    if max(u,v)>minimum*minimum && min(u,v)<minRatio*max(u,v) {continue}
                 }
                 let squared=error/count
                 let limit=(new.weak ? 0.30:0.82+2*horizon)*span
@@ -150,7 +191,7 @@ struct CrowdTracker {
                 // carries more information than the predicted center.
                 let shape=max(0,squared-simd_length_squared(residual))
                 let cost=sqrt(squared+min(5,dt*20)*shape)/span
-                edges.append((cost+dt*0.35,i,j,residual,motion,count))
+                edges.append((cost+dt*0.35,i,j,residual,motion,count,cues))
             }
         }
         edges.sort {$0.cost<$1.cost}
@@ -181,6 +222,19 @@ struct CrowdTracker {
         for k in chosen {
             let edge=edges[k]
             var track=tracks[edge.old]
+            let raw=observed[edge.new].cues
+            if raw != edge.cues {
+                var fit=observed[edge.new].joints
+                for (row,part) in [(0,"shoulder"),(3,"hip")] where raw[row] != edge.cues[row] {
+                    let left="left_"+part,right="right_"+part
+                    let a=fit[left]
+                    fit[left]=fit[right]
+                    fit[right]=a
+                }
+                observed[edge.new].aligned=fit
+            }
+            observed[edge.new].direct=edge.cues
+            observed[edge.new].cues=edge.cues
             let dt=time-track.time
             if dt>0 {
                 // Average only the relative offsets. Translate the old cue
@@ -190,7 +244,8 @@ struct CrowdTracker {
                     let prior=time-track.seen[k]<=Self.geometryAge ? track.cues[k]:nil
                     if let b=observed[edge.new].cues[k] {
                         if let a=prior {observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep}
-                        track.seen[k]=time
+                        // A proposed correction cannot renew its own evidence.
+                        if raw[k]==edge.cues[k] {track.seen[k]=time}
                     } else if competing,k+1<track.cues.count,let a=prior {
                         // Preserve recently hidden torso offsets for association only.
                         // Never advance their timestamps or copy them into the output.
@@ -218,13 +273,13 @@ struct CrowdTracker {
             if poses.count==5 {break}
             let new=observed[j],old=matches[j]
             if new.weak && old==nil {continue}
-            let track=Track(id:old?.id ?? nextID,cues:new.cues,
+            let track=Track(id:old?.id ?? nextID,cues:new.cues,direct:new.direct,
                             seen:old?.seen ?? Array(repeating:time,count:new.cues.count),span:new.span,time:time,
                             supported:new.weak ? (old?.supported ?? time):time,
                             velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero)
             if old==nil {nextID+=1}
             active.append(track)
-            poses.append(CrowdPose(id:track.id,joints:new.joints,partialMatch:new.weak))
+            poses.append(CrowdPose(id:track.id,joints:new.joints,aligned:new.aligned,partialMatch:new.weak))
         }
         // Missing tracks can reclaim an ID but never supply stale joints.
         for (i,old) in tracks.enumerated() where active.count<5 && !used.contains(i) {
@@ -242,7 +297,7 @@ struct PoseFrame {
     let pixelBuffer: CVPixelBuffer
     let time: Double
     let personCount: Int
-    let joints: [String: Landmark]
+    var joints: [String: Landmark]
     var mask: CVPixelBuffer? = nil
     var face: FaceFit? = nil
     var head: HeadBox? = nil

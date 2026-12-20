@@ -23,12 +23,13 @@ private struct Actor {
 }
 private struct Trial {
     let count,seed,hz:Int
-    let turning,hiddenFaces:Bool
+    let turning,hiddenFaces,swaps:Bool
     let course:Course
     let width,height:Int
     let f,cameraHeight,pitch,roll:Double
     var draw:Draw
-    init(count:Int,seed:Int,hz:Int,course:Course,turning:Bool,hiddenFaces:Bool) {
+    init(count:Int,seed:Int,hz:Int,course:Course,turning:Bool,hiddenFaces:Bool,swaps:Bool) {
+        self.swaps=swaps
         self.hiddenFaces=hiddenFaces
         self.turning=turning
         self.count=count
@@ -156,6 +157,14 @@ private struct Trial {
         }
         if hiddenFaces && i%2==1 && abs(tick)<0.49 {
             for key in ["nose","left_eye","right_eye"] {j.removeValue(forKey:key)}
+        }
+        // Exchange body-side labels without moving either person.
+        if swaps && i==seed%count && abs(tick) < (0.5+Double(seed%4))/Double(hz) {
+            for key in ["shoulder","hip","elbow","eye","wrist","knee"] {
+                if (seed%3==0 && key=="hip") || (seed%3==1 && key=="shoulder") {continue}
+                let a="left_"+key,b="right_"+key
+                if let l=j[a],let r=j[b] { j[a]=r;j[b]=l }
+            }
         }
         return j
     }
@@ -301,9 +310,10 @@ func checkWeakCrowd() {
     static func main() {
         let trace=CommandLine.arguments.contains("--events")
         let hidden=CommandLine.arguments.contains("--hidden")
-        let turning=hidden || CommandLine.arguments.contains("--turns")
+        let swaps=CommandLine.arguments.contains("--swaps")
+        let turning=swaps || hidden || CommandLine.arguments.contains("--turns")
         let rates=hidden ? [14,24,39] : turning ? [16,27,35]:[13,23,47]
-        let seeds=hidden ? 191...202 : turning ? 101...112:37...48
+        let seeds=swaps ? 871...882 : hidden ? 191...202 : turning ? 101...112:37...48
         if CommandLine.arguments.contains("--check") {checkWeakCrowd()}
         print("mode,count,clips,damaged,visible,hidden,wrong,transfers,fragments,missed,primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,finalWrong,finalPriority,longestTransferMS,maxSubjectDistanceMM")
         var total=Score(),bySize=[Int:Score]()
@@ -313,7 +323,7 @@ func checkWeakCrowd() {
                 var score=Score()
                 for hz in rates {
                     for seed in seeds {
-                        var trial=Trial(count:n,seed:seed,hz:hz,course:mode,turning:turning,hiddenFaces:hidden)
+                        var trial=Trial(count:n,seed:seed,hz:hz,course:mode,turning:turning,hiddenFaces:hidden,swaps:swaps)
                         trial.run(&score,trace:trace)
                     }
                 }

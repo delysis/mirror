@@ -4,8 +4,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 # --group scores 3–5 subjects. --turns adds independent head and limb motion.
 # --hidden adds face occlusions and timing jitter on separate seeds.
+# --swaps reverses detector labels briefly near a crossing.
 mode=${1:-}
-case "$mode" in --group|--turns|--hidden) shift ;; esac
+case "$mode" in --group|--turns|--hidden|--swaps) shift ;; esac
 camera=${1:-"$root/Sources/Camera.swift"}
 out=$(mktemp -d "${TMPDIR:-/tmp}/mirror-crowd.XXXXXX")
 trap 'rm -rf "$out"' EXIT
@@ -16,7 +17,7 @@ trap 'rm -rf "$out"' EXIT
     sed -n '/^struct CrowdPose {/,/^struct CrowdTracker {/p' "$camera"
     sed -n '/^struct CrowdTracker {/,/^}$/ { /^struct CrowdTracker {/!p; }' "$camera"
 } > "$out/Association.swift"
-if [[ $mode == --group || $mode == --turns || $mode == --hidden ]]; then
+if [[ $mode == --group || $mode == --turns || $mode == --hidden || $mode == --swaps ]]; then
     swiftc -O -swift-version 5 "$root/Sources/Landmark.swift" "$out/Association.swift" \
         "$root/Tests/CrowdGroup.swift" -o "$out/check"
     if [[ $# -gt 0 ]]; then
@@ -24,6 +25,21 @@ if [[ $mode == --group || $mode == --turns || $mode == --hidden ]]; then
         exit 0
     fi
     "$out/check" "$mode" --check | tee "$out/score.csv"
+    if [[ $mode == --swaps ]]; then
+        awk -F, '
+            $2==0 && $1=="clean" {
+                clean=1
+                if ($3!=108 || $7 || $12) exit 1
+            }
+            $2==0 && $1=="total" {
+                total=1
+                if ($3!=1080 || $5<430000 || $7>3500 || $9>50 || $10 ||
+                    $12>650 || $14>45 || $17>90 || $18>18) exit 1
+            }
+            END {if (!total || !clean) exit 1}
+        ' "$out/score.csv"
+        exit 0
+    fi
     awk -F, -v moving="$mode" '
         BEGIN {turns=(moving=="--turns"); hidden=(moving=="--hidden")}
         $2==0 && $1=="clean" {clean=1; if ($7 || $12) exit 1}

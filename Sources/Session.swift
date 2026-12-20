@@ -211,7 +211,7 @@ private struct GuestTrack {
 
     mutating func update(_ person:CrowdPose,in raw:PoseFrame)->Match? {
         time=raw.time
-        let f=PoseFrame(pixelBuffer:raw.pixelBuffer,time:time,personCount:1,joints:person.joints,
+        let f=PoseFrame(pixelBuffer:raw.pixelBuffer,time:time,personCount:1,joints:person.aligned ?? person.joints,
                         optics:raw.optics)
         let fit=registration.update(joints:f.joints,people:1,width:f.width,height:f.height,time:time)
         let refined=personal.update(f,fit:fit)
@@ -1030,6 +1030,9 @@ final class Session:ObservableObject {
             desk=DeskShoulders()
         }
         var f=group || isPhone || dual || personal.progress != nil ? raw:desk.filtered(raw)
+        if let primary=f.crowd.first,primary.id==f.subjectID,let aligned=primary.aligned {
+            f.joints=aligned
+        }
         let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
         if f.personCount>1 {
             clearRock()
