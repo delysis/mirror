@@ -8,6 +8,8 @@ Windows needs a 64-bit PC with an OpenGL 3.3 driver and the Microsoft Visual C++
 
 Choose **Explore** or press **E**. This stops live capture and narration. Closing Explore leaves the camera off. **Tour** follows 24 structures in order. **Library** gives access to every target. Search by name, region, type or atlas ID. For example, try *left femur*, *ankle joint* or *soleus*. The body follows the same mirror convention as the rest of the application. Left and Right refer to the model’s own sides.
 
+Each structure opens at its teaching angle. Rotate it to explore another side. Your angle stays through all three cues until you switch structures or press **R** to restore the teaching angle.
+
 The gold surface is the selected anatomy. A joint is marked at its reference point, with the neighboring bone ends lit. **Whole** locates a structure on the full figure. **Isolate** removes the surrounding layers. Each written practice moves from locating the structure to sensing the area and then including it in the rest of the body. Step through at your own pace.
 
 | In Explore | Action |

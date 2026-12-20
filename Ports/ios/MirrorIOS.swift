@@ -92,6 +92,7 @@ private struct MirrorRoot: View {
     @Environment(\.scenePhase) private var phase
     @State private var renderer: Renderer?
     @State private var settings = false
+    @State private var studying = false
     @State private var yaw: Float = 0
     @State private var zoom: Float = 1
     @State private var center: Float = 0
@@ -135,6 +136,9 @@ private struct MirrorRoot: View {
         .foregroundStyle(ivory)
         .tint(mint)
         .background(ink.ignoresSafeArea())
+        .fullScreenCover(isPresented:$studying) {
+            if let renderer { StudyView(renderer:renderer) }
+        }
         .sheet(isPresented:$settings) { Preferences(s:s) }
         .onAppear { load() }
         .onChange(of:s.plate) { _,_ in resetAtlas() }
@@ -214,6 +218,11 @@ private struct MirrorRoot: View {
                      active:s.progress != nil || s.calibrated) { s.calibrate() }
                     .disabled(!s.hasFrame || s.held || s.fixed != nil || s.practice != nil)
             }
+            tool("Study","book.closed") {
+                if let practice = s.practice, !practice.paused { s.play() }
+                if s.running { s.stop() }
+                studying = true
+            }.disabled(renderer == nil)
             Menu {
                 ForEach(Chapter.allCases,id:\.self) { chapter in
                     Button(chapter.rawValue,systemImage:chapter.symbol) {

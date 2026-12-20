@@ -61,7 +61,7 @@ build() {
     plutil -insert DTPlatformName -string "$sdk" "$app/Info.plist"
     plutil -insert DTSDKName -string "$sdk$(xcrun --sdk "$sdk" --show-sdk-version)" "$app/Info.plist"
     plutil -convert binary1 "$app/Info.plist"
-    cp -c "$root"/Resources/{Anatomy.txt,Voice.txt,mesh.bin,parts.json} "$app/"
+    cp -c "$root"/Resources/{Anatomy.txt,Voice.txt,mesh.bin,parts.json,Focus.tsv} "$app/"
     cp -cR "$stage/Narration" "$app/"
     TMPDIR="$stage" xcrun -sdk "$sdk" swiftc -emit-executable -swift-version 5 -O -j "${JOBS:-3}" -module-name MirrorMobile \
         -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" -target "$target" \

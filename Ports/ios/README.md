@@ -2,6 +2,10 @@
 
 This is the standalone iOS application. The separate [Mirror Sensor](../../Companion) app remains available as a second camera for the Mac.
 
+## Study
+
+Tap the book to open the [camera-free anatomy practice](../../docs/study.md). The list opens the searchable library. Choose a structure, use the layers icon to isolate it, then drag to orbit or pinch to zoom. Use the speaker for optional system narration. Opening Study stops camera capture. Closing it leaves capture off.
+
 ## Build
 
 From an Apple silicon Mac with Xcode, its iOS SDK and Metal toolchain, and Python 3, run the following in `Ports/ios`.

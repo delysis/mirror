@@ -40,7 +40,7 @@ internal class FocusPanel(
     private val phaseStrip: HorizontalScrollView
     private val reading = ScrollView(context)
     private var solo = false
-    private var selected: Aspect? = Aspect.Front
+    private var selected: Aspect? = null
 
     init {
         count.setTextColor(MUTED)
@@ -49,7 +49,7 @@ internal class FocusPanel(
         header.addView(count, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         isolated = header.action("Solo", "Isolate the selected anatomy") {
             solo = !solo
-            show(reset = false)
+            show()
         }
         header.action("Library", "Search the anatomy library", ::library).tint(AQUA)
         header.action("×", "Leave anatomy study", close).textSize = 24f
@@ -82,7 +82,7 @@ internal class FocusPanel(
         stages = Guide.phases.mapIndexed { i, stage ->
             steps.action(stage, stage) {
                 guide.select(guide.index, guide.touring, i)
-                show(reset = false)
+                show()
             }.apply {
                 textSize = 14f
                 setPadding(context.dp(6), 0, context.dp(6), 0)
@@ -95,11 +95,10 @@ internal class FocusPanel(
     }
 
     private fun advance(offset: Int) {
-        val before = guide.index
-        if (guide.advance(offset)) show(before != guide.index) else if (offset > 0) close()
+        if (guide.advance(offset)) show() else if (offset > 0) close()
     }
 
-    fun show(reset: Boolean = true) {
+    fun show() {
         val target = guide.target
         heading.text = "${target.region}   ·   ${target.kind}"
         name.text = target.name
@@ -121,8 +120,10 @@ internal class FocusPanel(
         isolated.isSelected = solo
         isolated.tint(if (solo) GOLD else PAPER, if (solo) TEAL else 0)
         isolated.describe(if (solo) "Show nearby anatomy" else "Isolate the selection")
-        atlas.focus = FocusView(target, guide.phase, solo)
-        if (reset) angle(Aspect.Front) else render()
+        val view = FocusView(target, guide.phase, solo)
+        val initial = view.openingAngle(atlas.focus)
+        atlas.focus = view
+        if (initial != null) angle(initial) else render()
     }
 
     fun angle(view: Aspect) {

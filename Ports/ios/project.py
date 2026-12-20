@@ -62,7 +62,7 @@ for path in sorted((mobile / "Sources").glob("*.swift")):
 add(port / "MirrorIOS.swift", "sourcecode.swift", swift)
 add(port / "Colors.xcassets", "folder.assetcatalog", assets)
 add(root / "Companion/Assets.xcassets", "folder.assetcatalog", assets)
-for item in ("mesh.bin", "parts.json", "Voice.txt", "Anatomy.txt"):
+for item in ("mesh.bin", "parts.json", "Focus.tsv", "Voice.txt", "Anatomy.txt"):
     add(root / "Resources" / item, "file", assets)
 add(mobile / "Narration", "folder", assets)
 built = obj("PBXFileReference", explicitFileType="wrapper.application",

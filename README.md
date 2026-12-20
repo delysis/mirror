@@ -17,6 +17,10 @@ All five platforms include the offline anatomy atlas and guided practices. The c
 
 The new ports use a single camera. The Windows, Linux and Android previews use a lighter pose model with coarser joint tracking. The controls and tracking tests below describe the Mac app.
 
+## Study anatomy without a camera
+
+Press **I** on Mac, tap the book on iPhone or iPad, choose **Study** on Android, or press **E** on Windows. Follow a [24-stop guided practice](docs/study.md) or search 1,136 atlas targets, including 101 joint neighborhoods. Try the left knee, look at it from below, then isolate the meeting surfaces. Drag to orbit or choose one of six angles.
+
 ## Run on macOS
 
 Use macOS 14 or later with Xcode and its Metal toolchain installed.

@@ -267,6 +267,11 @@ final class Renderer {
     ]
     private let depthState: MTLDepthStencilState
     private let mesh:Atlas
+    // Study reads the same immutable position and index buffers as the live rig.
+    var studyGeometry:(MTLBuffer,MTLBuffer,[Range<Int>]) {
+        let ids=[0,1]+Array(10...21)+Array(24...130)
+        return (mesh.vertices,mesh.indices,ids.flatMap{mesh.parts[$0]})
+    }
     private let empty: MTLTexture
     private var cache: CVMetalTextureCache!
     private var layers=[MTLTexture]()

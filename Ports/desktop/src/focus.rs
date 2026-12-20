@@ -17,12 +17,13 @@ pub struct Item {
     pub center: Vec3,
     pub radius: f32,
     pub steps: [String; 3],
+    pub view: usize,
     terms: String,
 }
 
 impl Item {
     fn parse(line: &str, indices: usize, ids: &mut HashSet<String>) -> Option<Self> {
-        let f: [&str; 12] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
+        let f: [&str; 13] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
         let [
             id,
             region,
@@ -36,6 +37,7 @@ impl Item {
             locate,
             inhabit,
             integrate,
+            view,
         ] = f;
         if f.iter().any(|v| v.trim().is_empty()) || !ids.insert(id.into()) {
             return None;
@@ -69,6 +71,7 @@ impl Item {
             center,
             radius,
             steps: [locate.into(), inhabit.into(), integrate.into()],
+            view: ANGLES.iter().position(|&name| name == view)?,
             terms: format!("{region} {kind} {name} {id}").to_lowercase(),
         })
     }
@@ -85,7 +88,8 @@ pub struct Focus {
     pub row: usize,
     pub step: usize,
     pub angle: Option<usize>,
-    pub pitch: f32,
+    pitch: f32,
+    yaw: f32,
     pub solo: bool,
     pub whole: bool,
 }
@@ -94,7 +98,9 @@ impl Focus {
     pub fn load(root: &Path, indices: usize) -> Result<Self, String> {
         let data = std::fs::read_to_string(root.join("Focus.tsv")).map_err(|e| e.to_string())?;
         if data.lines().next()
-            != Some("id\tregion\tkind\tname\tranges\tx\ty\tz\tradius\tlocate\tinhabit\tintegrate")
+            != Some(
+                "id\tregion\tkind\tname\tranges\tx\ty\tz\tradius\tlocate\tinhabit\tintegrate\tview",
+            )
         {
             return Err("Invalid focus table".into());
         }
@@ -112,7 +118,6 @@ impl Focus {
         Ok(Self {
             items,
             visible: (0..TOUR).collect(),
-            angle: Some(0),
             ..Self::default()
         })
     }
@@ -179,6 +184,7 @@ impl Focus {
     }
 
     pub fn filter(&mut self) {
+        let previous = self.visible.get(self.row).copied();
         let query = self.query.to_lowercase();
         let n = if self.library { self.items.len() } else { TOUR };
         self.visible = self
@@ -189,12 +195,35 @@ impl Focus {
             .filter(|(_, i)| query.split_whitespace().all(|word| i.terms.contains(word)))
             .map(|(index, _)| index)
             .collect();
-        self.select(0);
+        self.choose(0, previous);
     }
 
     pub fn select(&mut self, row: usize) {
+        self.choose(row, self.visible.get(self.row).copied());
+    }
+
+    fn choose(&mut self, row: usize, previous: Option<usize>) {
         self.row = row.min(self.len().saturating_sub(1));
         self.step = 0;
+        // Filtered row zero can denote a new structure on each keystroke.
+        if self.visible.get(self.row).copied() != previous {
+            self.reset_angle();
+        }
+    }
+
+    pub fn reset_angle(&mut self) {
+        if let Some(&id) = self.visible.get(self.row) {
+            self.preset(self.items[id].view);
+        } else {
+            self.angle = None;
+        }
+    }
+
+    pub fn orbit(&mut self, delta: Vec2) {
+        self.angle = None;
+        self.yaw += delta.x;
+        let limit = std::f32::consts::FRAC_PI_2;
+        self.pitch = (self.pitch + delta.y).clamp(-limit, limit);
     }
 
     pub fn move_by(&mut self, delta: isize) {
@@ -217,7 +246,7 @@ impl Focus {
         }
     }
 
-    pub fn preset(&mut self, index: usize) -> f32 {
+    pub fn preset(&mut self, index: usize) {
         use std::f32::consts::{FRAC_PI_2, PI};
         self.angle = Some(index);
         // Atlas +X is anatomical left. Rotate it toward negative GL depth
@@ -227,12 +256,12 @@ impl Focus {
             5 => -FRAC_PI_2,
             _ => 0.,
         };
-        [0., -FRAC_PI_2, PI, FRAC_PI_2, 0., 0.][index]
+        self.yaw = [0., -FRAC_PI_2, PI, FRAC_PI_2, 0., 0.][index];
     }
 
     // Center the same reference point between the heading and the practice score
     // at every angle. Fitting a sphere keeps long structures in frame during orbit.
-    pub fn transform(&self, size: Vec2, dpi: f32, zoom: f32, yaw: f32, pan: Vec2) -> Option<Mat4> {
+    pub fn transform(&self, size: Vec2, dpi: f32, zoom: f32, pan: Vec2) -> Option<Mat4> {
         let target = self.current()?;
         let view = size - Vec2::new(SIDEBAR + 40., 219.) * dpi;
         let anchor = size * 0.5 + Vec2::new(SIDEBAR * 0.5, -3.) * dpi;
@@ -249,7 +278,7 @@ impl Focus {
             Mat4::from_translation((anchor + pan).extend(0.))
                 * Mat4::from_scale(Vec3::splat(scale))
                 * Mat4::from_rotation_x(self.pitch)
-                * rig::orient(yaw)
+                * rig::orient(self.yaw)
                 * Mat4::from_translation(-center),
         )
     }
@@ -260,9 +289,12 @@ mod tests {
     use super::*;
     #[test]
     fn reject_partial_faces_offsets_and_unknown_positions() {
-        let row = "k\tHead\tBone\tSkull\t0:3,6:6\t3\t-2\t400\t32\tone\ttwo\tthree";
+        let row = "k\tHead\tBone\tSkull\t0:3,6:6\t3\t-2\t400\t32\tone\ttwo\tthree\tLeft";
         let mut ids = HashSet::new();
-        assert!(Item::parse(row, 12, &mut ids).is_some());
+        assert_eq!(Item::parse(row, 12, &mut ids).unwrap().view, 1);
+        for bad in ["", "left", "Side", "Front\tRight"] {
+            assert!(Item::parse(&row.replace("Left", bad), 12, &mut HashSet::new()).is_none());
+        }
         assert!(Item::parse(row, 12, &mut ids).is_none());
         for broken in [
             "1:3",

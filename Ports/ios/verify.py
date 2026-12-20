@@ -47,7 +47,7 @@ def verify(archive, root):
             path.chmod(item.external_attr >> 16 & 0o777)
         app = Path(tmp, bundle)
         plist = plistlib.loads((app / "Info.plist").read_bytes())
-        allowed = {"Assets.car", "Info.plist", "parts.json", "mesh.bin", "Anatomy.txt",
+        allowed = {"Assets.car", "Info.plist", "parts.json", "Focus.tsv", "mesh.bin", "Anatomy.txt",
                    "Voice.txt", "Mirror.metallib", "Narration", "TransparencyMirror", "_CodeSignature"}
         require(all(entry.name in allowed or (entry.name.startswith("AppIcon") and
                     entry.suffix == ".png") for entry in app.iterdir()), "Unexpected payload")
@@ -80,9 +80,9 @@ def verify(archive, root):
         shader = (app / "Mirror.metallib").read_bytes()
         require(shader.startswith(b"MTLB"), "Invalid shader library")
         for entry in (b"project", b"storeSurface", b"canvas", b"composite",
-                      b"heartLight", b"checkVertex", b"checkInk"):
+                      b"studyProject", b"studyLight", b"heartLight", b"checkVertex", b"checkInk"):
             require(entry in shader, str(entry))
-        for name in ("mesh.bin", "parts.json", "Anatomy.txt", "Voice.txt"):
+        for name in ("mesh.bin", "parts.json", "Focus.tsv", "Anatomy.txt", "Voice.txt"):
             require(digest(root / "Resources" / name) == digest(app / name), name)
         mesh = app / "mesh.bin"
         with mesh.open("rb") as data:

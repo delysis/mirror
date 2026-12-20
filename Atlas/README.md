@@ -11,6 +11,12 @@ sources/pack sources sources sources/mesh.bin > sources/groups.txt
 
 The first directory contains the 4.0 PART-OF catalog and OBJ directory. The second contains the 4.0 IS-A and 3.0 OBJ directories and the OpenEar PLY directory. These can be the same folder. The Rust compiler embeds `manifest.tsv` and `layers.tsv` as build inputs. The former specifies each retained instance and its source file. The latter specifies names, parent indices and reference pivots. The packer writes the JSON beside the binary. The manifest selects 690 PART-OF surfaces, 280 IS-A surfaces, 59 surfaces from 3.0 and six middle-ear bones from three OpenEar surfaces.
 
+## Individual structures
+
+The packer records one contiguous index run per source surface in `surfaces.tsv`. Its 1,035 entries cover every triangle of the live atlas in order. The live layer boundaries stay intact. Rebuilding also runs `focus.py` to join these ranges, reference pivots and the 24 edited stops in `tour.tsv` into `Resources/Focus.tsv`. All four native clients read the same catalog.
+
+Run `python3 Atlas/focus.py --check` from the repository root to compare the generated catalog with the bundled file without downloading geometry. Run it without `--check` to regenerate. Each range contains a start and a count in 32-bit indices. Positions and radii are in millimetres. Joint targets reuse bone ranges and limit illumination to the neighborhood of the center. Their centers are approximations on this atlas. See [Study](../docs/study.md) for limitations.
+
 ## Data layout
 
 The 56,850,576-byte file is little-endian. It starts with two unsigned 32-bit integers giving the vertex count (1,423,273) and index count (8,519,550). There are 2,839,850 triangles.

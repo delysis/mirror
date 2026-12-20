@@ -659,6 +659,7 @@ struct MirrorInterface:View {
     @State private var quiet=false
     @State private var glow=false
     @State private var sensors=false
+    @State private var studying=false
     private var practiceTools:some View {
         HStack(spacing:2) {
             RadianceDial(s:s)
@@ -688,6 +689,12 @@ struct MirrorInterface:View {
             }.help(s.statusHelp)
             Tool("info.circle","Anatomy and narration credits") {source.toggle()}
                 .popover(isPresented:$source,arrowEdge:.bottom) {credits}
+            Tool("book.closed","Study • Anatomy and guided attention • I") {
+                if let p=s.practice,!p.paused {s.play()}
+                if s.running {s.stop()}
+                studying=true
+            }.keyboardShortcut("i",modifiers:[])
+             .sheet(isPresented:$studying) { StudyView(renderer:renderer).frame(minWidth:695,idealWidth:900,minHeight:465,idealHeight:625) }
             Spacer(minLength:12)
             if s.state == .denied {
                 Tool("gearshape","Camera privacy settings"){s.cameraSettings()}

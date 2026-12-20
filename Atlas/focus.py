@@ -116,9 +116,12 @@ for key,area,name,a,b,point,radius in [
 
 # The ordered spine of the practice. The names and cut points come from the same atlas as free study.
 tour={}
+views={}
 for r in table('tour.tsv'):
     key=r['id']
     assert key in objects and key not in tour,key
+    assert r['view'] in ('Front','Left','Back','Right','Above','Below')
+    views[key]=r['view']
     tour[key]=[r[k] for k in ('locate','inhabit','integrate')]
 assert len(tour)==24
 anchors={
@@ -210,13 +213,25 @@ def cues(key):
     return [locate,feel,back]
 counts=Counter(o[2] for o in objects.values())
 numbers=Counter()
-out=['id\tregion\tkind\tname\tranges\tx\ty\tz\tradius\tlocate\tinhabit\tintegrate']
+out=['id\tregion\tkind\tname\tranges\tx\ty\tz\tradius\tlocate\tinhabit\tintegrate\tview']
 for key in [*tour,*sorted(objects.keys()-tour.keys(),key=lambda k:(objects[k][:3],k))]:
     area,cat,name,runs,p,r=objects[key]
     if counts[name]>1:
         numbers[name]+=1
         name=f"{name} · {numbers[name]}/{counts[name]}"
-    line=[key,area,cat,name,runs,*[f'{v:.3f}' for v in (*p,r)],*(tour[key] if key in tour else cues(key))]
+    # A first view for the library, independent of later manual orbit.
+    view = 'Front'
+    if area=='Back' or 'scapula' in name.lower() or key.startswith('Jsi'):
+        view = 'Back'
+    elif area=='Feet':
+        view = 'Above' if 'plantar' not in name.lower() else 'Below'
+    elif key.startswith('Jtm') or 'masseter' in name.lower() or 'gluteus medius' in name.lower():
+        view = 'Left' if p[0]>0 else 'Right'
+    elif key=='Joc':
+        view = 'Below'
+    elif area=='Neck' and cat in ('Bone','Joint'):
+        view = 'Left'
+    line=[key,area,cat,name,runs,*[f'{v:.3f}' for v in (*p,r)],*(tour[key] if key in tour else cues(key)),views.get(key,view)]
     assert all(s and s.strip()==s and '\t' not in s and '\n' not in s for s in line),line
     out.append('\t'.join(line))
 result=('\n'.join(out)+'\n').encode()

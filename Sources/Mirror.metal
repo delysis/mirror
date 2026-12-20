@@ -849,3 +849,55 @@ fragment float4 checkInk(CheckLine in [[stage_in]]) {
     base=mix(base,honey,1.-smoothstep(.46,1.4,ring));
     return float4(mix(base,aqua,1.-smoothstep(1.6,2.55,d)),a);
 }
+
+// Study uses the original, unposed atlas. Keep depth within each layer, but
+// allow the highlighted object to be seen through overlying bones.
+struct StudyCamera {
+    float4 centerRadius;
+    float4 angles;    // yaw, pitch, x and y clip scales
+    float4 flags;     // highlight, crop radius for joint neighborhood, stage, unused
+};
+struct StudyOut {
+    float4 pos [[position]];
+    float3 normal;
+    float3 local;
+};
+vertex StudyOut studyProject(uint i [[vertex_id]], device const Vertex *v [[buffer(0)]],
+                             constant StudyCamera &cam [[buffer(1)]]) {
+    float3 local=(float3(v[i].p.xyz)/16.0-cam.centerRadius.xyz)/cam.centerRadius.w;
+    float a=cam.angles.x, b=cam.angles.y;
+    // Match the live mirror. Positive anatomical X appears on screen left from the front.
+    float3 right=float3(cos(a),sin(a),0);
+    float3 depth=float3(-sin(a),cos(a),0);
+    float3 up=float3(0,0,1)*cos(b)+depth*sin(b);
+    depth=cross(up,right);
+    float3 p=float3(-dot(local,right),dot(local,up),dot(local,depth));
+    float3 n=float3(v[i].normal.xyz)/32767.0;
+    StudyOut out;
+    out.pos=float4(p.xy*cam.angles.zw,0.74-0.48*cam.flags.x+0.22*p.z*rsqrt(4.0+p.z*p.z),1);
+    out.normal=float3(-dot(n,right),dot(n,up),-dot(n,depth));
+    out.local=p;
+    return out;
+}
+fragment float4 studyLight(StudyOut in [[stage_in]], constant StudyCamera &cam [[buffer(1)]]) {
+    float distance=length(in.local);
+    float3 n=normalize(in.normal+float3(0,0,1e-6));
+    float edge=pow(1.0-saturate(abs(n.z)),2.4);
+    float diffuse=saturate(dot(n,normalize(float3(-.42,.62,.7))))*.72+.24;
+    float3 rgb;
+    if(cam.flags.x>0.5) {
+        float focus=cam.flags.y>0 ? 1.0-smoothstep(0.46,1.14,distance) : 1.0;
+        float3 ivory=mix(float3(.52,.235,.047),float3(1.0,.864,.565),diffuse);
+        float sheen=pow(saturate(dot(n,normalize(float3(-.21,.36,1)))),18.0);
+        rgb=mix(float3(.21,.32,.35)*diffuse,ivory+.18*sheen+float3(.3,.25,.15)*edge,focus);
+        if(cam.flags.y>0 && distance>1.18) discard_fragment();
+    } else {
+        rgb=(float3(.24,.36,.40)*diffuse+float3(.11,.23,.22)*edge);
+        if(cam.flags.z<.5) {
+            // In a superior view of the foot the skull must not cover the ankle.
+            if(distance>cam.flags.w) discard_fragment();
+            rgb*=1.0-smoothstep(cam.flags.w*.68,cam.flags.w,distance);
+        }
+    }
+    return float4(rgb,1);
+}

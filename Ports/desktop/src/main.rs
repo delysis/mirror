@@ -64,7 +64,7 @@ impl Viewer {
         self.yaw = 0.;
         self.pan = Vec2::ZERO;
         self.fit = Fit::default();
-        self.focus.preset(0);
+        self.focus.reset_angle();
         self.focus.whole = false;
     }
     fn stop(&mut self) {
@@ -99,7 +99,7 @@ impl Viewer {
                 self.focus.open = !self.focus.open;
             }
             Action::Angle(i) => {
-                self.yaw = self.focus.preset(i);
+                self.focus.preset(i);
                 self.pan = Vec2::ZERO;
             }
             Action::Whole => {
@@ -118,7 +118,9 @@ impl Viewer {
             }
             Action::Browse(library) => {
                 self.focus.browse(library);
-                self.align();
+                self.pan = Vec2::ZERO;
+                self.zoom = 1.;
+                self.focus.whole = false;
             }
             Action::Search | Action::Clear => {
                 if !self.focus.library {
@@ -238,7 +240,7 @@ impl Viewer {
         if self.focus.open {
             return self
                 .focus
-                .transform(size, dpi, self.zoom, self.yaw, self.pan)
+                .transform(size, dpi, self.zoom, self.pan)
                 .map(|t| [t; rig::GROUPS]);
         }
         if self.camera.is_some() {
@@ -562,11 +564,10 @@ fn run() -> Result<(), String> {
                         SDL_EVENT_MOUSE_MOTION if drag != 0 => {
                             let v = Vec2::new(e.motion.xrel, e.motion.yrel);
                             if drag == 1 && state.camera.is_none() {
-                                state.yaw += v.x * 0.009;
                                 if state.focus.open {
-                                    state.focus.angle = None;
-                                    state.focus.pitch =
-                                        (state.focus.pitch + v.y * 0.009).clamp(-1.571, 1.571);
+                                    state.focus.orbit(v * 0.009);
+                                } else {
+                                    state.yaw += v.x * 0.009;
                                 }
                             } else {
                                 state.pan += v * px
@@ -615,7 +616,14 @@ fn run() -> Result<(), String> {
             } else {
                 [0, 2, 3, 7][row]
             }))?;
-            state.act(Action::Angle(id % views))?;
+            let view = state.focus.current().ok_or("Missing smoke target")?.view;
+            if id.is_multiple_of(views) {
+                if state.focus.angle != Some(view) {
+                    return Err(format!("Wrong teaching angle for row {row}"));
+                }
+            } else {
+                state.act(Action::Angle((view + id) % views))?;
+            }
             state.focus.solo = library_smoke || !id.is_multiple_of(views);
         }
         let running = state.camera.is_some();
@@ -796,16 +804,17 @@ mod tests {
         let expected = Vec2::new(1122., 514.);
         for row in 0..viewer.focus.len() {
             viewer.act(Action::Select(row)).unwrap();
+            assert_eq!(
+                viewer.focus.angle,
+                Some(viewer.focus.current().unwrap().view)
+            );
             for (i, near) in [-Vec3::Y, Vec3::X, Vec3::Y, -Vec3::X, Vec3::Z, -Vec3::Z]
                 .into_iter()
                 .enumerate()
             {
                 viewer.act(Action::Angle(i)).unwrap();
                 let center = viewer.focus.current().unwrap().center;
-                let transform = viewer
-                    .focus
-                    .transform(size, dpi, 1., viewer.yaw, viewer.pan)
-                    .unwrap();
+                let transform = viewer.focus.transform(size, dpi, 1., viewer.pan).unwrap();
                 assert!(transform.transform_vector3(near).z < 0.);
                 assert!(
                     transform
@@ -822,6 +831,41 @@ mod tests {
         assert_eq!(key(SDLK_C, true), None);
         viewer.act(key(SDLK_ESCAPE, true).unwrap()).unwrap();
         assert!(!viewer.focus.open && viewer.camera.is_none() && viewer.model.is_none());
+    }
+
+    #[test]
+    fn teaching_angle_follows_the_structure_and_keeps_manual_orbit_between_cues() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let mut viewer = Viewer::new(root.clone());
+        viewer.focus = Focus::load(&root, usize::MAX).unwrap();
+        viewer.act(Action::Explore).unwrap();
+        assert_eq!(viewer.focus.angle, Some(3)); // Right calcaneus
+        viewer.act(Action::Select(11)).unwrap();
+        assert_eq!(viewer.focus.angle, Some(5)); // Diaphragm, below
+        viewer.act(Action::Angle(1)).unwrap();
+        viewer.act(Action::Next).unwrap();
+        assert_eq!(viewer.focus.angle, Some(1));
+        viewer.focus.orbit(Vec2::new(0.2, 0.1));
+        viewer.act(Action::Next).unwrap();
+        assert_eq!(viewer.focus.angle, None);
+        viewer.act(Action::Next).unwrap();
+        assert_eq!(viewer.focus.angle, Some(0)); // Sternum, front
+        viewer.act(Action::Prev).unwrap();
+        assert_eq!(viewer.focus.angle, Some(5));
+        viewer.act(Action::Search).unwrap();
+        viewer.focus.query = "left scapula".into();
+        viewer.focus.filter();
+        assert_eq!(viewer.focus.angle, Some(2));
+        viewer.act(Action::Angle(4)).unwrap();
+        viewer.focus.query.push(' ');
+        viewer.focus.filter();
+        assert_eq!(viewer.focus.angle, Some(4));
+        viewer.act(Action::Reset).unwrap();
+        assert_eq!(viewer.focus.angle, Some(2));
+        viewer.act(Action::Angle(0)).unwrap();
+        viewer.act(Action::Explore).unwrap();
+        viewer.act(Action::Explore).unwrap();
+        assert_eq!(viewer.focus.angle, Some(2));
     }
 
     #[test]

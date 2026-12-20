@@ -7,7 +7,7 @@ bin="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$bin" "$res"
 cp Info.plist "$app/Contents/"
-cp Resources/{Mirror.icns,mesh.bin,parts.json,Anatomy.txt,Voice.txt} "$res/"
+cp Resources/{Mirror.icns,mesh.bin,parts.json,Focus.tsv,Anatomy.txt,Voice.txt} "$res/"
 voice=$(mktemp -d "$build/voice.XXXXXXXX")
 trap 'rm -rf "$voice"' EXIT
 ./scripts/voice.sh "${MIRROR_VOICE_DIR:-Resources/Alba}" "$voice"

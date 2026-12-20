@@ -5,7 +5,18 @@ import kotlin.math.abs
 
 fun main(args: Array<String>) {
     val root = File(args.single())
-    val targets = FocusTarget.read(File(root, "Focus.tsv").inputStream())
+    val catalog = File(root, "Focus.tsv")
+    val targets = FocusTarget.read(catalog.inputStream())
+    val (header, first) = catalog.useLines { it.take(2).toList() }
+    val fields = first.split('\t')
+    check(targets.first().prompts == fields.subList(9, 12))
+    check(targets.single { it.name == "Diaphragm" }.teachingAngle == Aspect.Below)
+    check(targets.single { it.name == "Left scapula" }.teachingAngle == Aspect.Back)
+    check(targets.map { it.teachingAngle }.toSet() == Aspect.entries.toSet())
+    for (bad in listOf(first.substringBeforeLast('\t'), first.substringBeforeLast('\t') + "\tfront")) {
+        val error = runCatching { FocusTarget.read("$header\n$bad".byteInputStream()) }.exceptionOrNull()
+        check(error is IllegalArgumentException)
+    }
     val guide = Guide(targets)
     val mesh = File(root, "mesh.bin").inputStream().use { input ->
         val header = java.nio.ByteBuffer.wrap(input.readNBytes(8)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -28,6 +39,7 @@ fun main(args: Array<String>) {
     check(seen.size == Guide.TOUR * 3 && guide.index == 23 && guide.phase == 2)
     repeat(seen.size - 1) { check(guide.advance(-1)) }
     check(guide.phase == 0 && guide.index == 0 && guide.touring)
+    var previous: FocusView? = null
     for ((index, target) in targets.withIndex()) {
         guide.select(index, false)
         check(guide.target === target && guide.phase == 0 && !guide.touring)
@@ -36,11 +48,17 @@ fun main(args: Array<String>) {
             check(target.indices[k] in 0 until mesh)
             check(target.indices[k + 1] <= mesh - target.indices[k])
         }
-        val sizes = List(3) { phase -> FocusView(target, phase, false).fit(320, 480) }
+        val sizes = List(3) { phase ->
+            val view = FocusView(target, phase, false)
+            check(view.openingAngle(previous) == if (phase == 0) target.teachingAngle else null)
+            check(FocusView(target, phase, true).openingAngle(view) == null)
+            previous = view
+            view.fit(320, 480)
+        }
         check(sizes[1] > sizes[0] && sizes[0] > sizes[2] && sizes[2] > 0f)
         check(abs(sizes[1] * target.radius * 2 / 320 - 0.84034f) < .001f)
     }
     check(guide.advance(1) && guide.advance(1) && !guide.advance(1))
     check(Aspect.entries.size == 6)
-    println("PASS   Kotlin search, filters, ${seen.size} tour steps, ${targets.size} focus targets, mesh ranges and framing")
+    println("PASS   Kotlin search, filters, ${seen.size} tour steps, ${targets.size} focus targets, teaching angles, orbit retention, mesh ranges and framing")
 }

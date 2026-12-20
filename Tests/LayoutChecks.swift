@@ -110,6 +110,7 @@ import Vision
         let out=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         try checkSweep(out)
         let renderer=try Renderer(resources:out)
+        try StudyChecks.check(renderer,resources:out,out:out)
         let s=Session()
         let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
         for (w,h,tag) in tests {

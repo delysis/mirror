@@ -289,11 +289,15 @@ internal class MirrorActivity : Activity(), Video.Listener {
                 val dx = (x - lastX) / v.width
                 val dy = (y - lastY) / v.height
                 if (n == 1 && atlas.video == null) {
-                    atlas.angle -= dx * 4.7f
                     if (studying) {
                         panel.orbit()
+                        // Study mirrors the atlas, so a positive yaw follows a rightward drag.
+                        atlas.angle += dx * 4.7f
                         atlas.pitch = (atlas.pitch + dy * 3.2f).coerceIn(-1.570797f, 1.570797f)
-                    } else atlas.panY = (atlas.panY + dy).coerceIn(-2f, 2f)
+                    } else {
+                        atlas.angle -= dx * 4.7f
+                        atlas.panY = (atlas.panY + dy).coerceIn(-2f, 2f)
+                    }
                 } else {
                     atlas.panX = (atlas.panX + dx).coerceIn(-2f, 2f)
                     atlas.panY = (atlas.panY + dy).coerceIn(-2f, 2f)

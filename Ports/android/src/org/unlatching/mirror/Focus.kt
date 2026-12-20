@@ -15,7 +15,8 @@ internal class FocusTarget private constructor(
     @JvmField val y: Float,
     @JvmField val z: Float,
     @JvmField val radius: Float,
-    val prompts: List<String>
+    val prompts: List<String>,
+    val teachingAngle: Aspect
 ) {
     @JvmField val joint = kind == "Joint"
     private val terms = normalized("$name $region $kind")
@@ -30,10 +31,13 @@ internal class FocusTarget private constructor(
 
         fun words(text: String): List<String> = normalized(text).split(separators).filter { it.isNotEmpty() }
 
-        fun read(input: java.io.InputStream): List<FocusTarget> = input.bufferedReader().useLines { lines ->
-            lines.drop(1).filter { it.isNotBlank() }.map { line ->
+        private const val HEADER = "id\tregion\tkind\tname\tranges\tx\ty\tz\tradius\tlocate\tinhabit\tintegrate\tview"
+
+        fun read(input: java.io.InputStream): List<FocusTarget> = input.bufferedReader().use { reader ->
+            require(reader.readLine() == HEADER) { "Unexpected focus columns" }
+            reader.lineSequence().filter { it.isNotBlank() }.map { line ->
                 val c = line.split('\t')
-                require(c.size == 12 && c.none { it.isBlank() }) { "Incomplete focus row ${c.first()}" }
+                require(c.size == 13 && c.none { it.isBlank() }) { "Incomplete focus row ${c.first()}" }
                 val runs = c[4].split(',').flatMap { token ->
                     val pair = token.split(':').map { it.toInt() }
                     require(pair.size == 2 && pair[0] >= 0 && pair[1] > 0 && pair.all { it % 3 == 0 })
@@ -42,7 +46,7 @@ internal class FocusTarget private constructor(
                 val position = c.subList(5, 9).map { it.toFloat() }
                 require(position.all { it.isFinite() } && position[3] > 0)
                 FocusTarget(c[0], c[1], c[2], c[3], runs,
-                    position[0], position[1], position[2], position[3], c.takeLast(3))
+                    position[0], position[1], position[2], position[3], c.subList(9, 12), Aspect.valueOf(c[12]))
             }.toList()
         }
     }
@@ -63,6 +67,10 @@ internal class FocusView(
     }
 
     fun fit(width: Int, height: Int): Float = minOf(width, height) / (target.radius * framing)
+
+    // Keep the user's orbit across prompts, Solo, and reselecting the same structure.
+    fun openingAngle(previous: FocusView?): Aspect? =
+        if (previous?.target === target) null else target.teachingAngle
 }
 
 internal enum class Aspect(val yaw: Float, val pitch: Float = 0f) {

@@ -8,7 +8,7 @@ Tap **Study** for the guided tour of 24 locations. Study stops capture if the ca
 
 **Library** searches 1,136 targets, including bones, muscles and 101 joint neighborhoods. Filter by region or search words together, such as `right psoas`. Tap a match to open that location with its own three prompts. Arrows then continue through the library. The joint marker identifies the approximate center on the reference body. It makes no claim about a person's measured joint position.
 
-Choose **Front**, **Left**, **Back**, **Right**, **Above** or **Below** along the angle row. Drag to orbit freely. Pinch to zoom, pan with two fingers and double tap to recenter. **Solo** hides neighboring structures. Close with **×**.
+Each location opens at its own teaching angle. Choose **Front**, **Left**, **Back**, **Right**, **Above** or **Below** along the angle row, or drag to orbit freely. Your angle carries through all three prompts for that location. Pinch to zoom, pan with two fingers and double tap to recenter in **Front**. **Solo** hides neighboring structures. Close with **×**.
 
 The study index comes from `Resources/Focus.tsv`. Selection draws the referenced index runs from `mesh.bin` in gold over a muted neighborhood, with separate depth for the selection. A spherical falloff limits joint highlights to the ends of the participating bones. Orbit, scale and the joint marker share a pivot in atlas millimetres.
 
