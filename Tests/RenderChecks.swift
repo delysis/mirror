@@ -126,6 +126,25 @@ import ImageIO
             precondition(resolved.count==1 && resolved.first?.joints==distant)
             isolated = CrowdTracker()
         }
+        // A noisy extra chart must neither create a second rig nor
+        // replace the usable eyes. Run through the real group fit.
+        let echo=duplicate.mapValues {Landmark(x:$0.x+0.45/Double(w),y:$0.y,confidence:$0.confidence)}
+        let repeated=Session()
+        repeated.transition(.live)
+        for i in 0..<18 {
+            let t=Double(i+1)/25
+            let charts=i%2==0 ? [echo,distant]:[distant,echo]
+            let resolved=isolated.update(charts,width:w,height:h,time:t)
+            precondition(resolved.count==1 && resolved[0].joints==distant)
+            var frame=PoseFrame(pixelBuffer:image,time:t,personCount:1,joints:resolved[0].joints)
+            frame.crowd=resolved
+            frame.subjectID=resolved[0].id
+            repeated.accept(frame)
+            let view=repeated.exposure
+            precondition(view.others.isEmpty && view.rig.map {abs(center($0)-0.29)<0.005}==true)
+        }
+        repeated.transition(.off)
+        print("PASS one fitted rig through repeated distant detections")
         // A replacement appears near the same neck location beyond
         // prediction range. A proportionate return keeps the prior ID.
         for replacement in [false,true] {

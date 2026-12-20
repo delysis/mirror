@@ -46,6 +46,7 @@ struct CrowdTracker {
         var seen:[Double]
         let span:Double
         let time,supported:Double
+        let separated:Double? // last observation away from competing centers
         var velocity=P.zero
         var lag=P.zero
         var arms:ArmHistory?
@@ -96,18 +97,88 @@ struct CrowdTracker {
         var direct:[P?]
         var aligned:[String:Landmark]?=nil
         var recoveredAfter:Double=0
+        var separated=false
         let complete,weak:Bool
         let hasHips:Bool
         let span,priority:Double
 
         // Confidence may change when a crop repeats the same detection.
         // Keep one whole observation. Never construct a hybrid skeleton.
-        func contains(_ key:String,_ point:Landmark)->Bool {
-            guard let other=joints[key] else {return false}
-            return other.x==point.x && other.y==point.y
-        }
         func covers(_ other:Candidate)->Bool {
-            joints.count>=other.joints.count && other.joints.allSatisfy { contains($0.key,$0.value) }
+            joints.count>=other.joints.count && other.joints.allSatisfy { key,point in
+                guard let match=joints[key] else {return false}
+                return point.x==match.x && point.y==match.y
+            }
+        }
+
+        var resolved:Bool {
+            complete && direct[3] != nil && direct[4] != nil && joints.count>=12
+        }
+        // Two walkers can briefly share a sightline. Require recent
+        // separation on each trajectory. An echo must never renew its
+        // own evidence, or count twice beside another overlapping body.
+        func overlaps(_ other:Candidate)->Bool {
+            simd_distance(center,other.center)<0.25*min(span,other.span)
+        }
+        func crossing(_ tracks:[Track],at time:Double,among observed:[Candidate],pixels:P)->Bool {
+            guard tracks.count>=2 else {return false}
+            // The same pair must have been seen apart at the same
+            // instant. Alternating IDs beside a third person is insufficient.
+            var owners=[Double:Int]()
+            for track in tracks {
+                let dt=time-track.time
+                guard dt<=CrowdTracker.predictionHorizon,let seen=track.separated,
+                      time-seen<=CrowdTracker.retention,
+                      let l=track.direct[0],let r=track.direct[1] else {continue}
+                let prior=(l+r)*0.5
+                let error=prior+track.velocity*dt-center
+                guard simd_length(error)+abs(track.span-span)<0.32*span else {continue}
+                // A visitor can leave just when the two centers meet.
+                // Their last arm path can rule out the remaining pose.
+                if let arms=track.arms,arms.observed==track.time,
+                   CrowdTracker.armKeys.enumerated().contains(where:{ i,key in
+                       guard let p=joints[key],p.confidence>=0.4 else {return false}
+                       let offset=P(p.x,p.y)*pixels-center
+                       return simd_distance(arms.points[i]-prior,offset)>span*(0.08+3*dt)
+                   }) {continue}
+                owners[seen,default:0]+=1
+            }
+            guard let count=owners.values.max(),count>=2 else {return false}
+            return observed.filter{overlaps($0)}.count<=count
+        }
+        func reversed(from other:Candidate)->Bool {
+            guard let l=direct[0],let r=direct[1],let a=other.direct[0],let b=other.direct[1] else {return false}
+            return simd_dot(l-r,a-b)<0
+        }
+        var torsoConfidence:Double {
+            ["left_shoulder","right_shoulder","left_hip","right_hip"].reduce(0) {
+                $0+(joints[$1]?.confidence ?? 0)
+            }
+        }
+        // Overlapping crops can report a slightly displaced copy.
+        // Require agreement across the smaller chart, including distal
+        // joints. A large single disagreement rules out a repeat.
+        func repeats(_ other:Candidate,pixels:P,limit:Double)->Bool {
+            guard (resolved || other.resolved),min(joints.count,other.joints.count)>=10,
+                  !complete || !other.complete || simd_distance(center,other.center)<=limit*1.5 else {return false}
+            let (larger,smaller)=joints.count>=other.joints.count ? (self,other):(other,self)
+            // A bilateral label swap must agree across the entire
+            // pose under one permutation. Never swap individual points.
+            let flip=reversed(from:other)
+            if flip && !(resolved && other.resolved) {return false}
+            var count=0,energy=0.0
+            for (key,p) in smaller.joints {
+                let name:String
+                if flip && key.hasPrefix("left_") {name="right_"+key.dropFirst(5)}
+                else if flip && key.hasPrefix("right_") {name="left_"+key.dropFirst(6)}
+                else {name=key}
+                guard let q=larger.joints[name] else {return false}
+                let d=simd_length_squared(P(p.x-q.x,p.y-q.y)*pixels)
+                guard d<=2.25*limit*limit else {return false}
+                if min(p.confidence,q.confidence)>=0.4 {count+=1}
+                energy+=d
+            }
+            return count>=8 && energy<=Double(smaller.joints.count)*limit*limit
         }
 
         // A wrist can be missing from the only chart with usable eyes.
@@ -122,22 +193,43 @@ struct CrowdTracker {
         // splice two bodies together. Only use fully supported originals
         // as donors. Reciprocal blends have no independent donors.
         // A single distinct measurement preserves the candidate.
-        static func removeCopies(from observed:inout [Candidate],width:Int,height:Int) {
+        static func removeCopies(from observed:inout [Candidate],width:Int,height:Int,tracks:[Track],time:Double) {
             guard observed.count>1 else {return}
+            let pixels=P(Double(width),Double(height))
+            // RMS budget in source pixels, 1.6 px at 720p. Bound the
+            // per-point cap independently of large sensor resolutions.
+            let limit=min(3,Double(min(width,height))/450)
             // Sort first so the winner of an exact tie is independent of
             // detector order. Keep distinct measurements at the same center.
             observed.sort(by:precedes)
+            // Measure separation before pruning. Losing a copy cannot
+            // establish fresh evidence for two independent trajectories.
+            for i in observed.indices where !observed[i].weak {
+                let nearby=observed.indices.contains { i != $0 && observed[i].overlaps(observed[$0]) }
+                observed[i].separated = !nearby
+            }
             var unique=[Candidate]()
             for candidate in observed {
                 if let i=unique.firstIndex(where:{ old in
-                    guard old.center==candidate.center else {return false}
-                    if old.joints.count==candidate.joints.count {return old.covers(candidate)}
-                    return old.complete && candidate.complete && old.hasHips && candidate.hasHips &&
-                           (old.covers(candidate) || candidate.covers(old))
+                    if old.center==candidate.center {
+                        if old.joints.count==candidate.joints.count && old.covers(candidate) {return true}
+                        if old.complete && candidate.complete && old.hasHips && candidate.hasHips &&
+                            (old.covers(candidate) || candidate.covers(old)) {return true}
+                    }
+                    return old.repeats(candidate,pixels:pixels,limit:limit) &&
+                           !old.crossing(tracks,at:time,among:observed,pixels:pixels)
                 }) {
+                    // Weak tracks cannot acquire an ID. Keep the first
+                    // (strong) chart even if the hint has more joints.
+                    if unique[i].weak != candidate.weak {continue}
                     let oldFits=unique[i].canFit(width:width,height:height)
                     let newFits=candidate.canFit(width:width,height:height)
-                    if oldFits != newFits ? newFits : candidate.joints.count>unique[i].joints.count {
+                    let old=unique[i]
+                    if oldFits != newFits {
+                        if newFits {unique[i]=candidate}
+                    } else if candidate.reversed(from:old) {
+                        if candidate.torsoConfidence>old.torsoConfidence {unique[i]=candidate}
+                    } else if candidate.complete==old.complete && candidate.joints.count>old.joints.count {
                         unique[i]=candidate
                     }
                 } else {
@@ -146,11 +238,19 @@ struct CrowdTracker {
             }
             observed=unique
             let full=observed.filter { $0.complete && $0.direct[3] != nil && $0.direct[4] != nil }
+            // Splices must match multiple independent sources point by
+            // point. Use a tighter radius than for two complete copies.
+            func supplies(_ donor:Candidate,_ body:Candidate,_ key:String,_ point:Landmark)->Bool {
+                guard donor.joints.count>=body.joints.count,let q=donor.joints[key] else {return false}
+                if point.x==q.x && point.y==q.y {return true}
+                guard donor.resolved,body.resolved,min(point.confidence,q.confidence)>=0.4 else {return false}
+                return simd_length(P(point.x-q.x,point.y-q.y)*pixels)<=limit*0.75
+            }
             let donors=full.indices.compactMap { i -> Candidate? in
                 let body=full[i]
                 let independent=body.joints.contains { key,point in
                     !full.indices.contains { j in
-                        i != j && full[j].joints.count>=body.joints.count && full[j].contains(key,point)
+                        i != j && supplies(full[j],body,key,point)
                     }
                 }
                 return independent ? body:nil
@@ -158,12 +258,22 @@ struct CrowdTracker {
             observed.removeAll { body in
                 // Even an incomplete chart can take the original's ID.
                 if donors.contains(where: { donor in
-                    donor.joints.count>body.joints.count && donor.covers(body)
+                    !donor.weak && donor.joints.count>body.joints.count && donor.covers(body)
                 }) {return true}
                 guard donors.count>1,body.complete,body.direct[5] != nil,
                       body.direct[3] != nil || body.direct[4] != nil else {return false}
-                let others=donors.filter { $0.joints.count>=body.joints.count && $0.joints != body.joints }
-                return body.joints.allSatisfy { key,point in others.contains { $0.contains(key,point) } }
+                let others=donors.filter { donor in
+                    donor.joints != body.joints && body.joints.contains { supplies(donor,body,$0.key,$0.value) }
+                }
+                // Two copies with different broken joints are not evidence
+                // for a splice. Require spatially distinct sources.
+                guard let first=others.first,others.contains(where:{ !first.overlaps($0) }),
+                      body.joints.allSatisfy({ key,point in others.contains { supplies($0,body,key,point) } })
+                      else {return false}
+                // Never drop the only usable measurement in favor of
+                // otherwise plausible, but unfit, donor fragments.
+                return body.weak || !body.canFit(width:width,height:height) ||
+                    others.contains { !$0.weak && $0.canFit(width:width,height:height) }
             }
         }
 
@@ -348,7 +458,7 @@ struct CrowdTracker {
             let torso=hip.map {simd_distance($0,center)*0.64} ?? 0
             // A neck with hips or a single shoulder can briefly continue
             // an existing ID. Never acquire someone from that alone.
-            let weak=(l==nil && r==nil) || (across==0 && hip==nil)
+            var weak=(l==nil && r==nil) || (across==0 && hip==nil)
             if weak && (candidates.count<2 || tracks.isEmpty || neck==nil) {continue}
             let span:Double
             if weak && hip==nil,let neck {span=2*simd_distance(neck,shoulder)}
@@ -356,8 +466,12 @@ struct CrowdTracker {
             // Preserve the identity of a distant, resolved torso through
             // a handoff. A partial hint cannot create a tiny new track.
             if span<minimum {
-                guard span>=max(12,0.025*shortSide), l != nil, r != nil,
+                let floor=max(12,0.025*shortSide)
+                guard span+min(1,shortSide/720)>=floor, l != nil, r != nil,
                       point("left_hip") != nil, point("right_hip") != nil else {continue}
+                // Subpixel noise at the cutoff can briefly hide both
+                // copies. Permit continuity only, never a new identity.
+                if span<floor {weak=true}
             }
             let fromCenter=simd_distance(center/pixels,P(repeating:0.5))
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
@@ -367,7 +481,7 @@ struct CrowdTracker {
                                     complete:l != nil && r != nil,weak:weak,hasHips:hip != nil,span:span,priority:score)
             observed.append(candidate)
         }
-        Candidate.removeCopies(from:&observed,width:width,height:height)
+        Candidate.removeCopies(from:&observed,width:width,height:height,tracks:tracks,time:time)
         observed.sort(by:Candidate.precedes)
         guard !observed.isEmpty else {return []}
 
@@ -774,6 +888,7 @@ struct CrowdTracker {
             let track=Track(id:old?.id ?? nextID,cues:new.cues,direct:new.direct,
                             seen:old?.seen ?? Array(repeating:time,count:new.cues.count),span:new.span,time:time,
                             supported:new.weak ? (old?.supported ?? time):time,
+                            separated:new.separated ? time:old?.separated,
                             velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero,arms:old?.arms,coast:old?.coast)
             if old==nil {nextID+=1}
             active.append(track)

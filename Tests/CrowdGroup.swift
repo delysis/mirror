@@ -337,6 +337,99 @@ func checkWeakCrowd() {
     precondition(observations(ambiguous)==observations(ambiguous.reversed()))
 }
 
+// Duplicate charts are reported in source pixels. Vary input order,
+// resolution, coverage and the history before the same apparent overlap.
+private func checkRepeatedProposals() {
+    for h in [360,720,1440] {
+        let w=h*16/9
+        func person(_ x:Double,_ span:Double=64)->J {
+            var result=J()
+            func p(_ dx:Double,_ dy:Double)->Landmark {
+                Landmark(x:(x+span*dx/320)/1280,y:(180+span*dy/320)/720,confidence:0.91)
+            }
+            for (side,s) in [("left_",1.0),("right_",-1.0)] {
+                result[side+"shoulder"]=p(160*s,0)
+                result[side+"eye"]=p(34*s,-175)
+                result[side+"elbow"]=p(199*s,282)
+                result[side+"wrist"]=p(188*s,552)
+                result[side+"hip"]=p(88*s,503)
+                result[side+"knee"]=p(88*s,924)
+                result[side+"ankle"]=p(88*s,1347)
+            }
+            result["nose"]=p(0,-146)
+            result["neck"]=p(0,0)
+            result["root"]=p(0,503)
+            return result
+        }
+        func offset(_ p:Landmark,_ x:Double)->Landmark {
+            Landmark(x:p.x+x/1280,y:p.y,confidence:0.85)
+        }
+        let a=person(440),b=person(859)
+        var echo=a.mapValues { offset($0,0.63) }
+        echo["left_wrist"]=nil
+        var blend=a
+        for key in ["left_knee","right_knee","left_ankle","right_ankle"] {blend[key]=b[key]}
+        blend=blend.mapValues { offset($0,0.35) }
+        var wrist=a
+        wrist["left_wrist"]=offset(a["left_wrist"]!,12)
+        for reverse in [false,true] {
+            var tracker=CrowdTracker()
+            func update(_ n:Int,_ charts:[J])->[CrowdPose] {
+                tracker.update(reverse ? charts.reversed():charts,width:w,height:h,time:Double(n)/25)
+            }
+            let originals=update(0,[a,b]).map(\.id)
+            precondition(originals.count==2)
+            for n in 1...12 {
+                let poses=update(n,[a,b,echo,blend])
+                precondition(poses.map(\.id)==originals && poses.allSatisfy { $0.joints==a || $0.joints==b })
+            }
+            // A swap of every side label is still a copy if all points
+            // agree. Keep the higher-confidence chart unmodified.
+            var swapped=a.mapValues {offset($0,0.32)}
+            for part in ["shoulder","eye","elbow","wrist","hip","knee","ankle"] {
+                let left="left_"+part,right="right_"+part
+                let point=swapped[left]
+                swapped[left]=swapped[right]
+                swapped[right]=point
+            }
+            tracker=CrowdTracker()
+            let folded=update(0,[a,swapped])
+            precondition(folded.count==1 && folded[0].joints==a)
+            // One bad wrist may legitimately signal a second person.
+            // That observation alone cannot perpetuate an echo.
+            tracker=CrowdTracker()
+            precondition(update(0,[a,wrist]).count==2)
+            for n in 1...20 {precondition(update(n,[a,echo]).count==1)}
+            // Independent paths converge, then a redundant chart replaces
+            // one person. A bystander and intermittent gaps must not renew it.
+            tracker=CrowdTracker()
+            for n in 0..<10 {precondition(update(n,[a,person(490-5*Double(n)),b]).count==3)}
+            for n in 10..<48 {
+                let poses=update(n,n>=15 && n%4==0 ? [a,b]:[a,echo,b])
+                if n<15 {precondition(poses.count==3)}
+                if n>24 {precondition(poses.count==2)}
+            }
+            // Two faulty crops at one center are not independent donors.
+            tracker=CrowdTracker()
+            var left=a.mapValues {offset($0,0.2)},right=a.mapValues {offset($0,-0.2)}
+            left["left_eye"]=offset(a["left_eye"]!,24)
+            right["right_eye"]=offset(a["right_eye"]!,-24)
+            precondition(update(0,[left,right,a]).contains { $0.joints==a })
+        }
+        if h==720 {
+            var tracker=CrowdTracker()
+            var small=person(440,18.1)
+            small["left_wrist"]=nil
+            let hint=person(440,17.8)
+            precondition(tracker.update([hint],width:w,height:h,time:0).isEmpty)
+            let entry=tracker.update([hint,small],width:w,height:h,time:0.04)
+            precondition(entry.count==1 && entry[0].joints==small)
+            precondition(tracker.update([hint],width:w,height:h,time:0.08).first?.id==entry[0].id)
+            precondition(tracker.update([hint],width:w,height:h,time:0.48).isEmpty)
+        }
+    }
+}
+
 // Two walkers vanish behind a nearer bystander for seven frames.
 // Their projections meet, but the tracks are on different depth planes.
 // Assign by submitted observation, independent of rank and detector order.
@@ -654,6 +747,7 @@ private func checkSharedGap() {
         let seeds=swaps ? 871...882 : hidden ? 191...202 : turning ? 101...112:37...48
         if CommandLine.arguments.contains("--check") {
             checkWeakCrowd()
+            checkRepeatedProposals()
             checkSharedGap()
         }
         print("mode,count,clips,damaged,visible,hidden,wrong,transfers,fragments,missed,primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,finalWrong,finalPriority,longestTransferMS,maxSubjectDistanceMM")
