@@ -1,0 +1,6 @@
+case,samples,associated,rig,atSurvivor,atVisitor,unknown
+asObserved,120,33,51,0,51,0
+noVisitor,120,33,0,0,0,0
+resetAfterExit,120,33,0,0,0,0
+plus15pct,120,120,0,0,0,0
+plus65pct,120,120,112,112,0,0

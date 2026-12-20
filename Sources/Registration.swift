@@ -96,12 +96,15 @@ struct Registration {
         guard across.x > 0.64 * measured else { return nil }
         let u = across / measured, v = V(-u.y, u.x)
         let needsBody = measured < Self.minimumSpan || (small && !group)
+        var wideStance = false
+        var supportedStance = false
         if needsBody {
             // The longer shoulder-to-hip axis estimates scale. Require
             // independent limb geometry even for a single detection.
             guard small, let r = pixel("right_hip", minimum: 0.4),
                   let l = pixel("left_hip", minimum: 0.4) else { return nil }
-            let length = simd_dot((l + r) * 0.5 - center, v)
+            let trunk = (l + r) * 0.5 - center
+            let length = simd_dot(trunk, v)
             let scale = length * (320 / 503.0)
             guard scale >= max(Self.minimumSpan, 0.04 * shortSide),
                   (0.55...1.2).contains(measured / scale) else { return nil }
@@ -109,8 +112,27 @@ struct Registration {
                 (0.45...1.25).contains(simd_length(segment) / length) &&
                 simd_dot(segment, v) > 0.25 * length
             }
+            // Average the two baselines so an error of a pixel on one
+            // shoulder doesn't turn into a spurious lean. A neighbor's
+            // lower body can have internally consistent legs, too.
+            let hips = l - r
+            guard simd_dot(hips, u) > 0 else { return nil }
+            let transverse = simd_normalize(across + hips)
+            let centered = abs(simd_dot(trunk, transverse)) < 0.12 * scale
+            // When both thighs point at the lens, the knees look too close
+            // to the hips. Only trust that shortening if the hip baseline
+            // is independently repeated at both the knees and the feet.
+            func parallelLegs() -> Bool {
+                guard centered else { return false }
+                for part in ["_knee", "_ankle"] {
+                    guard let a = pixel("left" + part, minimum: 0.4),
+                          let b = pixel("right" + part, minimum: 0.4),
+                          simd_distance(a - b, hips) < 0.10 * length else { return false }
+                }
+                return true
+            }
             let sides = [("left", l, "right_elbow", right), ("right", r, "left_elbow", left)]
-            var legs = 0
+            var completeLegs = 0
             var diagonal = false
             for (side, hip, elbowKey, shoulder) in sides {
                 let ankle = pixel(side + "_ankle", minimum: 0.4)
@@ -118,10 +140,24 @@ struct Registration {
                     if let ankle, !upright((ankle - hip) * 0.5) { return nil }
                     continue
                 }
-                guard upright(knee - hip) else { return nil }
+                let thigh = knee - hip
+                if !upright(thigh) {
+                    let reach = simd_length(thigh) / length
+                    let drop = simd_dot(thigh, v) / length
+                    let parallel = (0.20...1.15).contains(reach) && drop > 0.10 && parallelLegs()
+                    if !parallel {
+                        // A lunge can have one nearly horizontal thigh. Require
+                        // an outward bend with the foot under the knee.
+                        let outward = simd_dot(thigh, u) * (side == "left" ? 1 : -1)
+                        guard !wideStance, let ankle, (0.45...1.25).contains(reach),
+                              outward > 0.40 * length, drop >= 0,
+                              abs(simd_dot(ankle - knee, u)) < 0.40 * length else { return nil }
+                        wideStance = true
+                    }
+                }
                 if let ankle {
                     guard upright(ankle - knee) else { return nil }
-                    legs += 1
+                    completeLegs += 1
                 }
                 // A rail or a table may hide the feet. Require a knee and
                 // the opposite upper arm as well as the face checks below.
@@ -130,8 +166,13 @@ struct Registration {
                     diagonal = true
                 }
             }
-            if legs < 2 {
-                let offset = simd_dot((l + r) * 0.5 - center, u)
+            // A profile can also move both eyes to the side. Only override
+            // the frontal face check if the pelvis still presents at least
+            // 80% of the atlas hip width. Otherwise defer to profile tracking.
+            let frontalHips = simd_dot(hips, u) >= 0.8 * (176 / 320.0) * scale
+            supportedStance = completeLegs == 2 && centered && frontalHips
+            if completeLegs < 2 {
+                let offset = simd_dot(trunk, u)
                 guard diagonal, abs(offset) < 0.35 * scale else { return nil }
             }
             across = u * scale
@@ -195,8 +236,23 @@ struct Registration {
                 let eyes = local(l - r)
                 let mid = (l + r) * 0.5
                 let offset = local(nose - mid)
-                guard eyes.x * span > 0.08 * measured, abs(eyes.y) < eyes.x,
-                      abs(local(mid - center).x) < 0.25, local(nose - center).y < -0.20,
+                let gaze = local(mid - center).x
+                let forward = eyes.x * span > 0.08 * measured && abs(gaze) < 0.25
+                if wideStance || !forward {
+                    // The eyes narrow and move laterally on a genuine head turn.
+                    // Check that the ear behind the gaze is still near the neck.
+                    func supportsFace(_ name: String, side: Double) -> Bool {
+                        guard side * gaze <= eyes.x * 0.5, forward || side * offset.x <= 0,
+                              let ear = pixel(name, minimum: 0.4) else { return false }
+                        let baseline = local(ear - nose)
+                        return (0.20...0.56).contains(side * baseline.x) && abs(baseline.y) < 0.25 &&
+                               abs(local((ear + nose) * 0.5 - center).x) < 0.20
+                    }
+                    guard supportedStance, eyes.x * span > 0.04 * measured,
+                          supportsFace("left_ear", side: 1) || supportsFace("right_ear", side: -1) else { return nil }
+                }
+                guard abs(eyes.y) < eyes.x,
+                      local(nose - center).y < -0.20,
                       abs(offset.x) < eyes.x, (0...0.30).contains(offset.y) else { return nil }
             }
         }

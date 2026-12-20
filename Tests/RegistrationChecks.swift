@@ -144,6 +144,46 @@ enum RegistrationChecks {
                 // The only detected person in a dim group can have both
                 // ankles and one knee hidden. Test each diagonal separately.
                 for (near, far, side) in [("left", "right", 1.0), ("right", "left", -1.0)] {
+                    // At the back of a group, a bent knee and a turned head
+                    // each dropped a well-supported body, even in isolation.
+                    let size = length * 320 / 503
+                    func lunge(bend: Bool = true, turn: Bool = true,
+                               _ change: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
+                        standing({ j in
+                            j["left_hip"] = f.mark(0.27 * size, length)
+                            j["right_hip"] = f.mark(-0.27 * size, length)
+                            let x = 0.27 * size + 0.72 * length
+                            if bend {
+                                j[near + "_knee"] = f.mark(side * x, 1.16 * length)
+                                j[near + "_ankle"] = f.mark(side * x, 2.02 * length)
+                                j[far + "_knee"] = f.mark(-side * x, 1.55 * length)
+                                j[far + "_ankle"] = f.mark(-side * (x + 0.65 * length), 2.05 * length)
+                            }
+                            if turn {
+                                j[near + "_eye"] = f.mark(side * 0.31 * size, -0.55 * size)
+                                j[far + "_eye"] = f.mark(side * 0.25 * size, -0.55 * size)
+                                j["nose"] = f.mark(side * 0.32 * size, -0.45 * size)
+                            }
+                            j[far + "_ear"] = f.mark(-side * (turn ? 0.10 : 0.24) * size, -0.52 * size)
+                            change(&j)
+                        }, group: group)
+                    }
+                    expect(lunge()?.partial == false, "Distant lunge with a head turn")
+                    expect(lunge(turn: false)?.partial == false, "Supported outward bend")
+                    expect(lunge(bend: false)?.partial == false, "Supported head turn")
+                    expect(lunge(bend: false) { j in
+                        j["left_hip"] = f.mark(0.19 * size, length)
+                        j["right_hip"] = f.mark(-0.19 * size, length)
+                    } == nil, "Oblique torso must reach the profile tracker")
+                    expect(lunge { $0[far + "_ear"] = nil } == nil, "Unsupported eye displacement")
+                    expect(lunge { $0[far + "_ear"] = f.mark(side * size, -18) } == nil, "Reversed ear")
+                    expect(lunge { $0[near + "_ankle"] = nil } == nil, "Bent thigh without its foot")
+                    expect(lunge { $0[far + "_ankle"] = nil } == nil, "No supporting leg")
+                    expect(lunge { $0[near + "_ankle"] = f.mark(0, length * 1.8) } == nil, "Crossed shin")
+                    expect(lunge { $0[near + "_ankle"] = f.mark(side * length, length * 1.2) } == nil, "Flat shin")
+                    expect(lunge { $0[far + "_knee"] = f.mark(-side * length, 1.1 * length) } == nil, "Two flat thighs")
+                    expect(lunge { $0[near + "_eye"] = $0[far + "_eye"] } == nil, "Collapsed eyes")
+                    expect(lunge { $0["nose"] = f.mark(side * 0.25 * size, -0.45 * size) } == nil, "Nose opposes gaze")
                     func obstructed(_ change: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
                         standing({ j in
                             j["left_ankle"] = nil
@@ -162,6 +202,28 @@ enum RegistrationChecks {
                     expect(obstructed { $0[near + "_knee"] = f.mark(0, length * 3) } == nil, "Contradictory knee")
                     expect(obstructed { $0[far + "_elbow"] = $0.removeValue(forKey: near + "_elbow") } == nil, "Same side")
                 }
+                // Foreshortening in a chair preserves the left/right baseline.
+                func chair(_ change: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
+                    standing({ j in
+                        for (side, x) in [("left", 5.0), ("right", -5.0)] {
+                            j[side + "_knee"] = f.mark(x, 1.32 * length)
+                            j[side + "_ankle"] = f.mark(x, 2.12 * length)
+                        }
+                        change(&j)
+                    }, group: group)
+                }
+                expect(chair()?.partial == false, "Supported short thighs")
+                expect(chair { $0["right_ankle"] = nil } == nil, "Unsupported seated foot")
+                expect(chair { $0["right_knee"] = f.mark(8, length * 1.32) } == nil, "Swapped seated knee")
+                expect(chair { $0["right_ankle"] = f.mark(7, length * 2.12) } == nil, "Swapped seated foot")
+                expect(chair { j in
+                    for (side, x) in [("left", 5.0), ("right", -5.0)] {
+                        let shifted = x + 0.21 * length
+                        j[side + "_hip"] = f.mark(shifted, length)
+                        j[side + "_knee"] = f.mark(shifted, 1.32 * length)
+                        j[side + "_ankle"] = f.mark(shifted, 2.12 * length)
+                    }
+                } == nil, "Another person's seated lower body")
                 for y in [-10.0, length + 4, length * 4] {
                     expect(standing({ $0["left_knee"] = f.mark(5, y) }, group: group) == nil, "Conflicting leg")
                 }
