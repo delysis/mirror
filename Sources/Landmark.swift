@@ -3,7 +3,7 @@ import simd
 
 /// Apple Vision joint in the original, unmirrored input. Stored in top-left
 /// normalized coordinates, so x increases to the right and y increases down.
-struct Landmark {
+struct Landmark: Equatable {
     let x, y, confidence: Double
 }
 

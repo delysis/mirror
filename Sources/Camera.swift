@@ -81,6 +81,53 @@ struct CrowdTracker {
         let complete,weak:Bool
         let hasHips:Bool
         let span,priority:Double
+
+        // Overlapping detections can repeat a subset of another body or
+        // splice two bodies together. Only use fully supported originals
+        // as donors. Reciprocal blends have no independent donors.
+        // A single distinct measurement preserves the candidate.
+        static func removeCopies(from observed:inout [Candidate]) {
+            guard observed.count>1 else {return}
+            let full=observed.filter { $0.complete && $0.direct[3] != nil && $0.direct[4] != nil }
+            let donors=full.indices.compactMap { i -> Candidate? in
+                let body=full[i]
+                let independent=body.joints.contains { key,point in
+                    !full.indices.contains { j in
+                        i != j && full[j].joints.count>=body.joints.count && full[j].joints[key]==point
+                    }
+                }
+                return independent ? body:nil
+            }
+            observed.removeAll { body in
+                // Even an incomplete chart can take the original's ID.
+                if donors.contains(where: { donor in
+                    donor.joints.count>body.joints.count &&
+                    body.joints.allSatisfy { donor.joints[$0.key]==$0.value }
+                }) {return true}
+                guard donors.count>1,body.complete,body.direct[5] != nil,
+                      body.direct[3] != nil || body.direct[4] != nil else {return false}
+                let others=donors.filter { $0.joints.count>=body.joints.count && $0.joints != body.joints }
+                return body.joints.allSatisfy { key,point in others.contains { $0.joints[key]==point } }
+            }
+        }
+
+        static func precedes(_ a:Candidate,_ b:Candidate)->Bool {
+            if a.weak != b.weak {return !a.weak}
+            if a.complete != b.complete {return a.complete}
+            if a.priority != b.priority {return a.priority>b.priority}
+            if a.center.x != b.center.x {return a.center.x<b.center.x}
+            if a.center.y != b.center.y {return a.center.y<b.center.y}
+            // Distinct bodies can share quantized torso measurements.
+            // Break exact ties without relying on detector order.
+            if a.joints.count != b.joints.count {return a.joints.count>b.joints.count}
+            for key in Set(a.joints.keys).union(b.joints.keys).sorted() {
+                guard let x=a.joints[key],let y=b.joints[key] else {return a.joints[key] != nil}
+                if x.x != y.x {return x.x.isTotallyOrdered(belowOrEqualTo:y.x)}
+                if x.y != y.y {return x.y.isTotallyOrdered(belowOrEqualTo:y.y)}
+                if x.confidence != y.confidence {return x.confidence.isTotallyOrdered(belowOrEqualTo:y.confidence)}
+            }
+            return false
+        }
     }
     private var tracks=[Track]()
     private var lastGroup:Double?
@@ -223,14 +270,12 @@ struct CrowdTracker {
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
             // Keep the independently moving head cue last for weighting.
             let cues=[l,r,neck,point("left_hip"),point("right_hip"),point("root"),point("nose")]
+            if observed.contains(where: { $0.center==center && $0.joints==joints }) {continue}
             observed.append(Candidate(joints:joints,center:center,cues:cues,direct:cues,complete:l != nil && r != nil,weak:weak,
                                       hasHips:hip != nil,span:span,priority:score))
         }
-        observed.sort { a,b in
-            if a.weak != b.weak {return !a.weak}
-            if a.complete != b.complete {return a.complete}
-            return a.priority==b.priority ? a.center.x<b.center.x:a.priority>b.priority
-        }
+        Candidate.removeCopies(from:&observed)
+        observed.sort(by:Candidate.precedes)
         guard !observed.isEmpty else {return []}
 
         // A crossing can leave only one detection for several frames.

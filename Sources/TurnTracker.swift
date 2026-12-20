@@ -130,6 +130,22 @@ struct TurnTracker {
             if confirmed {return sign}
             return abs(d)>0.55 ? 0.6*sign:0
         }
+
+        // With both near-side torso landmarks hidden, visibility alone
+        // can reverse a turn. Check for perspective enlargement on two
+        // separate pairs of bones. A flexing limb can fake one cue.
+        func limbPerspective(span:Float) -> V2? {
+            func contrast(_ top:String,_ bottom:String) -> Float? {
+                guard let l=point("left_"+top),let r=point("right_"+top),
+                      let a=point("left_"+bottom),let b=point("right_"+bottom) else {return nil}
+                let left=a-l,right=b-r
+                let x=simd_length(left),y=simd_length(right)
+                guard min(x,y)>0.33*span,max(x,y)<1.95*span else {return nil}
+                return clipped(2*(y-x)/(x+y),-0.18,0.18)
+            }
+            guard let arm=contrast("elbow","wrist"),let leg=contrast("knee","ankle") else {return nil}
+            return V2(arm,leg)
+        }
     }
 
     /// Positive = anterior anatomy moves towards larger *camera* x. The lock
@@ -859,6 +875,13 @@ struct ProfileTracker {
         var side:Float?
         var headHeight:Float?
         var time, observed:Double
+        var perspective:Perspective?
+        var confirmed:Bool
+    }
+    private struct Perspective {
+        let leftVisible:Bool
+        var contrast=V2.zero
+        var samples=0
     }
     private var prior:State?
     // A contradictory observation may bridge a continuous sequence but
@@ -1076,6 +1099,35 @@ struct ProfileTracker {
         // and allow a new decision as the subject passes through square.
         var side=old?.side
         if group,let old,abs(cos(old.yaw))>0.93 {side=nil}
+        let partial=unilateral != nil && neck != nil && (l==nil)==(a==nil) && (r==nil)==(b==nil)
+        // One obstruction can hide both joints. A brief loss should not
+        // redirect a turn. Accumulate both limb contrasts only while the
+        // same torso side, neck and waist remain continuously measured.
+        let dt=old.map { f.time-$0.time } ?? 0
+        let continuous=dt>0 && dt<=0.15
+        var perspective:Perspective?
+        if partial,depth==nil,abs(face)<0.42,let signal=data.limbPerspective(span:span) {
+            var sample=Perspective(leftVisible:l != nil)
+            if continuous,let p=old?.perspective,p.leftVisible==sample.leftVisible {sample=p}
+            sample.contrast += (signal-sample.contrast)*Float(1-exp(-min(dt,0.05)/0.07))
+            sample.samples+=1
+            perspective=sample
+        }
+        // An established profile cannot rotate to the opposite side
+        // without first widening. A limb label swap must not reverse it.
+        let narrowView=group && (axes || partial) && abs(upper)<0.54 && abs(lower)<0.38
+        var confirmed=narrowView && continuous && old?.confirmed==true
+        let supported=(perspective?.samples ?? 0)>=3
+        if supported,abs(upper)<0.88,let v=perspective?.contrast {
+            let total=v.x+v.y
+            if !confirmed,abs(total)>0.027,v.x*v.y>0 {
+                side=total
+                if narrowView,let old,sin(old.yaw)*copysign(1,total)>0.82 {confirmed=true}
+            } else if let previous=old?.side {
+                // The display can pass through square during correction.
+                side=previous
+            }
+        }
         if side==nil {
             if let depth {side=depth}
             else if abs(near)>0.9 {side=near}
@@ -1137,7 +1189,6 @@ struct ProfileTracker {
             yaw=away ? copysign(.pi,sign):0
         }
         if let old {
-            let dt=f.time-old.time
             func gain(_ tau:Double)->Float {Float(1-exp(-dt/tau))}
             let fast=simd_distance(origin,old.origin)>span*0.065
             origin=old.origin+(origin-old.origin)*gain(fast ? 0.02:0.055)
@@ -1147,16 +1198,21 @@ struct ProfileTracker {
             shaft=unit(old.shaft+(shaft-old.shaft)*swing)*(span*ratio)
             if group {
                 let delta=atan2(sin(yaw-old.yaw),cos(yaw-old.yaw))
-                yaw=old.yaw+delta*gain(axes || unilateral != nil ? 0.042:0.11)
+                let step=delta*gain(axes || unilateral != nil ? 0.042:0.11)
+                // A sign repair can be nearly a half turn. Bound both
+                // rotation per second and travel on the first frame back.
+                let limit=Float(min(dt,0.06)*11)
+                yaw=old.yaw+(supported ? clipped(step,-limit,limit):step)
                 yaw=atan2(sin(yaw),cos(yaw))
             } else {yaw=old.yaw+(yaw-old.yaw)*gain(0.11)}
         }
+        if axes,narrowView,side != nil,abs(sin(yaw))>0.82 {confirmed=true}
         var headHeight=old?.headHeight
         if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {
             headHeight=box.size.y/span
         }
         prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,side:side,headHeight:headHeight,time:f.time,
-                    observed:bridge ? (old?.observed ?? f.time):f.time)
+                    observed:bridge ? (old?.observed ?? f.time):f.time,perspective:perspective,confirmed:confirmed)
         let q=Projection(origin:origin,right: -perpendicular(unit(shaft))*(span/320),down:shaft/503)
         return TrackingFit(projection:q,joints:f.joints,yaw:yaw,partial:!measured,
                            bridging:bridge,opacity:bridge ? 0.75:1,face:f.face,head:f.head)

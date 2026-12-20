@@ -304,6 +304,33 @@ func checkWeakCrowd() {
     precondition(ids(0.69,[a,b])==pair)
     let fresh=ids(1.4,[b,a])
     precondition(Set(fresh).count==2 && Set(fresh).isDisjoint(with:pair))
+
+    // A proposal with no independent landmark must not start another
+    // rig or steal an ID, even when the detector delivers it first.
+    let partial=a.filter { $0.key != "root" && $0.key != "right_hip" }
+    var splice=a
+    splice["nose"]=b["nose"]
+    var reciprocal=b
+    reciprocal["nose"]=a["nose"]
+    for reversed in [false,true] {
+        tracker=CrowdTracker()
+        let originals=ids(0,[a,b])
+        for (i,copy) in [a,partial,splice].enumerated() {
+            let frames=reversed ? [copy,b,a]:[a,b,copy]
+            precondition(ids(Double(i+1)/30,frames)==originals,"Duplicate crowded out an original")
+        }
+        // A unique measurement must survive, even at the same center.
+        var independent=splice
+        independent["nose"]=Landmark(x:0.750001,y:0.2,confidence:0.95)
+        precondition(Set(ids(0.14,[independent,b,a])).count==3)
+    }
+    func observations(_ frames:[[String:Landmark]])->[Double] {
+        var subject=CrowdTracker()
+        return subject.update(frames,width:1000,height:600,time:0).map { $0.joints["nose"]!.x }
+    }
+    let ambiguous=[a,b,splice,reciprocal]
+    precondition(observations(ambiguous).count==4)
+    precondition(observations(ambiguous)==observations(ambiguous.reversed()))
 }
 
 // Two walkers vanish behind a nearer bystander for seven frames.

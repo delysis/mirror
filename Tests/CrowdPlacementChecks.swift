@@ -13,6 +13,7 @@ extension RenderChecks {
         checkDistantMember()
         checkGroupHeading()
         checkRearWalk()
+        checkHiddenTurn()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -438,6 +439,78 @@ extension RenderChecks {
             }
         }
         print("PASS rear walk through shoulder occlusion")
+    }
+
+    // Turn from rear to profile behind a vertical obstruction. Hide
+    // either torso side independent of yaw. The two visible pairs of
+    // shins and forearms retain their perspective magnification.
+    private static func checkHiddenTurn() {
+        for direction:Double in [-1,1] {
+            for hidden:Double in [-1,1] {
+                let session=Session()
+                session.transition(.live)
+                session.plate = .bones
+                defer {session.transition(.off)}
+                var tracker=CrowdTracker()
+                var last:Float?
+                for i in 0..<62 {
+                    let turn=max(0,min(1,(25-abs(Double(i)-31))/16))
+                    let angle=direction*Double.pi*(1-0.5*turn)
+                    func chart(_ x:Double,_ yaw:Double,_ hide:Double)->[String:Landmark] {
+                        var points=[String:Landmark]()
+                        func put(_ key:String,_ u:Double,_ y:Double) {
+                            let f=900/(3700+u*sin(yaw))
+                            points[key]=Landmark(x:(640+f*(x+u*cos(yaw)))/1280,
+                                                 y:(360+f*(y-530))/720,confidence:0.87)
+                        }
+                        put("neck",0,0)
+                        put("root",0,503)
+                        for side:Double in [-1,1] {
+                            let p=side>0 ? "left_":"right_"
+                            if side != hide || !(5...57).contains(i) {
+                                put(p+"shoulder",160*side,0)
+                                put(p+"hip",88*side,503)
+                            }
+                            put(p+"elbow",184*side,275)
+                            put(p+"wrist",184*side,524)
+                            put(p+"knee",101*side,907)
+                            put(p+"ankle",101*side,1320)
+                        }
+                        // Swapping both pairs during the hold must not
+                        // rotate the chest through the opposite profile.
+                        if hide != 0,(27...35).contains(i) {
+                            for part in ["elbow","wrist","knee","ankle"] {
+                                let left=points["left_"+part]
+                                points["left_"+part]=points["right_"+part]
+                                points["right_"+part]=left
+                            }
+                        }
+                        return points
+                    }
+                    let person=chart(0,angle,hidden),neighbor=chart(1280,0,0)
+                    let time=Double(i)/25
+                    let poses=tracker.update(i%2==0 ? [person,neighbor]:[neighbor,person],
+                                             width:1280,height:720,time:time)
+                    precondition(poses.count==2)
+                    session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,
+                        joints:poses[0].joints,crowd:poses,subjectID:poses[0].id))
+                    let view=session.exposure
+                    let rigs=[view.rig].compactMap { $0 }+view.others
+                    guard rigs.count==2,let rig=rigs.first(where: { abs($0.pixel($0.transforms[0],0,1315).x-640)<18 }) else {
+                        preconditionFailure("Lost person during obscured turn")
+                    }
+                    let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(1,0,0))
+                    if (26...39).contains(i) {
+                        precondition(axis.z*Float(direction)>0.85,"Reversed profile behind obstruction")
+                    }
+                    if i>=57 {precondition(axis.x < -0.8,"Failed return from profile")}
+                    let yaw=atan2(axis.z,axis.x)
+                    if let last {precondition(abs(atan2(sin(yaw-last),cos(yaw-last)))<0.5)}
+                    last=yaw
+                }
+            }
+        }
+        print("PASS obscured turn on both sides")
     }
 
     private static func checkDistantMember() {
