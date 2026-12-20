@@ -569,7 +569,11 @@ struct TurnTracker {
         let movingFace=abs(faceSign)>0.36 || data.expressive
         let reliableCaps=chest?.level != nil && abs(chest?.slope ?? 1)<0.27
         let shirtSupported=reliableCaps && close(garment,support,0.083)
-        let nearSide=data.nearSide()
+        // At sub-threshold shoulder widths a contrast in landmark
+        // confidence alone can lock a turn to the wrong side. Retain
+        // it as weak evidence until head direction or motion agrees.
+        let contrast=data.nearSide()
+        let nearSide = s < Float(Registration.minimumSpan) ? 0.6*contrast:contrast
         // In a forward bend the face can be much closer to the camera
         // than the shoulder girdle. Its apparent size cannot establish
         // foreshortening while both shoulders are broad and still square.
@@ -661,7 +665,7 @@ struct TurnTracker {
                    let current=GarmentTexture.sample(f,center:center,axis:u,span:reference) {
                     motion=texture.displacement(to:current,compression:ratio)
                 }
-                turn.resolve(time:f.time,ratio:ratio,head:headCue,near:data.nearSide(),motion:motion)
+                turn.resolve(time:f.time,ratio:ratio,head:headCue,near:nearSide,motion:motion)
                 if turn.sign != 0 {
                     let cosine = clipped(ratio + 0.055*ratio*ratio,0.055,1)
                     targetAngle = turn.sign*acos(cosine)
@@ -686,7 +690,7 @@ struct TurnTracker {
         } else if alive {
             let narrow = (outlineRatio ?? 1)<0.91
             if narrow || abs(last.yaw)>0.30 {
-                turn.resolve(time:f.time,ratio:nil,head:headCue,near:data.nearSide(),motion:0)
+                turn.resolve(time:f.time,ratio:nil,head:headCue,near:nearSide,motion:0)
             } else if (outlineRatio ?? 0)>0.96 {turn=Polarity()}
             let direction=turn.sign
             if let ratio = outlineRatio, ratio<0.91, direction != 0 {

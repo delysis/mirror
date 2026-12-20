@@ -92,21 +92,34 @@ struct Registration {
         let shortSide = Double(min(width, height))
         // A distant group member can have a well-resolved torso even
         // when the shoulders alone are too small for a partial fit.
-        let small = measured < 0.06 * shortSide
+        let small = measured < max(Self.minimumSpan, 0.06 * shortSide)
         guard across.x > 0.64 * measured else { return nil }
         let u = across / measured, v = V(-u.y, u.x)
-        let needsBody = measured < Self.minimumSpan || (small && !group)
+        let groupFloor = 0.04 * shortSide
+        // Preserve a resolved torso when perspective narrows just the
+        // shoulders. Below both limits a group entry needs the same
+        // corroboration as the last person left in the room.
+        let rHip = pixel("right_hip", minimum: 0.4)
+        let lHip = pixel("left_hip", minimum: 0.4)
+        let needsBody: Bool
+        if measured < Self.minimumSpan || (small && !group) {
+            needsBody = true
+        } else if measured < groupFloor, let rHip, let lHip {
+            let depth = simd_dot((lHip + rHip) * 0.5 - center, v)
+            needsBody = min(depth, 2.03 * measured) * (320 / 503.0) < groupFloor
+        } else {
+            needsBody = false
+        }
         var wideStance = false
         var supportedStance = false
         if needsBody {
             // The longer shoulder-to-hip axis estimates scale. Require
             // independent limb geometry even for a single detection.
-            guard small, let r = pixel("right_hip", minimum: 0.4),
-                  let l = pixel("left_hip", minimum: 0.4) else { return nil }
+            guard let r = rHip, let l = lHip else { return nil }
             let trunk = (l + r) * 0.5 - center
             let length = simd_dot(trunk, v)
             let scale = length * (320 / 503.0)
-            guard scale >= max(Self.minimumSpan, 0.04 * shortSide),
+            guard scale >= max(18, 0.025 * shortSide),
                   (0.55...1.2).contains(measured / scale) else { return nil }
             func upright(_ segment: V) -> Bool {
                 (0.45...1.25).contains(simd_length(segment) / length) &&
@@ -171,6 +184,10 @@ struct Registration {
             // 80% of the atlas hip width. Otherwise defer to profile tracking.
             let frontalHips = simd_dot(hips, u) >= 0.8 * (176 / 320.0) * scale
             supportedStance = completeLegs == 2 && centered && frontalHips
+            // At the very back of a group, an elbow and a knee can
+            // belong to neighbors. Require two complete legs under
+            // the same centered torso before accepting that scale.
+            if scale < max(Self.minimumSpan, groupFloor), !supportedStance { return nil }
             if completeLegs < 2 {
                 let offset = simd_dot(trunk, u)
                 guard diagonal, abs(offset) < 0.35 * scale else { return nil }
@@ -214,12 +231,11 @@ struct Registration {
         if small {
             guard !needsBody || !partial, let nose, pixel("left_shoulder", minimum: 0.4) != nil,
                   pixel("right_shoulder", minimum: 0.4) != nil else { return nil }
-            let groupFloor = 0.04 * shortSide
             if !partial {
                 // The shoulder-to-hip axis can still resolve the torso
                 // when a slight turn narrows the shoulder baseline.
-                guard pixel("left_hip", minimum: 0.4) != nil, pixel("right_hip", minimum: 0.4) != nil,
-                      max(span, span * torso.y * (320 / 503.0)) >= groupFloor else { return nil }
+                guard lHip != nil, rHip != nil,
+                      supportedStance || max(span, span * torso.y * (320 / 503.0)) >= groupFloor else { return nil }
             } else {
                 // Only use an upper-body observation when the lower edge could
                 // actually cut off the pelvis. A disputed hip is not a crop.

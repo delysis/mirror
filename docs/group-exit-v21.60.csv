@@ -1,0 +1,11 @@
+build,case,samples,associated,rig,atSurvivor,atVisitor,unknown
+21.59,asObserved,120,33,51,0,51,0
+21.59,noVisitor,120,33,0,0,0,0
+21.59,resetAfterExit,120,33,0,0,0,0
+21.59,plus15pct,120,120,0,0,0,0
+21.59,plus65pct,120,120,112,112,0,0
+21.60,asObserved,120,120,110,110,0,0
+21.60,noVisitor,120,120,110,110,0,0
+21.60,resetAfterExit,120,120,102,102,0,0
+21.60,plus15pct,120,120,120,120,0,0
+21.60,plus65pct,120,120,120,120,0,0

@@ -82,6 +82,40 @@ enum RegistrationChecks {
             expect(tiny.feed(&tracker, group: true) == nil, "Unresolved group member")
             expect(small.feed(&tracker, group: true) { $0["left_hip"] = small.mark(88, -300) } == nil, "Inconsistent torso")
         }
+        // A distant person should not blink out on the way closer when
+        // the shoulders clear the absolute limit before the relative one.
+        for h in [360, 480, 720, 1080] {
+            let limit = max(18, 0.025 * Double(h))
+            for group in [false, true] {
+                func distant(_ span: Double, _ edit: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
+                    let f = Frame(height: h, center: CGPoint(x: 620, y: 112), scale: span / 320)
+                    tracker.reset()
+                    return f.feed(&tracker, group: group) { j in
+                        for (side, x) in [("left", 88.0), ("right", -88.0)] {
+                            j[side + "_knee"] = f.mark(x, 924)
+                            j[side + "_ankle"] = f.mark(x, 1347)
+                            j[side + "_elbow"] = f.mark(2 * x, 260)
+                        }
+                        edit(&j)
+                    }
+                }
+                for span in stride(from: limit + 0.5, through: max(30, Double(h) * 0.045), by: 1) {
+                    expect(distant(span)?.partial == false, "A hole in the distant approach")
+                }
+                expect(distant(limit - 0.5) == nil, "Too small to resolve")
+                for key in ["right_ankle", "left_knee", "left_eye", "nose", "right_hip"] {
+                    expect(distant(limit + 1) { $0[key] = nil } == nil, "Weak distant support")
+                }
+                expect(distant(limit + 1) { j in
+                    for name in ["hip", "knee", "ankle"] {
+                        for side in ["left_", "right_"] {
+                            let v = j[side + name]!
+                            j[side + name] = Landmark(x: v.x + 0.006, y: v.y, confidence: v.confidence)
+                        }
+                    }
+                } == nil, "Borrowed waist and legs")
+            }
+        }
         // Low light can weaken the nose and one hip at the same time.
         // Exercise both sides, including the weak shoulders from the
         // distant entrance replay. Reject conflicting or borrowed points.

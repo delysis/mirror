@@ -81,6 +81,67 @@ import ImageIO
         precondition(again[0].id==primary && again[1].id==second && session.exposure.others.count==1)
         _=step([b])
         precondition(session.exposure.others.isEmpty && center(session.exposure.rig!)>0.65)
+        // A 21-pixel body remains as the nearer visitor walks out.
+        // Test both orders, the rendered centers and the actual ID passed
+        // into Session. Holding the departed person's pose is a failure.
+        var distant = [String:Landmark]()
+        func mark(_ dx: Double, _ dy: Double) -> Landmark {
+            Landmark(x: 0.29 + dx * 21 / 320 / Double(w),
+                     y: 0.36 + dy * 21 / 320 / Double(h), confidence: 0.85)
+        }
+        for (side, sign) in [("left_", 1.0), ("right_", -1.0)] {
+            distant[side + "shoulder"] = mark(160 * sign, 0)
+            distant[side + "eye"] = mark(34 * sign, -175)
+            distant[side + "hip"] = mark(88 * sign, 503)
+            distant[side + "knee"] = mark(88 * sign, 924)
+            distant[side + "ankle"] = mark(88 * sign, 1347)
+        }
+        distant["nose"] = mark(0, -146)
+        distant["neck"] = mark(0, 0)
+        distant["root"] = mark(0, 503)
+        let guest = step([b,distant])[1].id
+        for i in 0..<12 {
+            let tracks = step(i%2 == 0 ? [distant,b] : [b,distant])
+            precondition(tracks[0].id == second && tracks[1].id == guest)
+            let frame = session.exposure
+            precondition(frame.others.count == 1 && abs(center(frame.others[0])-0.29)<0.005)
+        }
+        for _ in 0..<12 {
+            precondition(step([distant])[0].id == guest)
+            let frame = session.exposure
+            precondition(frame.others.isEmpty && frame.rig.map {abs(center($0)-0.29)<0.005} == true)
+        }
+        var fragment = distant
+        fragment["left_hip"] = nil
+        var isolated = CrowdTracker()
+        precondition(isolated.update([fragment],width:w,height:h,time:1).isEmpty)
+        // Same geometry, different confidence. A more complete copy
+        // with a weak eye cannot displace the one that actually fits.
+        var duplicate = distant
+        let eye = distant["left_eye"]!
+        duplicate["left_eye"] = Landmark(x:eye.x,y:eye.y,confidence:0.37)
+        duplicate["left_wrist"] = mark(175, 486)
+        for charts in [[distant,duplicate],[duplicate,distant]] {
+            let resolved = isolated.update(charts,width:w,height:h,time:2)
+            precondition(resolved.count==1 && resolved.first?.joints==distant)
+            isolated = CrowdTracker()
+        }
+        // A replacement appears near the same neck location beyond
+        // prediction range. A proportionate return keeps the prior ID.
+        for replacement in [false,true] {
+            var identity = CrowdTracker()
+            let pair = identity.update([b,distant],width:w,height:h,time:0)
+            _ = identity.update([b],width:w,height:h,time:0.1)
+            var returning = distant
+            if replacement {
+                returning["left_hip"] = mark(112,503)
+                returning["right_hip"] = mark(-112,503)
+            }
+            let after = identity.update([returning,b],width:w,height:h,time:0.32)
+            precondition(pair.count==2 && after.count==2 && pair[0].id==after[0].id)
+            precondition((pair[1].id != after[1].id)==replacement)
+        }
+        print("PASS distant handoff to last visible person")
         // A small returning primary at the edge keeps a slot even when
         // more central candidates would fill the renderer on their own.
         var full=CrowdTracker()

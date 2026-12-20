@@ -18,7 +18,7 @@ trap 'rm -rf "$out"' EXIT
     sed -n '/^struct CrowdTracker {/,/^}$/ { /^struct CrowdTracker {/!p; }' "$camera"
 } > "$out/Association.swift"
 if [[ $mode == --group || $mode == --turns || $mode == --hidden || $mode == --swaps ]]; then
-    swiftc -O -swift-version 5 "$root/Sources/Landmark.swift" "$out/Association.swift" \
+    swiftc -O -swift-version 5 "$root/Sources/"{Landmark,Registration}.swift "$out/Association.swift" \
         "$root/Tests/CrowdGroup.swift" -o "$out/check"
     if [[ $# -gt 0 ]]; then
         "$out/check" "$mode"
@@ -58,7 +58,7 @@ if [[ $mode == --group || $mode == --turns || $mode == --hidden || $mode == --sw
     ' "$out/score.csv"
     exit 0
 fi
-swiftc -O -swift-version 5 "$root/Sources/Landmark.swift" "$out/Association.swift" \
+swiftc -O -swift-version 5 "$root/Sources/"{Landmark,Registration}.swift "$out/Association.swift" \
     "$root/Tests/CrowdCrossing.swift" -o "$out/check"
 "$out/check" | tee "$out/score.csv"
 if [[ $# -eq 0 ]]; then

@@ -1,0 +1,48 @@
+# Keeping the person in the back visible
+
+Mirror 21.60 for macOS, compared with 21.59 at `9bbb5d3`. All tests ran offline. Apple Vision saw composites made from public fixtures. The motion suites used projected measurements with separately scored 3D truth. No live camera or personal imagery was used.
+
+## When the nearest person leaves
+
+In [12 clips](group-exit-v21.60.csv) a person with a nominal 21 px shoulder span stayed behind after a larger visitor walked away. We scored the last ten frames of each clip. Previously, all 51 frames that still showed a rig placed it at the departed visitor. Removing the visitor from the entire clip also removed those 51 rigs. The remaining person had an ID on only 33 of 120 frames. Artificially enlarging that person's measurements by 15% restored the ID on every frame but still produced no overlay. Two separate decisions were dropping them.
+
+The [tracker](../Sources/Camera.swift) now accepts a smaller observation with both shoulders and both hips. [Registration](../Sources/Registration.swift) independently checks a centered torso, both complete legs, hip width and face evidence before accepting a very small body. Its lower scale limit is the larger of 18 px or 2.5% of the short image dimension, measured from the torso. Repeated coordinates with different confidence can now yield one whole, usable observation. A temporary fit resolves ambiguous repeats without updating anyone's live state. A distant reappearance after a gap also gets a body proportion check.
+
+The remaining person now has an ID on all 120 frames and a rig within 5.25 px of their own projected center on **110**. Ten frames still miss. None place the rig within 10 px of the departed visitor. [Render tests](../Tests/RenderChecks.swift) preserve this handoff. [Registration checks](../Tests/RegistrationChecks.swift) cover the size boundaries at multiple resolutions. The prior registration failed 86 of the 627 checks without fixture files. The new one passes all 635 including fixtures.
+
+## Group results
+
+Numbers in each cell run from 21.59 to 21.60. A single number is unchanged. We score each suite separately because an overlay count, a nearby rig and a correctly identified person answer different questions.
+
+| Test and criterion | Group frames | At least one | Everyone |
+| --- | ---: | ---: | ---: |
+| [Porch, Vision](group-backrow-v21.60.csv), placement within 45 px | 222 | 222 | 59 → 71 |
+| [Lobby, Vision](group-backrow-v21.60.csv), same criterion | 126 | 126 | 0 → 11 |
+| [Dim counter, Vision](group-night-v21.60.csv), occupied slot | 642 | 605 → 608 | 122 → 135 |
+| [Night, Vision](group-night-v21.60.csv), occupied slot | 214 | 208 | 112 |
+| [Dock, Vision](group-dock-v21.60.csv), occupied slot | 3,156 | 3,097 | 985 → 994 |
+| [Sitting, rising and lunging](group-floor-v21.60.csv), within a quarter shoulder span | 4,272 | 4,272 | 2,272 → 4,081 |
+| [Small moving bodies](group-small-motion-v21.60.csv), fresh fit | 12,312 | 9,467 → 11,144 | 921 → 5,267 |
+| [Bending at distance](group-stance-v21.60.csv), fresh fit | 2,016 | 1,670 → 1,777 | 686 → 811 |
+| [13 retained session courses](session-v21.60.csv), assigned rig | 103,825 | 103,604 | 91,229 → 92,083 |
+
+Porch and Lobby add 1,440 images with entrances, exits, fragments and different starting arrangements. In the group rows, opacity must exceed 0.5. All 348 have a placement, 82 have everyone covered and 522 of 826 individual opportunities are within tolerance, up from 475. No group identity transfers were recorded. A 45 px radius is generous for tiny bodies. The stricter one-shoulder-width count is 518, up from 473. After an exit, correct single-person placements rose from 9 to 24 of 72, far below the landmark-only result. Lobby still shows visible fading rigs in empty slots 141 times, up from 119. Porch has three false overlays on spliced inputs in both versions.
+
+In the dim counter group the number within 45 px rose from 1,335 to 1,352 of 2,286. A separate held-out dim display control has a rig in 261 of 266 occupied frames, up from 256, and every actor in 239, up from 166. These are repeatable exposure, blur and noise changes to cutouts. They cannot establish performance in a real bar.
+
+## Identity, motion and failure cases
+
+* On [the 13 courses](group-ownership-v21.60.csv), everyone kept their original ID in 86,978 group frames, up from 86,172. Individual fits with the original ID within 0.35 shoulder widths rose from 272,291 to 273,097 of 298,487. All 854 added rigs came from the distant course. [Loss events](group-changes-v21.60.csv) increased from 1,922 to 2,024. Transfers stayed at 297 and sustained exchanges at 109. Sum the 13 named rows in the session table, since its historical subtotal omits four. Reversing detector order left the 104,771 retained audit exposures unchanged.
+* In the 4,272 paired sitting and standing frames, losses after a fit fell from 22 to three, with zero transfers, ID changes or jumps over half a width. [Another two-person distance sweep](group-size-v21.60.csv) retained both original IDs in 1,947 of 2,266 frames, up from 819. The [rejoin test](group-rejoin-v21.60.csv) hides one actor for six frames. With a replacement, 41 of 96 decisions were correct, 15 reused the old ID and 40 were unresolved, versus 4, 22 and 70. With the same actor returning, correct decisions rose from 25 to 53, mistakes from 7 to 15. After a crossing gap the count of observations reusing another person's ID rose from 49 to 152 as the tracker assigned many more IDs.
+* [Small-body measurements](group-small-changes-v21.60.csv) gained 9,558 fresh placements and lost one. Of 32,424 group opportunities, 20,090 passed the combined test, up from 11,424. Across all sizes in that challenge, [measurements carrying another actor's ID](group-small-identity-v21.60.csv) rose from 51 to 148 and fits to fabricated composites from 146 to 722. The [exact duplicate test](group-redundancy-v21.60.csv) went from 1,224 blank frames to zero in 2,160 and from 576 redundant rigs to zero. With independent point noise, redundant rigs rose from 519 to 786. [Genuine neighbors and partial copies](group-duplicates-v21.60.csv) are separate controls.
+* On Dock, [placements within 45 px](group-direction-v21.60.csv) fell from 8,049 to 8,046 of 11,268, with 15 losses and 12 gains. Severe errors rose from 15 to 18, all three new cases during fast vertical motion in Rising 24. Lantern 5 lost a profile as its shoulder span collapsed. The six [additional seeds](group-dock-extra-v21.60.csv) gained 79 net placements within tolerance. All [26 prior target observations](group-distant-v21.60.csv) stayed within 21.54 px. [Compass](group-compass-v21.60.csv) gained two net group placements but still dropped an actor on Mixed 31 frames 6–8. The [624-image crossing](group-pass-v21.60.csv) still has two transfers and three ID changes.
+* [Turn tracking](../Sources/TurnTracker.swift) gives less weight to confidence differences alone below 26 px. At identical coverage of 2,594 fresh test fits, [errors over 90°](group-small-turns-v21.60.csv) fell from 534 without the adjustment to 327 with it. In the retained synthetic geometry controls, 363 additional placements also exposed 85 more chest-axis errors above 105°. Of these, 69 were in solo Bearing. In Arrivals groups, at least one rig remained on 3,812 of 5,912 frames in both versions. Everyone kept their original rig on 3,422 frames, up from 3,404, but acceptable actor poses fell from 8,147 to 8,134 of 14,780. On clip 412 guest 2 turns away. Only two of the last 23 samples clear the profile threshold. The final axis error is 105.9° but falls to 22.5° when only image measurements are enlarged by 2.5%. This is a remaining size-sensitive orientation error.
+* The [shared occlusion trials](group-occlusion-v21.60.csv) retain their combined scores across eight suites. [Entrances](group-door-v21.60.csv) retain 14,015 complete frames out of 14,208. [Turns and label reversals](group-evidence-v21.60.csv), [admission tests](group-admission-v21.60.csv) and [altered stances](group-stance-change-v21.60.csv) separate retention, wrong direction and unsupported poses.
+
+## Paired and solo controls
+
+[414 paired runs](hatha-v21.60.csv) used seeds 215001, 216001 and 842197 with identical inputs per comparison. All summaries, 14 targeted trials and two ankle traces matched 21.59. 390 starts completed, totaling 673,920 frames. The mean fraction within 100 mm was 75.64% counting 24 failed starts as zero. There were 587,090 missing and 640,098 unlocated joints. Neither view recorded a detached chain, rib crossing, socket intrusion or rib entry under the test's geometric definitions.
+
+Mean course p95 was 136.0 mm for absolute position, 33.9 px for image position, 11.14% for scale, 6.77° for hip orientation, 10.09° for shoulders, 7.03° for chest, 17.8 mm for step error and 28.0 mm for second differences. Locally visible joints scored 86.74% on Mac and 84.33% on phone. Hidden joints scored 33.55% and 32.22%. Maxima still reach 1,120.6 mm joint error, 10,801.8 mm/s velocity error and 360.1 mm planted-foot motion. These controls measure regressions and do not establish real-world accuracy.
+
+The solo placement comparison was unchanged. The package passed nine layouts, ten anatomy plates, five public fixtures and the resource-level group checks including the five-person grid. The signed executable SHA-256 is `34813d0f30053d17cb74d30e685c5279e55ca133b460a19305a41012b9f112b9`. The local synthetic report archive includes the source manifests, independent generators, detailed scoring definitions, inputs or regeneration commands, and reproduction steps in REPLAY.md.

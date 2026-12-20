@@ -100,18 +100,57 @@ struct CrowdTracker {
         let hasHips:Bool
         let span,priority:Double
 
+        // Confidence may change when a crop repeats the same detection.
+        // Keep one whole observation. Never construct a hybrid skeleton.
+        func contains(_ key:String,_ point:Landmark)->Bool {
+            guard let other=joints[key] else {return false}
+            return other.x==point.x && other.y==point.y
+        }
+        func covers(_ other:Candidate)->Bool {
+            joints.count>=other.joints.count && other.joints.allSatisfy { contains($0.key,$0.value) }
+        }
+
+        // A wrist can be missing from the only chart with usable eyes.
+        // Compare fits only for geometrically redundant detections, before
+        // choosing the more complete one. Never update a live tracker here.
+        func canFit(width:Int,height:Int)->Bool {
+            var probe=Registration()
+            return probe.update(joints:joints,people:1,width:width,height:height,time:0,group:true) != nil
+        }
+
         // Overlapping detections can repeat a subset of another body or
         // splice two bodies together. Only use fully supported originals
         // as donors. Reciprocal blends have no independent donors.
         // A single distinct measurement preserves the candidate.
-        static func removeCopies(from observed:inout [Candidate]) {
+        static func removeCopies(from observed:inout [Candidate],width:Int,height:Int) {
             guard observed.count>1 else {return}
+            // Sort first so the winner of an exact tie is independent of
+            // detector order. Keep distinct measurements at the same center.
+            observed.sort(by:precedes)
+            var unique=[Candidate]()
+            for candidate in observed {
+                if let i=unique.firstIndex(where:{ old in
+                    guard old.center==candidate.center else {return false}
+                    if old.joints.count==candidate.joints.count {return old.covers(candidate)}
+                    return old.complete && candidate.complete && old.hasHips && candidate.hasHips &&
+                           (old.covers(candidate) || candidate.covers(old))
+                }) {
+                    let oldFits=unique[i].canFit(width:width,height:height)
+                    let newFits=candidate.canFit(width:width,height:height)
+                    if oldFits != newFits ? newFits : candidate.joints.count>unique[i].joints.count {
+                        unique[i]=candidate
+                    }
+                } else {
+                    unique.append(candidate)
+                }
+            }
+            observed=unique
             let full=observed.filter { $0.complete && $0.direct[3] != nil && $0.direct[4] != nil }
             let donors=full.indices.compactMap { i -> Candidate? in
                 let body=full[i]
                 let independent=body.joints.contains { key,point in
                     !full.indices.contains { j in
-                        i != j && full[j].joints.count>=body.joints.count && full[j].joints[key]==point
+                        i != j && full[j].joints.count>=body.joints.count && full[j].contains(key,point)
                     }
                 }
                 return independent ? body:nil
@@ -119,13 +158,12 @@ struct CrowdTracker {
             observed.removeAll { body in
                 // Even an incomplete chart can take the original's ID.
                 if donors.contains(where: { donor in
-                    donor.joints.count>body.joints.count &&
-                    body.joints.allSatisfy { donor.joints[$0.key]==$0.value }
+                    donor.joints.count>body.joints.count && donor.covers(body)
                 }) {return true}
                 guard donors.count>1,body.complete,body.direct[5] != nil,
                       body.direct[3] != nil || body.direct[4] != nil else {return false}
                 let others=donors.filter { $0.joints.count>=body.joints.count && $0.joints != body.joints }
-                return body.joints.allSatisfy { key,point in others.contains { $0.joints[key]==point } }
+                return body.joints.allSatisfy { key,point in others.contains { $0.contains(key,point) } }
             }
         }
 
@@ -257,11 +295,8 @@ struct CrowdTracker {
 
     // A different person can emerge in the same place after an occlusion.
     // A depth change scales lengths together. A turn can narrow both
-    // widths. Reject a rejoin only if the widths and lengths move in
-    // opposite directions while the head stays put relative to the
-    // neck. A fold can also shorten the torso, but often brings the
-    // face closer, enlarging its offset from the neck.
-    private static func incompatibleShape(_ a:[P?],_ b:[P?])->Bool {
+    // widths. Compare proportions only when both poses are broad.
+    private static func incompatibleShape(_ a:[P?],_ b:[P?],distant:Bool)->Bool {
         func spans(_ points:[P?])->SIMD4<Double>? {
             guard let l=points[0],let r=points[1],let neck=points[2],
                   let h=points[3],let g=points[4],let root=points[5] else {return nil}
@@ -275,6 +310,13 @@ struct CrowdTracker {
         guard let first=spans(a),let last=spans(b),
               let n=a[2],let nose=a[6],let m=b[2],let tip=b[6] else {return false}
         let ratio=first.z>last.z ? last/first:first/last
+        // Beyond the motion prediction window a tiny stationary return
+        // has little evidence of identity. Require consistent relative
+        // shoulder width, hip width and torso length. Keep the motion
+        // model for walkers crossing the old location.
+        if distant,simd_distance(n,m)<0.4*min(first.z,last.z),
+           max(ratio.x,ratio.y,ratio.z)>1.14*min(ratio.x,ratio.y,ratio.z) {return true}
+        // A fold can shorten the torso but often brings the face closer.
         let smaller=min(ratio.x,ratio.y)
         let (longHead,shortHead)=first.z>last.z ? (nose-n,tip-m):(tip-m,nose-n)
         return smaller>1.10 && max(ratio.z,ratio.w)<0.88 &&
@@ -287,7 +329,8 @@ struct CrowdTracker {
         guard width>0,height>0,time.isFinite else {return []}
         if pixels != size {tracks.removeAll();size=pixels}
         tracks.removeAll {time<$0.time || time-$0.time>Self.retention}
-        let minimum=max(12,0.03*min(pixels.x,pixels.y))
+        let shortSide=min(pixels.x,pixels.y)
+        let minimum=max(12,0.03*shortSide)
         var observed=[Candidate]()
         for joints in candidates {
             func point(_ name:String)->P? {
@@ -310,16 +353,21 @@ struct CrowdTracker {
             let span:Double
             if weak && hip==nil,let neck {span=2*simd_distance(neck,shoulder)}
             else {span=max(across,torso)}
-            guard span>=minimum else {continue}
+            // Preserve the identity of a distant, resolved torso through
+            // a handoff. A partial hint cannot create a tiny new track.
+            if span<minimum {
+                guard span>=max(12,0.025*shortSide), l != nil, r != nil,
+                      point("left_hip") != nil, point("right_hip") != nil else {continue}
+            }
             let fromCenter=simd_distance(center/pixels,P(repeating:0.5))
             let score=span*(1-fromCenter)*(across>=minimum ? 1:0.55)
             // Keep the independently moving head cue last for weighting.
             let cues=[l,r,neck,point("left_hip"),point("right_hip"),point("root"),point("nose")]
-            if observed.contains(where: { $0.center==center && $0.joints==joints }) {continue}
-            observed.append(Candidate(joints:joints,center:center,cues:cues,direct:cues,complete:l != nil && r != nil,weak:weak,
-                                      hasHips:hip != nil,span:span,priority:score))
+            let candidate=Candidate(joints:joints,center:center,cues:cues,direct:cues,
+                                    complete:l != nil && r != nil,weak:weak,hasHips:hip != nil,span:span,priority:score)
+            observed.append(candidate)
         }
-        Candidate.removeCopies(from:&observed)
+        Candidate.removeCopies(from:&observed,width:width,height:height)
         observed.sort(by:Candidate.precedes)
         guard !observed.isEmpty else {return []}
 
@@ -349,7 +397,8 @@ struct CrowdTracker {
             for (j,new) in observed.enumerated() {
                 let span=(old.span+new.span)*0.5
                 if new.weak && time-old.supported>0.35 {continue}
-                if interrupted,Self.incompatibleShape(old.direct,new.direct) {continue}
+                if interrupted,Self.incompatibleShape(old.direct,new.direct,
+                    distant:dt>Self.predictionHorizon && span<0.04*shortSide) {continue}
                 // A full-width pair reversing abruptly during a crossing
                 // suggests a detector label swap. A turn passes through
                 // profile. Compare consecutive measured axes here, since

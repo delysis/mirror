@@ -10,7 +10,7 @@ swiftc -O -swift-version 5 Sources/{Landmark,Registration}.swift Tests/Registrat
   partial=Tests/Poses/laptop.json partial=Tests/Poses/laptop720b.json partial=Tests/Poses/portrait.json \
   hidden=Tests/Poses/blank.json hidden=Tests/Poses/two.json
 python3 Tests/CameraChecks.py
-swiftc -O -swift-version 5 Sources/{Landmark,SurfaceDetection,Spatial}.swift "$out/main.swift" -o "$out/camera"
+swiftc -O -swift-version 5 Sources/{Landmark,Registration,SurfaceDetection,Spatial}.swift "$out/main.swift" -o "$out/camera"
 "$out/camera"
 swiftc -swift-version 5 Sources/SurfaceDetection.swift Tests/JawSynthetic.swift -o "$out/jaw"
 "$out/jaw"

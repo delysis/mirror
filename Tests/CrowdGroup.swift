@@ -315,9 +315,13 @@ func checkWeakCrowd() {
     for reversed in [false,true] {
         tracker=CrowdTracker()
         let originals=ids(0,[a,b])
-        for (i,copy) in [a,partial,splice].enumerated() {
+        let copies = [a,partial,splice]
+        let rescored = copies.map { chart in
+            chart.mapValues { Landmark(x:$0.x,y:$0.y,confidence:0.38) }
+        }
+        for (i,copy) in (copies + rescored).enumerated() {
             let frames=reversed ? [copy,b,a]:[a,b,copy]
-            precondition(ids(Double(i+1)/30,frames)==originals,"Duplicate crowded out an original")
+            precondition(ids(Double(i+1)/60,frames)==originals,"Duplicate crowded out an original")
         }
         // A unique measurement must survive, even at the same center.
         var independent=splice
