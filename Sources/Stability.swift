@@ -119,8 +119,14 @@ struct Stability {
             }
             // Without waist evidence require both upper landmarks on a
             // short-lived match. This branch cannot acquire a new body.
-            guard subject.partialMatch,a==nil,b==nil,let neck,l==nil || r==nil else {return false}
-            return single && simd_distance(neck,q.origin)<0.17*raw
+            guard a==nil,b==nil,let neck,simd_distance(neck,q.origin)<0.17*raw else {return false}
+            if l != nil,let r {
+                // A close shoulder pair and neck can keep a recently
+                // measured torso visible even if both hips are obscured.
+                guard let prior,f.time-prior.time<=0.15 else {return false}
+                return single && simd_distance(r,q.at(-160*cos(fit.yaw),1315))<0.25*raw
+            }
+            return subject.partialMatch && single
         }()
         let held=(fit.bridging && !anchored) || f.personCount != 1
         func point(_ key:String)->V2? {held ? nil:m.joint(key,0.4)}

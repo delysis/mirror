@@ -183,6 +183,42 @@ import ImageIO
         _=step([next])
         precondition(session.exposure.others.isEmpty)
         print("PASS partially obscured guest survives primary handoff")
+        // The lead leaves temporarily. Their stand-in is still there
+        // on return but has lost a shoulder or both hip measurements.
+        func distantBody(_ x:Double,_ width:Double,_ height:Double)->[String:Landmark] {
+            func p(_ dx:Double,_ dy:Double)->Landmark {
+                Landmark(x:(x+dx)/Double(w),y:(298+dy)/Double(h),confidence:0.95)
+            }
+            return ["neck":p(0,0),"root":p(0,height),"nose":p(0,-0.32*height),
+                    "left_shoulder":p(width/2,0),"right_shoulder":p(-width/2,0),
+                    "left_hip":p(width/4,height),"right_hip":p(-width/4,height)]
+        }
+        let lead=distantBody(630,76,122),witness=distantBody(190,32,51)
+        let standIn=distantBody(810,39,62)
+        for hidden in [["left_shoulder"],["left_hip","right_hip","root","nose"]] {
+            tracker=CrowdTracker()
+            session.transition(.off)
+            session.transition(.live)
+            var id:Int?
+            for i in 0..<22 {
+                var group=[witness]
+                if i<6 || i>=12 {group.append(lead)}
+                let subject=(11..<17).contains(i) ? standIn.filter{!hidden.contains($0.key)}:standIn
+                group.append(subject)
+                let row=step(group)
+                let seen=row.first{$0.joints==subject}?.id
+                if i==0 {id=seen}
+                precondition(seen != nil && seen==id)
+                if i==10 {precondition(row.first?.id==id)}
+                if i==12 {precondition(row.first?.joints==lead)}
+                let view=session.exposure
+                let rigs=[view.rig].compactMap{$0}+view.others
+                precondition(rigs.count==row.count && rigs.filter{abs(center($0)*Float(w)-810)<12}.count==1)
+            }
+            _=step([lead,witness])
+            precondition(session.exposure.others.count==1)
+        }
+        print("PASS returning lead keeps the partially visible guest on their own rig")
         // A small returning primary at the edge keeps a slot even when
         // more central candidates would fill the renderer on their own.
         var full=CrowdTracker()

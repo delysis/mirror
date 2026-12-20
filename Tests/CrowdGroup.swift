@@ -465,6 +465,54 @@ private func checkSharedGap() {
                 "left_shoulder":p(w/2,0),"right_shoulder":p(-w/2,0),
                 "left_hip":p(w/4,h),"right_hip":p(-w/4,h)]
     }
+    // Vary the last exposure independently. Both people stop while
+    // hidden, where coasting would have put them on opposite sides.
+    for speed in [7.0,14.0] {
+        var tracker=CrowdTracker()
+        var owners=[Int:Int]()
+        for n in -12...9 {
+            let k=Double(min(n,0))
+            var row=[(0,torso(950,300,75,115))]
+            if n<=0 || n>=5 {row.append((1,torso(600+speed*k,300,43,75)))}
+            if n<0 || n>=5 {row.append((2,torso(644-speed*(k+1),307,42,59)))}
+            if n%2==0 {row.reverse()}
+            let out=tracker.update(row.map{$0.1},width:1280,height:720,time:1+Double(n)/20)
+            precondition(out.count==row.count)
+            for (actor,joints) in row {
+                let id=out.first{$0.joints==joints}?.id
+                if n == -12 {owners[actor]=id}
+                precondition(id != nil && id==owners[actor],"Switched walkers after asynchronous stop")
+            }
+        }
+    }
+    // The one visible body can change at the overlap. Contrast that
+    // handoff with the same angular size reached over several frames
+    // by the original walker approaching or receding from the lens.
+    for delta in [-0.07,0.07] {
+        for continuous in [true,false] {
+            var tracker=CrowdTracker()
+            var owners=[Int:Int]()
+            for n in -12...9 {
+                let travel=Double(4*(min(n+5,0)+max(n+1,0)))
+                let scale=continuous ? 1+delta*Double(min(4,max(0,n+4)))/4:1
+                var row=[(0,torso(950,300,75,115))]
+                if n<0 || n>=3 || continuous {
+                    row.append((1,torso(550+travel,300,54*scale,86*scale)))
+                }
+                if n <= -5 || (!continuous && n>=0) {
+                    row.append((2,torso(550-travel,300,54*(1+delta),86*(1+delta))))
+                }
+                if n%2==0 {row.reverse()}
+                let out=tracker.update(row.map{$0.1},width:1280,height:720,time:1+Double(n)/20)
+                precondition(out.count==row.count)
+                for (actor,joints) in row {
+                    let id=out.first{$0.joints==joints}?.id
+                    if n == -12 {owners[actor]=id}
+                    precondition(id != nil && id==owners[actor],"Confused depth change with handoff")
+                }
+            }
+        }
+    }
     // Two people approach behind a foreground obstruction. One
     // shoulder pair narrows before they vanish. The nearer torso
     // returns first, either braking or continuing through the gap.

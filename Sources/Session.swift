@@ -209,6 +209,18 @@ private struct GuestTrack {
     private(set) var motion=Motion()
     private(set) var time:Double = -.infinity
 
+    init() {}
+
+    init(time:Double,registration:Registration,turns:TurnTracker,profile:ProfileTracker,
+         stability:Stability,motion:Motion) {
+        self.time=time
+        self.registration=registration
+        self.turns=turns
+        self.profile=profile
+        self.stability=stability
+        self.motion=motion
+    }
+
     mutating func update(_ person:CrowdPose,in raw:PoseFrame)->Match? {
         time=raw.time
         let f=PoseFrame(pixelBuffer:raw.pixelBuffer,time:time,personCount:1,joints:person.aligned ?? person.joints,
@@ -269,13 +281,16 @@ final class Session:ObservableObject {
         return false
     }
 
-    private func updateGroup(_ raw:PoseFrame) {
+    private func updateGroup(_ raw:PoseFrame,demoted:(id:Int,track:GuestTrack)?) {
         guestMatches.removeAll(keepingCapacity:true)
         if !guests.isEmpty {guests=guests.filter{raw.time-$0.value.time<0.45}}
         guard !raw.crowd.isEmpty else {return}
         for person in raw.crowd.dropFirst() {
             if let guest=guests[person.id,default:GuestTrack()].update(person,in:raw) {
                 guestMatches.append(guest)
+            } else if var demoted,demoted.id==person.id,let fit=demoted.track.update(person,in:raw) {
+                guests[person.id]=demoted.track
+                guestMatches.append(fit)
             }
         }
     }
@@ -992,14 +1007,19 @@ final class Session:ObservableObject {
         if let t=match?.frame.time,raw.time<=t {return}
         if let old=match?.frame,old.width != raw.width || old.height != raw.height {clear()}
         let group=independentViews(raw)
+        var demoted:(id:Int,track:GuestTrack)?
         // Blank frames cannot announce a handoff. Compare with the last
         // actual observation while its ID is still eligible for matching.
         if let id=raw.subjectID {
             var lastGroup=subject.flatMap { $0.id==id ? $0.lastGroup:nil }
             if let prior=subject,prior.id != id,raw.time-prior.time<=CrowdTracker.retention {
-                // Changing the primary must not reset unrelated walkers.
-                // Promotion consumes its own history. updateGroup expires
-                // the others and requires a fresh observation to draw.
+                // A guest returning to the lead can demote a still-visible
+                // person mid-crop. Prefer a fresh fit. Only their own group
+                // history can rescue that frame, never an old scan or image.
+                if prior.lastGroup==prior.time,raw.crowd.count>1 {
+                    demoted=(prior.id,GuestTrack(time:prior.time,registration:tracker,turns:turns,
+                                                profile:profileTracker,stability:stability,motion:motion))
+                }
                 let returning=guests.removeValue(forKey:id)
                 clear(keepingGuests:true)
                 // The new primary may have been in view the whole time.
@@ -1027,7 +1047,7 @@ final class Session:ObservableObject {
                 resetVideo()
             }
         }
-        updateGroup(raw)
+        updateGroup(raw,demoted:demoted)
         if pulseSource == .video && !raw.isGroup {
             videoRate=videoPulse.update(raw.pixelBuffer,face:raw.personCount<=1 ? raw.face:nil,time:raw.time)
         }

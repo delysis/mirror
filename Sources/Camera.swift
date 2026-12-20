@@ -612,7 +612,14 @@ struct CrowdTracker {
                         cost=d
                     }
                 }
-                guard recovery != nil || squared<limit*limit else {continue}
+                // A pair can slow down or turn back while hidden. Keep a
+                // stopped prediction only for a reciprocal shape check.
+                // It cannot claim a detection on its own.
+                if recovery==nil && squared>=limit*limit {
+                    guard competing,dt>Self.predictionHorizon*0.5,count>=5,
+                          simd_length_squared(motion-old.lag)+shape<limit*limit else {continue}
+                    pairedOnly=true
+                }
 
                 // Two walkers emerging together may have already crossed
                 // beyond the prediction horizon. For reciprocal exchanges
@@ -640,19 +647,41 @@ struct CrowdTracker {
                                   motion:motion,count:count,cues:cues))
             }
         }
-        // A single returning torso can be the only possible match for
-        // several missing walkers. Their velocity predictions are stale.
-        // Increase the weight of relative joint positions only in this
-        // contest. Keep the normal costs for a distinct second return,
-        // a current walker, a weak crop or an alternate recovery path.
-        if edges.lazy.compactMap(\.returnCost).prefix(2).count==2 {
+        // Several walkers may have only one possible assignment. If
+        // all were absent, give shape more weight than stale velocity.
+        // Displacing an active walker needs a visible discontinuity.
+        if edges.contains(where:{$0.returnCost != nil}) {
             let available=edges.indices.filter {!edges[$0].pairedOnly}
             let choices=Dictionary(grouping:available,by:{edges[$0].old})
             for group in Dictionary(grouping:available,by:{edges[$0].new}).values where group.count>1 {
-                guard group.allSatisfy({ edges[$0].returnCost != nil && choices[edges[$0].old]?.count==1 })
-                    else {continue}
-                for k in group {
-                    if let alternate=edges[k].returnCost {edges[k].cost=alternate}
+                guard group.allSatisfy({choices[edges[$0].old]?.count==1}) else {continue}
+                if group.allSatisfy({edges[$0].returnCost != nil}) {
+                    for k in group {
+                        if let alternate=edges[k].returnCost {edges[k].cost=alternate}
+                    }
+                } else if group.count==2,let k=group.first(where:{edges[$0].returnCost != nil}),
+                          let j=group.first(where:{edges[$0].returnCost==nil}) {
+                    let alt=edges[k],current=edges[j],active=tracks[current.old]
+                    // Both recent centers must overlap this measurement.
+                    // A slow change in depth can look abrupt against the
+                    // filtered shape. Check the unfiltered step and reject
+                    // ongoing motion or a gap in the current observations.
+                    guard !current.rejoined,min(alt.count,current.count)>=6,
+                          time>active.time,time-active.time<0.06,
+                          !tracks.contains(where:{$0.time>active.time}),
+                          !active.direct.prefix(6).contains(nil),
+                          !tracks[alt.old].direct.prefix(6).contains(nil),
+                          simd_length(alt.motion)<0.30*tracks[alt.old].span,
+                          simd_length(current.motion)<0.25*active.span,
+                          current.shapeError>0.045,alt.shapeError<0.025,
+                          alt.shapeError*2<current.shapeError,
+                          let neck=active.direct[2],let root=active.direct[5],
+                          let upper=active.cues[2],let lower=active.cues[5],
+                          let now=current.cues[2],let waist=current.cues[5] else {continue}
+                    let last=simd_distance(neck,root)
+                    let change=abs(last-simd_distance(now,waist))
+                    guard change>0.05*last,change>2*abs(last-simd_distance(upper,lower)) else {continue}
+                    edges[k].cost=alt.shapeError
                 }
             }
         }
@@ -730,17 +759,35 @@ struct CrowdTracker {
                   let now=torso(edge.cues) else {return 0}
             return abs(now-before)/old.span
         }
+        func travelError(_ edge:Edge,stopped:Bool)->Double {
+            let old=tracks[edge.old]
+            let error=stopped ? edge.motion-old.lag:edge.residual
+            return simd_length_squared(error)/(old.span*old.span)
+        }
         for i in chosen.indices {
             for j in 0..<i {
                 let a=edges[chosen[i]],b=edges[chosen[j]]
                 guard !a.pairedOnly,!b.pairedOnly,
                       let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
-                      let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
-                      edges[u].pairedOnly==edges[v].pairedOnly else {continue}
+                      let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}) else {continue}
                 let c=edges[u],d=edges[v]
                 let first=tracks[a.old].time,second=tracks[b.old].time
-                // Only compare asynchronous tracks if both have been
-                // absent. A stale track cannot displace a current one.
+                // Two complete torsos fit their previous lengths after braking.
+                // Require both to reject the original assignment and
+                // the stopped pair to improve the position prediction.
+                if time-min(first,second)>Self.predictionHorizon*0.5,
+                   !a.rejoined,!b.rejoined,!c.rejoined,!d.rejoined,
+                   min(lengthError(a),lengthError(b))>0.16,
+                   max(lengthError(c),lengthError(d))<0.10,
+                   travelError(c,stopped:true)+travelError(d,stopped:true) <
+                   travelError(a,stopped:false)+travelError(b,stopped:false) {
+                    chosen[i]=u
+                    chosen[j]=v
+                    continue
+                }
+                guard c.pairedOnly==d.pairedOnly,!c.pairedOnly || (c.rejoined && d.rejoined) else {continue}
+                // For incomplete torsos either the observations were
+                // simultaneous or both tracks must have been absent.
                 // Use the axis alone only when both shoulder pairs are
                 // incomplete and there is no common shoulder to compare.
                 let bothMissing=time-max(first,second)>Self.predictionHorizon*0.5
