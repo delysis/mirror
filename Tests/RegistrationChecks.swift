@@ -64,7 +64,7 @@ enum RegistrationChecks {
         }
 
         // Individual observations in a group can be farther from the
-        // lens. Only a complete, supported torso gets the smaller floor.
+        // lens. Here, a mid-frame torso must have all four anchors.
         for h in [480, 720, 1080] {
             let span = max(27, 0.05 * Double(h))
             let small = Frame(height: h, scale: span / 320)
@@ -82,6 +82,33 @@ enum RegistrationChecks {
             expect(tiny.feed(&tracker, group: true) == nil, "Unresolved group member")
             expect(small.feed(&tracker, group: true) { $0["left_hip"] = small.mark(88, -300) } == nil, "Inconsistent torso")
         }
+        // In a 720p group, two small faces were tracked all the way to
+        // the lower edge. Both rigs vanished as the hips went off-screen.
+        for span in [33.0, 42.0] {
+            let crop = Frame(height: 720, center: CGPoint(x: 645, y: 666), scale: span / 320, hips: false)
+            expect(crop.feed(&tracker, group: true)?.partial == true, "Distant bottom crop")
+            expect(crop.feed(&tracker) == nil, "Solo bottom crop")
+            for key in ["left_eye", "right_eye", "nose", "right_shoulder", "left_shoulder"] {
+                expect(crop.feed(&tracker, group: true) { $0[key] = nil } == nil, "Unconfirmed crop")
+            }
+            for key in ["left_hip", "right_hip", "root", "right_knee", "left_knee"] {
+                expect(crop.feed(&tracker, group: true) { $0[key] = crop.mark(0, 200) } == nil, "Conflicting crop")
+            }
+            expect(crop.feed(&tracker, group: true) { j in
+                j["left_eye"] = crop.mark(130, -175)
+                j["right_eye"] = crop.mark(62, -175)
+                j["nose"] = crop.mark(96, -146)
+            } == nil, "Neighbor's face")
+            expect(crop.feed(&tracker, group: true) { j in
+                let left = j["left_eye"]
+                j["left_eye"] = j["right_eye"]
+                j["right_eye"] = left
+            } == nil, "Reversed eyes")
+        }
+        let narrow = Frame(height: 720, scale: 27.0 / 320, length: 580)
+        expect(narrow.feed(&tracker, group: true)?.partial == false, "Resolved vertical axis")
+        expect(narrow.feed(&tracker, group: true) { $0["left_eye"] = nil } == nil, "Unconfirmed vertical axis")
+        expect(narrow.feed(&tracker) == nil, "Narrow solo")
         for angle in [-0.44, 0.0, 0.24, 0.40] {
             for scale in [0.49, 0.94] {
                 tracker.reset()

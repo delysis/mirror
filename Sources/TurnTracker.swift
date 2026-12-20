@@ -929,8 +929,17 @@ struct ProfileTracker {
             shaft=V2(0,span*ratio)
             origin=hip-shaft
         } else {return nil}
-        guard span.isFinite,span>35,span<min(size.x,size.y)*1.42,
+        guard span.isFinite,span >= Float(Registration.minimumSpan),span<min(size.x,size.y)*1.42,
               shaft.y>0.025*simd_length(shaft) else {return nil}
+        // Continue a distant profile from fresh measurements on this track.
+        // Do not acquire polarity at this scale or rely on a single joint.
+        let distant = span <= 35
+        if distant {
+            guard group, measured, let prior, f.time-prior.observed < 0.15,
+                  ["left_shoulder","right_shoulder","left_hip","right_hip"].allSatisfy({
+                      data.point($0,0.4) != nil
+                  }) else {return nil}
+        }
         let deep=shaft.y<0.72*simd_length(shaft)
         // One current endpoint plus the chest outline may briefly support
         // the last measured axis. A lost anchor cannot renew this interval.
@@ -966,6 +975,7 @@ struct ProfileTracker {
                 !(0.58...1.72).contains(span/p.span) {reset()}
         }
         let old=prior
+        if distant && old == nil {return nil} // Motion check rejected continuity.
         let near=data.nearSide()
         let depth=f.spatial.flatMap { s -> Float? in
             guard s.quality>0.35,(0...0.23).contains(f.time-s.time),

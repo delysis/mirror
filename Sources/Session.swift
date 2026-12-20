@@ -1033,7 +1033,7 @@ final class Session:ObservableObject {
         if let primary=f.crowd.first,primary.id==f.subjectID,let aligned=primary.aligned {
             f.joints=aligned
         }
-        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time,group:f.crowd.count>1)
+        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time,group:f.isGroup)
         if f.personCount>1 {
             clearRock()
             clearPair()

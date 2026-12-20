@@ -20,6 +20,7 @@ struct TorsoFit {
 
 /// One tracker per video stream. No frame retention or extrapolation across a lost subject.
 struct Registration {
+    static let minimumSpan = 26.0
     private typealias V = SIMD2<Double>
     private struct Sample {
         let time: Double
@@ -90,7 +91,7 @@ struct Registration {
         // A distant group member can have a well-resolved torso even
         // when the shoulders alone are too small for a partial fit.
         let small = span < 0.06 * shortSide
-        guard span >= max(26, 0.04 * shortSide), across.x > 0.64 * span else { return nil }
+        guard span >= Self.minimumSpan, across.x > 0.64 * span else { return nil }
         if small && !group { return nil }
         let u = across / span, v = V(-u.y, u.x)
         func local(_ delta: V) -> V {
@@ -127,10 +128,34 @@ struct Registration {
             }
         }
         if small {
-            guard !partial, nose != nil,
-                  ["left_shoulder", "right_shoulder", "left_hip", "right_hip"].allSatisfy({
-                      pixel($0, minimum: 0.4) != nil
-                  }) else { return nil }
+            guard let nose, pixel("left_shoulder", minimum: 0.4) != nil,
+                  pixel("right_shoulder", minimum: 0.4) != nil else { return nil }
+            let groupFloor = 0.04 * shortSide
+            if !partial {
+                // The shoulder-to-hip axis can still resolve the torso
+                // when a slight turn narrows the shoulder baseline.
+                guard pixel("left_hip", minimum: 0.4) != nil, pixel("right_hip", minimum: 0.4) != nil,
+                      max(span, span * torso.y * (320 / 503.0)) >= groupFloor else { return nil }
+            } else {
+                // Only use an upper-body observation when the lower edge could
+                // actually cut off the pelvis. A disputed hip is not a crop.
+                guard span >= groupFloor, center.y + 2.03 * across.x >= Double(height),
+                      ["left_hip", "right_hip", "root", "left_knee", "right_knee"].allSatisfy({
+                          pixel($0) == nil
+                      }) else { return nil }
+            }
+            // Require independent facial geometry for crops and foreshortened
+            // shoulders. Vision's neck can be just the shoulder midpoint.
+            if partial || span < groupFloor {
+                guard let l = pixel("left_eye", minimum: 0.4),
+                      let r = pixel("right_eye", minimum: 0.4) else { return nil }
+                let eyes = local(l - r)
+                let mid = (l + r) * 0.5
+                let offset = local(nose - mid)
+                guard eyes.x > 0.08, abs(eyes.y) < eyes.x,
+                      abs(local(mid - center).x) < 0.25, local(nose - center).y < -0.20,
+                      abs(offset.x) < eyes.x, (0...0.30).contains(offset.y) else { return nil }
+            }
         }
         if partial, nose == nil, span < shortSide * 0.21 { return nil }
         return Sample(time: time, width: width, height: height, center: center, across: across,

@@ -307,18 +307,19 @@ extension RenderChecks {
             session.transition(.live)
             session.plate = .bones
             defer {session.transition(.off)}
-            func pose(_ id:Int,_ x:Double,_ span:Double)->CrowdPose {
+            func pose(_ id:Int,_ x:Double,_ span:Double,_ y:Double=260)->CrowdPose {
                 var j=[String:Landmark]()
                 func add(_ name:String,_ a:Double,_ b:Double) {
-                    j[name]=Landmark(x:(x+span*a)/1280,y:(260+span*b)/720,confidence:0.84)
+                    j[name]=Landmark(x:(x+span*a)/1280,y:(y+span*b)/720,confidence:0.84)
                 }
                 add("neck",0,0)
-                add("root",0,1.57)
+                let cropped=y+1.57*span>720
+                if !cropped {add("root",0,1.57)}
                 add("nose",0,-0.5)
                 for side:Double in [-1,1] {
                     let prefix=side>0 ? "left_":"right_"
                     add(prefix+"shoulder",0.5*side,0)
-                    add(prefix+"hip",0.275*side,1.57)
+                    if !cropped {add(prefix+"hip",0.275*side,1.57)}
                     add(prefix+"eye",0.10*side,-0.55)
                 }
                 return CrowdPose(id:id,joints:j)
@@ -337,6 +338,24 @@ extension RenderChecks {
                 let target=lead ? primary:view.others[0]
                 let center=target.pixel(target.transforms[0],0,1315)
                 precondition(simd_distance(center,V2(230,260))<5 && abs(target.scale*320-Float(span))<6)
+            }
+            // Keep the same group status if just one candidate is
+            // usable. Exercise first acquisition, not a stale pose hold.
+            session.transition(.off)
+            session.transition(.live)
+            for i in 0..<12 {
+                let y=664+Double(i)
+                let far=pose(2,230,36,y)
+                let group=lead ? [far]:[near,far]
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:2+Double(i)/30,
+                    personCount:1,joints:group[0].joints,crowd:group,subjectID:group[0].id))
+                let view=session.exposure
+                guard let primary=view.rig,view.others.count==group.count-1 else {
+                    preconditionFailure("Lost cropped group member at frame \(i)")
+                }
+                let target=lead ? primary:view.others[0]
+                let center=target.pixel(target.transforms[0],0,1315)
+                precondition(simd_distance(center,V2(230,Float(y)))<5 && abs(target.scale*320-36)<6)
             }
         }
         print("PASS distant primary and guest")

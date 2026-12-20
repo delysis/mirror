@@ -176,6 +176,22 @@ import CoreVideo
             return PoseFrame(pixelBuffer:base,time:Double(i)/30,personCount:1,joints:j,mask:mask,head:head)
         }
         for side:Float in [-1,1] {
+            // A profile only 30 pixels wide can continue below the
+            // acquisition floor while its own torso is still measured.
+            var small=ProfileTracker()
+            func distant(_ f:PoseFrame,group:Bool=true)->TrackingFit? {
+                small.update(f,tracked:nil,torsoRatio:ratio,group:group)
+            }
+            check(distant(frame(0,side,span:30,pair:true,eye:side))==nil,"tiny profile acquired")
+            check(distant(frame(1,side,span:38,pair:true,eye:side)) != nil,"profile acquisition")
+            for i in 2...10 {
+                let follow=distant(frame(i,side,span:30,pair:true,eye: -side))
+                check(follow != nil && !follow!.bridging && follow!.yaw*side>1,"lost distant profile")
+            }
+            check(distant(frame(11,side,span:30,pair:true),group:false)==nil,"tiny solo")
+            check(distant(frame(12,side,span:30))==nil,"unsupported distant profile")
+            check(distant(frame(13,side,span:24,pair:true))==nil,"unresolved profile")
+            check(distant(frame(16,side,span:30,pair:true,eye:side))==nil,"stale profile")
             var p=ProfileTracker()
             func update(_ f:PoseFrame)->TrackingFit? {p.update(f,tracked:nil,torsoRatio:ratio)}
             let first=update(frame(0,side))!
