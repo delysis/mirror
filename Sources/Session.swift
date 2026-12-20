@@ -846,9 +846,9 @@ final class Session:ObservableObject {
             }
         }
     }
-    private func clear() {
+    private func clear(keepingGuests:Bool=false) {
         subject=nil
-        guests.removeAll()
+        if !keepingGuests {guests.removeAll()}
         guestMatches.removeAll()
         resetVideo()
         pillar=PillarResponse()
@@ -997,8 +997,11 @@ final class Session:ObservableObject {
         if let id=raw.subjectID {
             var lastGroup=subject.flatMap { $0.id==id ? $0.lastGroup:nil }
             if let prior=subject,prior.id != id,raw.time-prior.time<=CrowdTracker.retention {
-                let returning=guests[id]
-                clear()
+                // Changing the primary must not reset unrelated walkers.
+                // Promotion consumes its own history. updateGroup expires
+                // the others and requires a fresh observation to draw.
+                let returning=guests.removeValue(forKey:id)
+                clear(keepingGuests:true)
                 // The new primary may have been in view the whole time.
                 // Carry only their own recent motion across the handoff.
                 if let returning,raw.time-returning.time<=CrowdTracker.retention {

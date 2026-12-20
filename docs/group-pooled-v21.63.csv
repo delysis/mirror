@@ -1,0 +1,3 @@
+eligible,any,all,allOwn,allStrict,someStrict,visible,sent,det,rigs,own,near,strict,eligible_drop,lost,tracked_pairs,id_break,return,return_bad,handoff,wrong_side,large_jump,flip,stray,swapFrames,sustainedSwap,swapsAtEnd,displacedFrames,sustainedDisplaced,over1,sustainedFar,maxSwapMs,maxFarMs,hiddenSent,hiddenRig,tag
+103825,103604,92083,86978,83279,103373,298487,297715,296398,286157,277982,280897,273097,274772,2024,288681,456,4666,304,297,114,249,229,177,2096,109,107,4557,243,214,10,1102,765,2985,1927,base
+103825,103604,92116,87012,83262,103378,298487,297715,296398,286210,278036,280905,273109,274819,1988,288681,454,4666,303,295,115,219,154,177,2096,109,107,4556,243,226,12,1102,765,2985,1927,scoped

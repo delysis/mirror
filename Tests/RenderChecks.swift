@@ -161,6 +161,28 @@ import ImageIO
             precondition((pair[1].id != after[1].id)==replacement)
         }
         print("PASS distant handoff to last visible person")
+        // Three independent walkers. One leaves as a different
+        // guest loses a shoulder. Promoting the fully visible guest
+        // must preserve the partial guest's own recent measurements.
+        tracker=CrowdTracker()
+        session.transition(.off)
+        session.transition(.live)
+        let front=body(0.5,1),next=body(0.75,0.8),third=body(0.22,0.7)
+        var clipped=third
+        clipped["left_shoulder"]=nil
+        for _ in 0..<12 {
+            _=step([front,next,third])
+            precondition(session.exposure.others.count==2)
+        }
+        for i in 0..<10 {
+            _=step([i<7 ? clipped:third,next])
+            let frame=session.exposure
+            precondition(frame.rig.map {abs(center($0)-0.75)<0.04}==true)
+            precondition(frame.others.count==1 && abs(center(frame.others[0])-0.22)<0.04)
+        }
+        _=step([next])
+        precondition(session.exposure.others.isEmpty)
+        print("PASS partially obscured guest survives primary handoff")
         // A small returning primary at the edge keeps a slot even when
         // more central candidates would fill the renderer on their own.
         var full=CrowdTracker()

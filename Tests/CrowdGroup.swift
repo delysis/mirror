@@ -383,6 +383,29 @@ private func checkRepeatedProposals() {
                 let poses=update(n,[a,b,echo,blend])
                 precondition(poses.map(\.id)==originals && poses.allSatisfy { $0.joints==a || $0.joints==b })
             }
+            // Neither crop contains the other. A missing eye in one and
+            // a missing wrist in the other still describe a single pose.
+            var partial=a
+            partial["right_eye"]=nil
+            tracker=CrowdTracker()
+            let merged=update(0,[partial,echo])
+            precondition(merged.count==1 && (merged[0].joints==partial || merged[0].joints==echo))
+            // With neither shoulder pair intact, demand a tighter
+            // match. These two crops differ by 1.4 px at 720p.
+            var cropped=partial
+            cropped["left_shoulder"]=nil
+            var similar=cropped.mapValues {offset($0,1.4)}
+            tracker=CrowdTracker()
+            precondition(update(0,[cropped,similar]).count==2)
+            similar=cropped.mapValues {offset($0,0.7)}
+            tracker=CrowdTracker()
+            precondition(update(0,[cropped,similar]).count==1)
+            // Opposite shoulder fragments lack a common shoulder.
+            var first=partial,second=echo
+            first["left_shoulder"]=nil
+            second["right_shoulder"]=nil
+            tracker=CrowdTracker()
+            precondition(update(0,[first,second]).count==2)
             // A swap of every side label is still a copy if all points
             // agree. Keep the higher-confidence chart unmodified.
             var swapped=a.mapValues {offset($0,0.32)}
@@ -441,6 +464,30 @@ private func checkSharedGap() {
         return ["neck":p(0,0),"root":p(0,h),"nose":p(0,-0.32*h),
                 "left_shoulder":p(w/2,0),"right_shoulder":p(-w/2,0),
                 "left_hip":p(w/4,h),"right_hip":p(-w/4,h)]
+    }
+    // Two people approach behind a foreground obstruction. One
+    // shoulder pair narrows before they vanish. The nearer torso
+    // returns first, either braking or continuing through the gap.
+    for stop in [true,false] {
+        for reverse in [true,false] {
+            var tracker=CrowdTracker()
+            var owners=[Int]()
+            for k in -8...8 {
+                let u=stop && k>0 ? -max(0,k-4):k
+                let v=stop && k>0 ? u-1:k
+                let near=torso(600-7*Double(u),310,k==0 ? 23:44,k==0 ? 61:69)
+                let far=torso(568+7*Double(v),294,36,56.88)
+                var visible=[torso(900,330,59,85)]
+                if k<=0 || k>=4 {visible.append(near)}
+                if k<0 || k>=5 {visible.append(far)}
+                let poses=tracker.update(reverse ? visible.reversed():visible,
+                                         width:1280,height:720,time:Double(k+8)/20)
+                let ids=visible.compactMap { body in poses.first { $0.joints==body }?.id }
+                if k == -8 {owners=ids}
+                precondition(owners.count==3 && ids==Array(owners.prefix(visible.count)),
+                             "Transferred a returning walker to a different torso")
+            }
+        }
     }
     // Same screen position after a gap. A simultaneous change in
     // proportions can distinguish an arrival from a step or a fold.

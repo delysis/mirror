@@ -83,7 +83,9 @@ struct CrowdTracker {
         }
     }
     private struct Edge {
-        let cost,exchange,shapeError,shapeFloor:Double
+        var cost:Double
+        let returnCost:Double?
+        let exchange,shapeError,shapeFloor:Double
         let rejoined,pairedOnly:Bool
         let old,new:Int
         let residual,motion:P
@@ -156,29 +158,39 @@ struct CrowdTracker {
             }
         }
         // Overlapping crops can report a slightly displaced copy.
-        // Require agreement across the smaller chart, including distal
+        // Require agreement across the shared points, including distal
         // joints. A large single disagreement rules out a repeat.
-        func repeats(_ other:Candidate,pixels:P,limit:Double)->Bool {
-            guard (resolved || other.resolved),min(joints.count,other.joints.count)>=10,
+        func repeats(_ other:Candidate,pixels:P,limit budget:Double)->Bool {
+            // Without a shoulder pair, two fragments can even share a
+            // bad neck midpoint. Use the tighter splice tolerance.
+            let limit=complete || other.complete ? budget:budget*0.75
+            guard min(joints.count,other.joints.count)>=8,
                   !complete || !other.complete || simd_distance(center,other.center)<=limit*1.5 else {return false}
-            let (larger,smaller)=joints.count>=other.joints.count ? (self,other):(other,self)
             // A bilateral label swap must agree across the entire
             // pose under one permutation. Never swap individual points.
             let flip=reversed(from:other)
             if flip && !(resolved && other.resolved) {return false}
-            var count=0,energy=0.0
-            for (key,p) in smaller.joints {
+            var count=0,shared=0,energy=0.0
+            var upper=false,lower=false
+            for (key,p) in joints {
                 let name:String
                 if flip && key.hasPrefix("left_") {name="right_"+key.dropFirst(5)}
                 else if flip && key.hasPrefix("right_") {name="left_"+key.dropFirst(6)}
                 else {name=key}
-                guard let q=larger.joints[name] else {return false}
+                guard let q=other.joints[name] else {continue}
+                shared+=1
                 let d=simd_length_squared(P(p.x-q.x,p.y-q.y)*pixels)
                 guard d<=2.25*limit*limit else {return false}
-                if min(p.confidence,q.confidence)>=0.4 {count+=1}
+                if min(p.confidence,q.confidence)>=0.4 {
+                    count+=1
+                    if key.hasSuffix("_shoulder") {upper=true}
+                    if key=="root" || key.hasSuffix("_hip") || key.hasSuffix("_knee") || key.hasSuffix("_ankle") {lower=true}
+                }
                 energy+=d
             }
-            return count>=8 && energy<=Double(smaller.joints.count)*limit*limit
+            // Different crops can each lose a different landmark.
+            // Never infer a duplicate from just the face or just the legs.
+            return count>=8 && upper && lower && energy<=Double(shared)*limit*limit
         }
 
         // A wrist can be missing from the only chart with usable eyes.
@@ -227,9 +239,12 @@ struct CrowdTracker {
                     let old=unique[i]
                     if oldFits != newFits {
                         if newFits {unique[i]=candidate}
+                    } else if candidate.complete != old.complete {
+                        if candidate.complete {unique[i]=candidate}
                     } else if candidate.reversed(from:old) {
                         if candidate.torsoConfidence>old.torsoConfidence {unique[i]=candidate}
-                    } else if candidate.complete==old.complete && candidate.joints.count>old.joints.count {
+                    } else if candidate.joints.count>old.joints.count ||
+                                (candidate.joints.count==old.joints.count && candidate.torsoConfidence>old.torsoConfidence) {
                         unique[i]=candidate
                     }
                 } else {
@@ -615,10 +630,30 @@ struct CrowdTracker {
                     exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
                 }
                 let shapeError=sqrt(shape)/span
-                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,shapeFloor:floor,
+                let age=dt*0.35
+                let returning=competing && dt>0.10 && count>=5 && recovery==nil
+                    ? sqrt(squared+min(8,dt*30)*shape)/span+age:nil
+                edges.append(Edge(cost:cost+age,returnCost:returning,exchange:exchange,
+                                  shapeError:shapeError,shapeFloor:floor,
                                   rejoined:recovery != nil,pairedOnly:pairedOnly,
                                   old:i,new:j,residual:recovery ?? residual,
                                   motion:motion,count:count,cues:cues))
+            }
+        }
+        // A single returning torso can be the only possible match for
+        // several missing walkers. Their velocity predictions are stale.
+        // Increase the weight of relative joint positions only in this
+        // contest. Keep the normal costs for a distinct second return,
+        // a current walker, a weak crop or an alternate recovery path.
+        if edges.lazy.compactMap(\.returnCost).prefix(2).count==2 {
+            let available=edges.indices.filter {!edges[$0].pairedOnly}
+            let choices=Dictionary(grouping:available,by:{edges[$0].old})
+            for group in Dictionary(grouping:available,by:{edges[$0].new}).values where group.count>1 {
+                guard group.allSatisfy({ edges[$0].returnCost != nil && choices[edges[$0].old]?.count==1 })
+                    else {continue}
+                for k in group {
+                    if let alternate=edges[k].returnCost {edges[k].cost=alternate}
+                }
             }
         }
         edges.sort {$0.cost<$1.cost}
