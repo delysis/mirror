@@ -77,7 +77,7 @@ impl Atlas {
 pub fn crop(window: Vec2, frame: Vec2) -> f32 {
     (window / frame).max_element()
 }
-fn orient(yaw: f32) -> Mat4 {
+pub(crate) fn orient(yaw: f32) -> Mat4 {
     // Atlas +X is the subject's left. In the mirrored presentation +X travels left.
     Mat4::from_cols(
         (-Vec3::X).extend(0.),

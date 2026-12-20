@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Camera, inference and release execute on a single worker. The GL thread
  * takes a frame with its own landmarks. No camera or pose data is persisted. */
-final class Video {
+public final class Video {
     interface Listener {void ready(Video video); void failed(Video video);}
     private static final int N=Geometry.N;
     private final Context context;

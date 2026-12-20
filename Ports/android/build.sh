@@ -18,12 +18,22 @@ mkdir "$stage/classes" "$stage/dex"
 "$aapt" compile --dir res -o "$stage/resources.zip"
 "$aapt" link -I "$jar" --manifest AndroidManifest.xml -o "$stage/new.apk" "$stage/resources.zip"
 jars=build/deps/litert.jar:build/deps/litert-api.jar
+kotlin=build/deps/kotlinc/lib
+runtime="$kotlin/kotlin-stdlib.jar"
+compiler=(java -cp "$kotlin/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
+          -jvm-target 1.8 -no-stdlib -no-reflect)
+# Kotlin reads the Java source symbols. javac then links against the resulting
+# Kotlin classes. Test sources never enter the APK.
+"${compiler[@]}" -no-jdk -classpath "$jar:$jars:$runtime" -d "$stage/classes" \
+    src/org/unlatching/mirror/*.{kt,java}
 javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath "$jar:$bt/core-lambda-stubs.jar" \
-    -cp "$jars" -d "$stage/classes" src/org/unlatching/mirror/*.java
+    -cp "$jars:$runtime:$stage/classes" -d "$stage/classes" src/org/unlatching/mirror/*.java
+"${compiler[@]}" -Xfriend-paths="$stage/classes" -classpath "$stage/classes:$runtime" -d "$stage/test" tests/*.kt
+java -ea -cp "$stage/classes:$stage/test:$runtime" org.unlatching.mirror.FocusTestKt build/assets
 javac --release 8 -Xlint:-options -cp "$stage/classes" -d "$stage/test" tests/*.java
-java -ea -cp "$stage/classes:$stage/test" org.unlatching.mirror.GeometryTest
+java -ea -cp "$stage/classes:$stage/test:$runtime" org.unlatching.mirror.GeometryTest
 "$bt/d8" --release --min-api 26 --lib "$jar" --output "$stage/dex" \
-    "$stage/classes"/org/unlatching/mirror/*.class build/deps/litert{,-api}.jar
+    "$stage/classes"/org/unlatching/mirror/*.class "$runtime" build/deps/litert{,-api}.jar
 python3 - "$stage" <<'PY'
 from pathlib import Path
 import sys, zipfile

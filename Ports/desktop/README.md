@@ -4,6 +4,28 @@ Unpack the entire folder. Start **mirror.exe** on Windows or **./mirror** on Lin
 
 Windows needs a 64-bit PC with an OpenGL 3.3 driver and the Microsoft Visual C++ 2015–2022 x64 runtime. The Linux x86-64 archive targets Ubuntu 24.04 or a distribution with compatible glibc, OpenGL, X11 or Wayland and DejaVu or Liberation fonts. Use a local desktop session. Software rendering may be slow.
 
+## Explore the atlas
+
+Choose **Explore** or press **E**. This stops live capture and narration. Closing Explore leaves the camera off. **Tour** follows 24 structures in order. **Library** gives access to every target. Search by name, region, type or atlas ID. For example, try *left femur*, *ankle joint* or *soleus*. The body follows the same mirror convention as the rest of the application. Left and Right refer to the model’s own sides.
+
+The gold surface is the selected anatomy. A joint is marked at its reference point, with the neighboring bone ends lit. **Whole** locates a structure on the full figure. **Isolate** removes the surrounding layers. Each written practice moves from locating the structure to sensing the area and then including it in the rest of the body. Step through at your own pace.
+
+| In Explore | Action |
+|---|---|
+| 1–6 | Front, left, back, right, above and below |
+| Drag / Right drag | Orbit / Pan |
+| Wheel | Zoom over the model or browse over the list |
+| W / I | Whole / Isolate |
+| Tab or / | Search the library |
+| Up / Down | Previous or next structure |
+| Page Up / Page Down | Move eight structures |
+| Left / Right | Previous or next practice step |
+| Space | Advance to the next step |
+| Enter | Finish editing search |
+| Esc | Leave search or close Explore |
+
+## Mirror and practice
+
 | Control | Action |
 |---|---|
 | 1–9 and 0 | Choose an anatomy view |
@@ -20,13 +42,13 @@ Windows needs a 64-bit PC with an OpenGL 3.3 driver and the Microsoft Visual C++
 
 Face the camera with your shoulders visible. Keep your hips in view when possible. The front-facing fit uses seventeen landmarks and estimates the remaining depth from the articulated model. You can adjust scale and position manually. Live view uses a mirrored rectangular camera feed. Frames are processed in memory on this machine. Pause freezes the display and leaves the camera open. Use Stop to release it.
 
-This first desktop port includes the full anatomical mesh, ten views, local single-person tracking and all fourteen narrated chapters, illuminated cross-sections and the Opening lens. It does not include the Mac paired solver, scans, individual finger or jaw tracking, posture-gated effects or heart sensors. The glow is an animation.
+The native Rust desktop app includes the full anatomical mesh, ten views, local single-person tracking and all fourteen narrated chapters, illuminated cross-sections and the Opening lens. It does not include the Mac paired solver, scans, individual finger or jaw tracking, posture-gated effects or heart sensors. The glow is an animation.
 
 ## Building
 
 Run the included package.py from the source project with Python 3.12+, curl and Rust 1.92 or newer. Windows requires the x64 MSVC build tools. Linux requires CMake, a C compiler, SDL video and camera development packages, and a display for the hidden graphics check. The repository's native desktop workflow lists the Linux packages and Xvfb invocation. Downloaded build inputs are pinned by digest.
 
-Use `--self-test` for a camera-free atlas check, blank-image inference and synthetic rig checks. Use `--smoke` to add all ten plates in a hidden OpenGL window. Both exit with a nonzero code on failure.
+Run `mirror.exe --self-test` on Windows or `./mirror --self-test` on Linux for a camera-free check of the distributed mesh, every target and its index ranges, blank-image inference and a synthetic rig. Use `--smoke` to add ten plates and 24 close-ups in a hidden OpenGL window. It requires visible gold pixels before any labels or joint markers are drawn. Use `--explore-smoke` to run the rendering and mesh checks without loading the inference engine. Use `--library-smoke` to verify visible pixels for every isolated target at all six angles at 850 × 520. All return a nonzero exit code on failure.
 
 ## Credits
 

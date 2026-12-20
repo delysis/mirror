@@ -295,6 +295,7 @@ fn main() -> io::Result<()> {
     let extras = Path::new(&args[2]);
     let mut meshes: [Mesh; LAYERS] = std::array::from_fn(|_| Mesh::default());
     verify_links();
+    let mut cuts = vec![];
     let mut parts = [0usize; LAYERS];
     let mut teeth = [0; 2];
     let mut seen = std::collections::BTreeSet::new();
@@ -312,6 +313,7 @@ fn main() -> io::Result<()> {
             assert_eq!(id, if lower { 25 } else { 1 });
             teeth[usize::from(lower)] += 1;
         }
+        cuts.push((id, file, meshes[id].faces.len() * 3));
         if source == "OpenEar Delta" {
             assert_eq!(id, 1);
             let (_, bone) = file.split_once('-').unwrap();
@@ -381,6 +383,24 @@ fn main() -> io::Result<()> {
     let output = Path::new(&args[3]);
     write_mesh(&meshes, output)?;
     verify(output)?;
+    // Record source boundaries before the 175 pose groups lose their object names.
+    // Index offsets refer to the final packed triangle array, including repaired faces.
+    cuts.sort_by_key(|row| row.0);
+    let mut out = BufWriter::new(fs::File::create(output.with_file_name("surfaces.tsv"))?);
+    writeln!(out, "id\tstart\tcount")?;
+    let mut base = 0;
+    for (i, &(group, file, start)) in cuts.iter().enumerate() {
+        let end = match cuts.get(i + 1) {
+            Some(&(next, _, offset)) if group == next => offset,
+            _ => meshes[group].faces.len() * 3,
+        };
+        assert!(end > start);
+        writeln!(out, "{file}\t{}\t{}", base + start, end - start)?;
+        if end == meshes[group].faces.len() * 3 {
+            base += end;
+        }
+    }
+    out.flush()?;
     write_parts(&meshes, &output.with_file_name("parts.json"))
 }
 

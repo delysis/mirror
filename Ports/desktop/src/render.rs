@@ -1,4 +1,5 @@
 use crate::{
+    focus::Focus,
     pose::Image,
     rig::{self, Atlas, GROUPS},
 };
@@ -20,6 +21,7 @@ const FRAG: &str = r#"#version 330 core
 in vec3 n;
 in vec3 atlas;
 uniform vec4 section;
+uniform vec4 joint;
 uniform float thickness;
 out vec4 pixel;
 uniform vec4 color;
@@ -33,6 +35,12 @@ void main(){
     float rim=pow(1.0-clamp(abs(N.z),0.,1.),3.);
     float highlight=pow(max(dot(N,normalize(L-vec3(0,0,1))),0.),24.);
     pixel=vec4(color.rgb*(.33+.73*diffuse+light)+vec3(.24,.42,.46)*rim+.16*highlight,color.a);
+    if(joint.w>0.) {
+        // Neighboring bone meshes are whole. Only illuminate the articulated ends.
+        float d=length(atlas-joint.xyz)/joint.w;
+        if(d>=1.04) discard;
+        pixel.a*=1.-smoothstep(.52,1.04,d);
+    }
     if(thickness>0.){
         float d=cut/thickness;
         pixel=vec4(pixel.rgb+vec3(.2,.56,.44)*(1.-smoothstep(.06,.32,d)),pixel.a*(1.-smoothstep(.52,1.,d)));
@@ -184,6 +192,7 @@ impl Renderer {
         time: f32,
         section: ([f32; 4], f32),
         opening: f32,
+        focus: &Focus,
     ) {
         unsafe {
             gl.viewport(0, 0, window.x as i32, window.y as i32);
@@ -202,8 +211,10 @@ impl Renderer {
             gl.uniform_1_i32(bg("mode").as_ref(), i32::from(image.is_some()));
             gl.draw_arrays(g::TRIANGLES, 0, 3);
             let Some(rig) = rig else { return };
+            let target = focus.current();
+            let depth_range = (rig[0].x_axis.length() * 2000.).max(30000.);
             let projection = Mat4::from_translation(Vec3::new(-1., 1., 0.))
-                * Mat4::from_scale(Vec3::new(2. / window.x, -2. / window.y, 1. / 30000.));
+                * Mat4::from_scale(Vec3::new(2. / window.x, -2. / window.y, 1. / depth_range));
             gl.use_program(Some(self.solid));
             gl.bind_vertex_array(Some(self.geometry));
             gl.enable(g::DEPTH_TEST);
@@ -218,23 +229,28 @@ impl Renderer {
             );
             gl.uniform_4_f32_slice(uniform("section").as_ref(), &section.0);
             gl.uniform_1_f32(uniform("thickness").as_ref(), section.1);
+            let joint = target
+                .filter(|entry| entry.kind == "Joint")
+                .map_or(glam::Vec4::ZERO, |entry| entry.center.extend(entry.radius));
+            let joint_uniform = uniform("joint");
             let pulse = (time * 1.4).cos() * 0.10 + 0.31;
             // Depth prepass within each layer prevents the back surface of a
             // translucent bone from brightening its outline as it rotates.
             for pass in 0..3 {
+                if target.is_some() && focus.solo && pass != 2 {
+                    continue;
+                }
+                gl.uniform_4_f32_slice(
+                    joint_uniform.as_ref(),
+                    &if pass == 2 { joint } else { glam::Vec4::ZERO }.to_array(),
+                );
                 gl.depth_mask(true);
                 gl.clear(g::DEPTH_BUFFER_BIT);
                 for depth in [true, false] {
                     gl.depth_func(if depth { g::LESS } else { g::EQUAL });
                     gl.depth_mask(depth);
                     gl.color_mask(!depth, !depth, !depth, !depth);
-                    for (i, group) in self.atlas.groups.iter().enumerate() {
-                        let Some((layer, col)) = rig::layer(plate, i) else {
-                            continue;
-                        };
-                        if pass != layer {
-                            continue;
-                        }
+                    let draw = |i: usize, first: i32, count: i32, col: [f32; 4]| {
                         gl.uniform_matrix_4_f32_slice(
                             clip.as_ref(),
                             false,
@@ -255,22 +271,53 @@ impl Renderer {
                             );
                             gl.uniform_1_f32(
                                 beam.as_ref(),
-                                if plate == 9 && pass == 2 { pulse } else { 0. },
+                                if pass != 2 {
+                                    0.
+                                } else if target.is_some() {
+                                    0.26
+                                } else if plate == 9 {
+                                    pulse
+                                } else {
+                                    0.
+                                },
                             );
                         }
-                        gl.draw_elements(
-                            g::TRIANGLES,
-                            group.count,
-                            g::UNSIGNED_INT,
-                            group.first * 4,
-                        );
+                        gl.draw_elements(g::TRIANGLES, count, g::UNSIGNED_INT, first * 4);
+                    };
+                    // Context is drawn first. A separate depth buffer for the
+                    // actual structure keeps deep targets visible through it.
+                    if let Some(item) = target
+                        && pass == 2
+                    {
+                        for &(first, count) in &item.ranges {
+                            draw(0, first, count, [1., 0.74, 0.28, 1.]);
+                        }
+                        continue;
+                    }
+                    for (i, group) in self.atlas.groups.iter().enumerate() {
+                        let Some((layer, mut col)) =
+                            rig::layer(if target.is_some() { 6 } else { plate }, i)
+                        else {
+                            continue;
+                        };
+                        if layer != pass {
+                            continue;
+                        }
+                        if target.is_some() {
+                            col = if layer == 0 {
+                                [0.65, 0.86, 0.91, 0.33]
+                            } else {
+                                [0.34, 0.74, 0.72, 0.13]
+                            };
+                        }
+                        draw(i, group.first, group.count, col);
                     }
                 }
             }
             gl.depth_mask(true);
             gl.depth_func(g::LESS);
             gl.disable(g::DEPTH_TEST);
-            if plate == 9 && section.1 == 0. {
+            if target.is_none() && plate == 9 && section.1 == 0. {
                 let lamp = rig[2]
                     .transform_point3(if opening > 0. {
                         Vec3::new(7., -84., 1235.)

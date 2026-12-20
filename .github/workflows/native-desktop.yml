@@ -12,6 +12,7 @@ on:
       - 'Atlas/layers.tsv'
       - 'Atlas/groups.txt'
       - 'Resources/mesh.bin'
+      - 'Resources/Focus.tsv'
       - 'Resources/Anatomy.txt'
       - '.github/workflows/native-desktop.yml'
 permissions:

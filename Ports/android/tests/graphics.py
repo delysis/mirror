@@ -4,6 +4,8 @@ Pass the paths to libGLESv2 and libEGL. Only synthetic values and atlas data
 are supplied. No display surface or camera is accessed.
 """
 import ctypes as c
+import csv
+import math
 import struct
 import sys
 import zipfile
@@ -151,3 +153,68 @@ image=read()
 a=lambda height:image[((h-1-int(h*.4-height))*w+w//2+150)*4+3]
 assert a(8)<a(52)
 print('PASS light opens beyond the crown')
+
+# Camera-free Study renders the actual selected index ranges. Verify the six
+# axes on every entry, including the joints, vessels and tiny auditory ossicles.
+rows=list(csv.DictReader(apk.read('assets/Focus.tsv').decode('utf8').splitlines(),delimiter='\t'))
+bounds=list(struct.iter_unpack('>6f',apk.read('assets/bounds.bin')))
+groups=list(struct.iter_unpack('>2I',apk.read('assets/groups.bin')))
+marker=program('frame.vert','marker.frag')
+gl.glBlendFunc(0x302,0x303)
+gl.glEnable(0xBE2)
+def detail(item,yaw,pitch,context=False):
+    xyz=[float(item[k]) for k in ['x','y','z']]
+    radius=float(item['radius'])
+    gl.glBindVertexArray(vao)
+    gl.glClear(0x4100)
+    gl.glEnable(0x0B71)
+    gl.glUseProgram(body)
+    flag(body,b'tracked',0)
+    uniform(body,b'halfWidth',0)
+    uniform(body,b'paint',1,.71,.30,1)
+    uniform(body,b'scale',min(w,h)/(2.38*radius))
+    uniform(body,b'focus',*xyz,3.1*radius)
+    uniform(body,b'jointRadius',radius if item['kind']=='Joint' else 0)
+    uniform(body,b'spin',math.cos(yaw),math.sin(yaw),0)
+    uniform(body,b'elevation',math.cos(pitch),math.sin(pitch))
+    if context:
+        flag(body,b'contextPass',1)
+        for (start,num),box in zip(groups,bounds):
+            if all(box[2*i] <= x+3.1*radius and box[2*i+1] >= x-3.1*radius
+                   for i,x in enumerate(xyz)):
+                gl.glDrawElements(4,num,0x1405,c.c_void_p(start*4))
+        gl.glClear(0x0100)
+    flag(body,b'contextPass',0)
+    for run in item['ranges'].split(','):
+        start,num=map(int,run.split(':'))
+        gl.glDrawElements(4,num,0x1405,c.c_void_p(start*4))
+    gl.glBindVertexArray(0)
+    if context and item['kind']=='Joint':
+        gl.glDisable(0x0B71)
+        gl.glUseProgram(marker)
+        uniform(marker,b'viewport',w,h)
+        uniform(marker,b'center',w/2,h/2)
+        gl.glDrawArrays(4,0,3)
+    return read()
+axes=((0,0),(math.pi/2,0),(math.pi,0),(-math.pi/2,0),(0,math.pi/2),(0,-math.pi/2))
+minimum=w*h
+for item in rows:
+    sides=set()
+    for yaw,pitch in axes:
+        result=detail(item,yaw,pitch)
+        count=w*h-result[3::4].count(0)
+        minimum=min(minimum,count)
+        assert count>40,(item['name'],yaw,pitch,count)
+        sides.add(hash(result))
+    assert len(sides)==6,item['name']
+for kind in ('Joint','Bone','Muscle'):
+    item=next(r for r in rows if r['kind']==kind)
+    isolated=detail(item,0,0)
+    whole=detail(item,0,0,True)
+    assert whole!=isolated
+    if kind=='Joint':
+        offset=4*(w*(h//2)+w//2)
+        r,g,b=whole[offset:offset+3]
+        assert g>220 and r<130 and b>170
+print('PASS',len(rows)*len(axes),'close-ups, six distinct angles per stop, neighborhood, isolation and joint marker,',
+      minimum,'or more occupied pixels for each view')

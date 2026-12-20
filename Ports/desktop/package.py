@@ -104,7 +104,7 @@ def package():
     from practice import stage
     stage(ROOT,out)
     notices(licenses)
-    for path in ("Resources/Anatomy.txt","Resources/mesh.bin","Atlas/layers.tsv","Atlas/groups.txt"):
+    for path in ("Resources/Anatomy.txt","Resources/mesh.bin","Resources/Focus.tsv","Atlas/layers.tsv","Atlas/groups.txt"):
         shutil.copy(ROOT/path,out)
     shutil.copy(HERE/"README.md",out)
     for command in ("test","build"):
@@ -124,6 +124,16 @@ def package():
         output=BUILD/(label+".tar.gz")
         with tarfile.open(output,"w:gz") as z:
             z.add(out,arcname=label)
+    # Validate the actual portable archive as well as the local build tree.
+    files = {str(f.relative_to(BUILD).as_posix()) for f in out.rglob("*") if f.is_file()}
+    if WINDOWS:
+        with zipfile.ZipFile(output) as z:
+            if z.testzip() is not None or set(z.namelist()) != files:
+                raise RuntimeError("Damaged Windows package")
+    else:
+        with tarfile.open(output) as z:
+            if {member.name for member in z if member.isfile()} != files:
+                raise RuntimeError("Incomplete Linux package")
     print(output,sha(output))
     (BUILD/(output.name+".sha256")).write_text(f"{sha(output)}  {output.name}\n", newline="\n")
 

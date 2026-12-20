@@ -44,3 +44,5 @@ HASHES
 mv sources/mesh.bin ../Resources/mesh.bin
 mv sources/parts.json ../Resources/parts.json
 mv sources/groups.txt groups.txt
+mv sources/surfaces.tsv surfaces.tsv
+python3 focus.py

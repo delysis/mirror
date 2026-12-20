@@ -17,7 +17,7 @@ assets.mkdir(exist_ok=True)
 deps = out / 'deps'
 deps.mkdir(exist_ok=True)
 resources = root / 'Resources'
-for f in ['mesh.bin', 'parts.json', 'Anatomy.txt']:
+for f in ['mesh.bin', 'parts.json', 'Anatomy.txt', 'Focus.tsv']:
     shutil.copyfile(resources / f, assets / f)
 shutil.copytree('shaders', assets / 'shaders', dirs_exist_ok=True)
 with (assets / 'mesh.bin').open('rb') as f:
@@ -29,11 +29,40 @@ with (assets / 'mesh.bin').open('rb') as f:
     assert all(g[4] % 3 == 0 and g[3]+g[4] == h[3] for g, h in zip(groups, groups[1:]))
     (assets / 'groups.bin').write_bytes(b''.join(struct.pack('>II', start, count) for *_, start, count in groups))
 
+    # Bounding boxes permit conservative culling while orbiting very small
+    # targets. Read the same quantized vertex stream as GLES.
+    with (assets / 'bounds.bin').open('wb') as boxes:
+        for _, first, count, _, _ in groups:
+            assert f.tell() == 8 + 16 * first
+            positions = list(struct.iter_unpack('<hhh10x', f.read(count * 16)))
+            for axis in zip(*positions):
+                boxes.write(struct.pack('>ff', min(axis) / 16, max(axis) / 16))
+
 cue_count = practice.stage(root, assets)
 
 def check(file, sha):
     if hashlib.sha256(file.read_bytes()).hexdigest() != sha:
         raise ValueError(f'Incorrect SHA-256 for {file}')
+# Use the official standalone compiler without Android Studio or Gradle.
+# Only the standard library is a runtime dependency.
+def kotlin():
+    version = "2.2.21"
+    archive = deps / f"kotlin-compiler-{version}.zip"
+    if not archive.exists():
+        url = f"https://github.com/JetBrains/kotlin/releases/download/v{version}/{archive.name}"
+        temp = archive.with_suffix(".part")
+        urllib.request.urlretrieve(url, temp)
+        temp.replace(archive)
+    check(archive, "a623871f1cd9c938946948b70ef9170879f0758043885bbd30c32f024e511714")
+    with zipfile.ZipFile(archive) as z:
+        for library in ["kotlin-compiler", "kotlin-stdlib", "kotlin-reflect", "kotlin-script-runtime",
+                        "kotlinx-coroutines-core-jvm", "annotations-13.0"]:
+            z.extract(f"kotlinc/lib/{library}.jar", deps)
+        (assets / "Kotlin.txt").write_bytes(b"\n".join(z.read(f"kotlinc/license/{f}.txt")
+                                                        for f in ("COPYRIGHT", "NOTICE", "LICENSE")))
+
+kotlin()
+
 for name, sha in [
     ('litert','54b567572cb2d1295571c785198f87597809cbf22d6cb8acfeac23869041887d'),
     ('litert-api','6308d3789d7905d36f7aa98111295dde3e57f094f16b76794d5c41f1e1919865'),

@@ -1,5 +1,7 @@
 //! Final GL pass. Layout and hit regions share the same logical rectangles.
 //! Two typefaces share a persistent coverage atlas, including the practice text.
+mod study;
+use crate::focus::Focus;
 use fontdue::{Font, FontSettings};
 use glam::{Vec2, vec2};
 use glow::HasContext;
@@ -17,6 +19,16 @@ pub enum Action {
     Reset,
     Zoom(f32),
     Opacity(f32),
+    Explore,
+    Angle(usize),
+    Whole,
+    Isolate,
+    Browse(bool),
+    Search,
+    Clear,
+    Select(usize),
+    Row(isize),
+    Step(usize),
     Practice,
     Prev,
     Next,
@@ -507,7 +519,14 @@ impl Frame {
         } else {
             practice.center.x - 54.
         };
-        let status = control.shortened(&status.trim().to_uppercase(), 11.5, left_limit - 57.);
+        let status = control.shortened(&status.trim().to_uppercase(), 11.5, left_limit - 148.);
+        let explore = Rect::new(left_limit - 56., head, 96., 32.);
+        self.hits.push((explore, Action::Explore));
+        self.rect(explore, 8., SELECTED);
+        self.disk(explore.center - vec2(30., 0.), 6., MINT);
+        self.disk(explore.center - vec2(30., 0.), 4.4, SELECTED);
+        self.disk(explore.center - vec2(30., 0.), 1.9, MINT);
+        self.text(control, "Explore", explore.center + vec2(9., 0.), 13., MINT);
         let signal = if paused {
             GOLD
         } else if camera {
@@ -757,31 +776,41 @@ impl Ui {
         cue: Option<&str>,
         chapter: &str,
         voice: bool,
+        focus: &Focus,
+        marker: Option<Vec2>,
     ) {
         if width <= 0 || height <= 0 {
             self.frame.hits.clear();
             self.frame.slider = None;
             return;
         }
-        let s = scale
-            .max(0.5)
-            .min(width as f32 / 850.)
-            .min(height as f32 / 220.);
+        let s = scale;
         self.frame.scale = s;
-        self.frame.paint(
-            &self.controls,
-            &self.cue,
-            width as f32 / s,
-            height as f32 / s,
-            plate,
-            camera,
-            paused,
-            opacity,
-            status,
-            cue,
-            chapter,
-            voice,
-        );
+        if focus.open {
+            self.frame.study(
+                &self.controls,
+                &self.cue,
+                vec2(width as f32, height as f32) / s,
+                focus,
+                marker,
+                opacity,
+            );
+        } else {
+            self.frame.paint(
+                &self.controls,
+                &self.cue,
+                width as f32 / s,
+                height as f32 / s,
+                plate,
+                camera,
+                paused,
+                opacity,
+                status,
+                cue,
+                chapter,
+                voice,
+            );
+        }
         let verts = &self.frame.verts;
         unsafe {
             // Vertex is padding-free, with explicit offsets matching the VAO.

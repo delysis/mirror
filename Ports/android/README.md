@@ -1,6 +1,16 @@
 # Transparency Mirror for Android
 
-This standalone Android app uses the system activity and view toolkit, Camera2, a local pose model and OpenGL ES 3. The APK contains the shared anatomical atlas, ten layer selections and all 99 narrated practice cues. No Mac, account or network connection is needed at runtime.
+This standalone APK runs offline from Android 8.0. Kotlin owns the native Activity, gestures, study catalog, lesson navigation, narration, camera lifecycle and controls. The Java Camera2, MoveNet and OpenGL ES 3 backend renders the same indexed anatomy used on the Mac. No account is required.
+
+## Study without a camera
+
+Tap **Study** for the guided tour of 24 locations. Study stops capture if the camera is on. Leaving Study keeps the camera off. The written cues are self-paced. **Locate** shows the structure in its neighborhood, **Inhabit** moves closer, and **Integrate** widens the view. The arrows step through all 72 prompts. **Tour** starts again from the heel.
+
+**Library** searches 1,136 targets, including bones, muscles and 101 joint neighborhoods. Filter by region or search words together, such as `right psoas`. Tap a match to open that location with its own three prompts. Arrows then continue through the library. The joint marker identifies the approximate center on the reference body. It makes no claim about a person's measured joint position.
+
+Choose **Front**, **Left**, **Back**, **Right**, **Above** or **Below** along the angle row. Drag to orbit freely. Pinch to zoom, pan with two fingers and double tap to recenter. **Solo** hides neighboring structures. Close with **×**.
+
+The study index comes from `Resources/Focus.tsv`. Selection draws the referenced index runs from `mesh.bin` in gold over a muted neighborhood, with separate depth for the selection. A spherical falloff limits joint highlights to the ends of the participating bones. Orbit, scale and the joint marker share a pivot in atlas millimetres.
 
 ## Build and install
 
@@ -14,7 +24,7 @@ cd Ports/android
 
 The app requires Android 8.0 (API 26) or later and OpenGL ES 3. Devices can install the APK directly through the system package installer. The package is `org.unlatching.mirror`. The build creates a **debug signing key** in the ignored build directory. Retain that key for subsequent local updates. Production distribution needs its own signing configuration.
 
-The build downloads two pinned LiteRT archives and the MoveNet model into `build/deps` and verifies each SHA-256. Subsequent builds reuse them. The build reads the atlas, anatomical credits, score and audio from the repository. Override `MIRROR_ROOT` only when building outside this checkout. `AAPT2` and `ZIPALIGN` optionally select standalone copies of those SDK tools.
+The build downloads the official Kotlin 2.2.21 compiler, two pinned LiteRT archives and the MoveNet model into `build/deps` and verifies each SHA-256. Only the Kotlin standard library enters the APK from the compiler bundle. Subsequent builds reuse them. The build reads the atlas, anatomical credits, score and audio from the repository. Override `MIRROR_ROOT` only when building outside this checkout. `AAPT2` and `ZIPALIGN` optionally select standalone copies of those SDK tools.
 
 ## Use
 
@@ -30,7 +40,7 @@ Tracking uses a **single frontal image**. The fitted atlas follows shoulders, th
 
 ## Checks
 
-`build.sh` runs host-side Java tests of sensor rotation, mirrored and unmirrored fit, joint anchoring, arm motion, occlusion and scan directions. It also checks the signed package, native 16 KB alignment, camera-only permission, the exact mesh, model and bundled recordings. Two optional camera-free smoke tests read the actual APK after building.
+`build.sh` runs Kotlin tests of catalog integrity, mesh ranges, search, filters and lesson traversal, then Java tests of sensor rotation, mirrored and unmirrored fit, joint anchoring, arm motion, occlusion and scan directions. It also checks the signed package, native 16 KB alignment, camera-only permission, the exact mesh, model and bundled recordings. Two optional camera-free smoke tests read the actual APK after building.
 
 ```sh
 # Run in a Python environment containing numpy and ai-edge-litert.
@@ -39,4 +49,4 @@ python3 tests/model.py
 python3 tests/graphics.py /path/to/libGLESv2 /path/to/libEGL
 ```
 
-The second test links the packaged shaders, draws the full atlas in an offscreen buffer, compares the camera and atlas transforms, checks cut-plane coverage, and exercises the crown effect and eight YUV display orientations using a synthetic chart. These host tests leave physical camera permissions, phone performance, thermal behavior, audio playback and live pose accuracy to device testing.
+The second test links the packaged shaders and draws the full atlas in an offscreen buffer. It compares camera and atlas transforms, checks the cut plane, and exercises the crown effect and eight YUV display orientations using a synthetic chart. It draws each target from six angles and rejects empty or repeated views. It also checks neighboring anatomy, isolation and the center marker. These host tests leave on-device UI, camera permissions, performance, thermal behavior, audio playback and live pose accuracy to device testing.

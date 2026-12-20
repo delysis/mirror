@@ -12,14 +12,14 @@ import javax.microedition.khronos.opengles.GL10;
 import static android.opengl.GLES30.*;
 
 /** Native GLES 3 rendering of the same packed geometry as the Metal path. */
-final class Atlas implements GLSurfaceView.Renderer {
+public final class Atlas implements GLSurfaceView.Renderer {
     static final String[] MODES={"Torso","Heart","Breath","Viscera","Back","Bones","Whole","Head","Muscle","Radiance"};
     private static final int GROUPS=175;
     private final AssetManager assets;
     private final Runnable loaded;
     private final int[] start=new int[GROUPS],count=new int[GROUPS];
     private final int[] textures=new int[3];
-    private int body,background,lens,vao,xLocation,yLocation,paintLocation;
+    private int body,background,lens,marker,vao,xLocation,yLocation,paintLocation;
     private boolean loadedOnce;
     private int width,height;
     private Video active;
@@ -27,7 +27,10 @@ final class Atlas implements GLSurfaceView.Renderer {
     private long latest;
 
     volatile Video video;
+    volatile FocusView focus;
+    volatile float pitch;
     volatile int mode=6;
+    private final float[][] bounds=new float[GROUPS][6];
     volatile float angle,zoom=1,panX,panY;
     volatile float opacity=0.84f;
     volatile boolean opening,scan;
@@ -36,7 +39,7 @@ final class Atlas implements GLSurfaceView.Renderer {
     private final float[] plane=new float[5];
 
     Atlas(AssetManager assets,Runnable loaded){this.assets=assets;this.loaded=loaded;}
-    void reset(){angle=0;zoom=1;panX=panY=0;}
+    void reset(){angle=0;pitch=0;zoom=1;panX=panY=0;}
     private int shader(int type,String path) throws IOException {
         int id=glCreateShader(type);
         StringBuilder source=new StringBuilder();
@@ -71,6 +74,9 @@ final class Atlas implements GLSurfaceView.Renderer {
         try(DataInputStream data=new DataInputStream(assets.open("groups.bin"))){
             for(int i=0;i<GROUPS;i++){start[i]=4*data.readInt();count[i]=data.readInt();}
         }
+        try(DataInputStream data=new DataInputStream(assets.open("bounds.bin"))){
+            for(float[] box:bounds)for(int i=0;i<6;i++)box[i]=data.readFloat();
+        }
         int[] buffers=new int[2];
         glGenVertexArrays(1,buffers,0);vao=buffers[0];glBindVertexArray(vao);
         glGenBuffers(2,buffers,0);
@@ -93,6 +99,7 @@ final class Atlas implements GLSurfaceView.Renderer {
             body=program("body.vert","body.frag");
             background=program("frame.vert","background.frag");
             lens=program("frame.vert","lens.frag");
+            marker=program("frame.vert","marker.frag");
             xLocation=location(body,"rowX");yLocation=location(body,"rowY");
             paintLocation=location(body,"paint");
             glGenTextures(3,textures,0);
@@ -177,8 +184,49 @@ final class Atlas implements GLSurfaceView.Renderer {
         if(id>=131 || id==9)return 3;
         return 2;
     }
+    private void closeUp(FocusView view,float x,float y){
+        FocusTarget t=view.target;
+        float yaw=angle,tilt=pitch;
+        float radius=t.radius*(view.phase==2?4.6f:3.1f);
+        glUniform2f(location(body,"offset"),x,y);
+        glUniform1f(location(body,"scale"),view.fit(width,height)*zoom);
+        glUniform3f(location(body,"spin"),(float)Math.cos(yaw),(float)Math.sin(yaw),0);
+        glUniform2f(location(body,"elevation"),(float)Math.cos(tilt),(float)Math.sin(tilt));
+        glUniform4f(location(body,"focus"),t.x,t.y,t.z,radius);
+        glUniform1f(location(body,"jointRadius"),t.joint?t.radius:0);
+        glUniform1i(location(body,"tracked"),0);
+        glUniform1f(location(body,"halfWidth"),0);
+        glUniform1f(location(body,"glow"),0);
+
+        // Render the neighborhood with its own depth, then reveal the
+        // selection even when it lies inside another surface.
+        int context=location(body,"contextPass");
+        if(!view.isolated){
+            glUniform1i(context,1);
+            for(int id=0;id<GROUPS;id++){
+                float[] b=bounds[id];
+                if(b[0]>t.x+radius || b[1]<t.x-radius || b[2]>t.y+radius ||
+                   b[3]<t.y-radius || b[4]>t.z+radius || b[5]<t.z-radius)continue;
+                glDrawElements(GL_TRIANGLES,count[id],GL_UNSIGNED_INT,start[id]);
+            }
+            glClear(GL_DEPTH_BUFFER_BIT);
+        }
+        glUniform1i(context,0);
+        glUniform4f(paintLocation,1f,.71f,.30f,1f);
+        for(int k=0;k<t.indices.length;k+=2)
+            glDrawElements(GL_TRIANGLES,t.indices[k+1],GL_UNSIGNED_INT,4*t.indices[k]);
+        glBindVertexArray(0);
+        if(t.joint){
+            glDisable(GL_DEPTH_TEST);
+            use(marker);
+            glUniform2f(location(marker,"center"),x,y);
+            glDrawArrays(GL_TRIANGLES,0,3);
+        }
+    }
+
     public void onDrawFrame(GL10 unused){
-        Video camera=video;
+        FocusView view=focus;
+        Video camera=view==null?video:null;
         updateCamera(camera);
         long now=SystemClock.uptimeMillis();
         int m=mode;
@@ -212,6 +260,10 @@ final class Atlas implements GLSurfaceView.Renderer {
         float glow=(m==9 || opening)?0.79f+0.16f*(float)Math.cos((now%6000)*0.0010472):0;
         glEnable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBindVertexArray(vao);
         use(body);
+        if(view!=null){closeUp(view,x,y);return;}
+        glUniform4f(location(body,"focus"),0,0,0,0);
+        glUniform1f(location(body,"jointRadius"),0);
+        glUniform1i(location(body,"contextPass"),0);
         glUniform1f(location(body,"glow"),glow);
         String stageName=stage;
         if(scan && Plane.directed(stageName)) Plane.sample(stageName,progress,plane);

@@ -1,15 +1,17 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod focus;
 mod pose;
 mod render;
 mod rig;
 mod ui;
+use focus::Focus;
 use glam::Vec2;
 use glow::HasContext;
 use pose::{Camera, Fit, Image, Model};
 use rig::Atlas;
 use sdl3_sys::everything::*;
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -26,6 +28,7 @@ struct Viewer {
     yaw: f32,
     pan: Vec2,
     practice: Practice,
+    focus: Focus,
     time: f32,
     paused: bool,
     camera: Option<Camera>,
@@ -45,6 +48,7 @@ impl Viewer {
             yaw: 0.,
             pan: Vec2::ZERO,
             practice: Practice::default(),
+            focus: Focus::default(),
             time: 0.,
             paused: false,
             camera: None,
@@ -59,7 +63,9 @@ impl Viewer {
         self.zoom = 1.;
         self.yaw = 0.;
         self.pan = Vec2::ZERO;
-        self.fit = Fit::default()
+        self.fit = Fit::default();
+        self.focus.preset(0);
+        self.focus.whole = false;
     }
     fn stop(&mut self) {
         self.camera = None;
@@ -83,7 +89,63 @@ impl Viewer {
         }
     }
     fn act(&mut self, action: Action) -> Result<(), String> {
+        if !matches!(action, Action::Search | Action::Clear) {
+            self.focus.editing = false;
+        }
         match action {
+            Action::Explore => {
+                self.practice.stop();
+                self.stop();
+                self.focus.open = !self.focus.open;
+            }
+            Action::Angle(i) => {
+                self.yaw = self.focus.preset(i);
+                self.pan = Vec2::ZERO;
+            }
+            Action::Whole => {
+                self.focus.whole = !self.focus.whole;
+                if self.focus.whole {
+                    self.focus.solo = false;
+                }
+                self.pan = Vec2::ZERO;
+                self.zoom = 1.;
+            }
+            Action::Isolate => {
+                self.focus.solo = !self.focus.solo;
+                if self.focus.solo {
+                    self.focus.whole = false;
+                }
+            }
+            Action::Browse(library) => {
+                self.focus.browse(library);
+                self.align();
+            }
+            Action::Search | Action::Clear => {
+                if !self.focus.library {
+                    self.focus.browse(true);
+                }
+                if action == Action::Clear {
+                    self.focus.query.clear();
+                    self.focus.filter();
+                }
+                self.focus.editing = true;
+                self.pan = Vec2::ZERO;
+            }
+            Action::Select(i) => {
+                self.focus.select(i);
+                self.pan = Vec2::ZERO;
+            }
+            Action::Row(delta) => {
+                self.focus.move_by(delta);
+                self.pan = Vec2::ZERO;
+            }
+            Action::Step(i) => {
+                self.focus.step = i;
+            }
+            Action::Next | Action::Prev if self.focus.open => {
+                self.focus.advance(action == Action::Next);
+                self.pan = Vec2::ZERO;
+            }
             Action::Plate(i) => {
                 self.practice.stop();
                 self.plate = i;
@@ -172,7 +234,13 @@ impl Viewer {
         };
         Ok(())
     }
-    fn pose(&self, atlas: &Atlas, size: Vec2) -> Option<[glam::Mat4; rig::GROUPS]> {
+    fn pose(&self, atlas: &Atlas, size: Vec2, dpi: f32) -> Option<[glam::Mat4; rig::GROUPS]> {
+        if self.focus.open {
+            return self
+                .focus
+                .transform(size, dpi, self.zoom, self.yaw, self.pan)
+                .map(|t| [t; rig::GROUPS]);
+        }
         if self.camera.is_some() {
             rig::live_pose(
                 &atlas.groups,
@@ -189,8 +257,28 @@ impl Viewer {
         }
     }
 }
-fn key(code: SDL_Keycode) -> Option<Action> {
+fn key(code: SDL_Keycode, exploring: bool) -> Option<Action> {
+    if exploring {
+        return Some(match code {
+            SDLK_E | SDLK_ESCAPE => Action::Explore,
+            SDLK_TAB | SDLK_SLASH => Action::Search,
+            SDLK_UP => Action::Row(-1),
+            SDLK_DOWN => Action::Row(1),
+            SDLK_PAGEUP => Action::Row(-8),
+            SDLK_PAGEDOWN => Action::Row(8),
+            SDLK_LEFT => Action::Prev,
+            SDLK_RIGHT | SDLK_SPACE => Action::Next,
+            SDLK_R => Action::Reset,
+            SDLK_I => Action::Isolate,
+            SDLK_W => Action::Whole,
+            SDLK_EQUALS | SDLK_PLUS => Action::Zoom(0.1),
+            SDLK_MINUS => Action::Zoom(-0.1),
+            c if c.0 >= SDLK_1.0 && c.0 <= SDLK_6.0 => Action::Angle((c.0 - SDLK_1.0) as usize),
+            _ => return None,
+        });
+    }
     Some(match code {
+        SDLK_E => Action::Explore,
         SDLK_C => Action::Camera,
         SDLK_SPACE => Action::Pause,
         SDLK_R => Action::Reset,
@@ -257,7 +345,8 @@ impl Window {
             let px = SDL_GetWindowPixelDensity(self.raw).max(1.);
             let scale = SDL_GetWindowDisplayScale(self.raw)
                 .max(1.)
-                .min(w as f32 / 850.);
+                .min(w as f32 / 850.)
+                .min(h as f32 / 420.);
             (Vec2::new(w as f32, h as f32), px, scale)
         }
     }
@@ -331,6 +420,34 @@ fn validate(root: &Path, atlas: &Atlas) -> Result<(), String> {
     }
     Ok(())
 }
+// The gold mesh must contribute visible pixels inside the stage. Run before
+// drawing any labels or joint marker so the UI cannot pass this test for us.
+fn verify_target(gl: &glow::Context, size: Vec2, dpi: f32, i: usize) -> Result<(), String> {
+    let origin = (Vec2::new(focus::SIDEBAR, 108.) * dpi).ceil();
+    let dims = (size - origin - Vec2::Y * 111. * dpi).as_ivec2();
+    let mut rgba = vec![0; (dims.x * dims.y * 4) as usize];
+    unsafe {
+        gl.read_pixels(
+            origin.x as i32,
+            origin.y as i32,
+            dims.x,
+            dims.y,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut rgba)),
+        );
+    }
+    let count = rgba
+        .chunks_exact(4)
+        .filter(|p| p[0] > 90 && p[0] > p[2].saturating_add(30))
+        .count();
+    if count < 64 {
+        return Err(format!("No target in focus view {i} ({count} pixels)"));
+    }
+    println!("Focus view {i}: {count} highlighted pixels");
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let root = std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -339,12 +456,18 @@ fn run() -> Result<(), String> {
         .to_path_buf();
     let mode = std::env::args().nth(1);
     let headless = mode.as_deref() == Some("--self-test");
-    let smoke = mode.as_deref() == Some("--smoke");
+    let library_smoke = mode.as_deref() == Some("--library-smoke");
+    let explore_smoke = library_smoke || mode.as_deref() == Some("--explore-smoke");
+    let smoke = mode.as_deref() == Some("--smoke") || explore_smoke;
     let atlas = Atlas::load(&root)?;
+    let focus = Focus::load(&root, (atlas.mesh.len() - atlas.split) / 4)?;
     let mut practice = Practice::load(&root)?;
     if headless || smoke {
-        validate(&root, &atlas)?;
-        practice.test()?;
+        focus.verify(&atlas)?;
+        if !explore_smoke {
+            validate(&root, &atlas)?;
+            practice.test()?;
+        }
         if headless {
             return Ok(());
         }
@@ -361,15 +484,27 @@ fn run() -> Result<(), String> {
     let mut ui = ui::Ui::new(&gl)?;
     let mut state = Viewer::new(root);
     state.practice = practice;
+    state.focus = focus;
     let mut last = Instant::now();
     let mut drag = 0;
-    let mut test_plate = 0;
+    let mut test_plate = if library_smoke { 10 } else { 0 };
     'app: loop {
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32();
         last = now;
         let (size, px, scale) = window.dimensions();
+        // Use the minimum supported window for repeatable full-library checks.
+        let (size, scale) = if library_smoke {
+            let minimum = Vec2::new(850., 520.);
+            if !size.cmpge(minimum).all() {
+                return Err("Insufficient GL test framebuffer".into());
+            }
+            (minimum, 1.)
+        } else {
+            (size, scale)
+        };
         let mut input = None;
+        let was_editing = state.focus.editing;
         if !smoke {
             // SDL's event discriminant determines which union field is valid.
             unsafe {
@@ -379,31 +514,70 @@ fn run() -> Result<(), String> {
                     match SDL_EventType(e.r#type) {
                         SDL_EVENT_QUIT => break 'app,
                         SDL_EVENT_KEY_DOWN => {
-                            if e.key.key == SDLK_ESCAPE {
+                            if state.focus.editing {
+                                match e.key.key {
+                                    SDLK_ESCAPE | SDLK_RETURN | SDLK_TAB => {
+                                        state.focus.editing = false
+                                    }
+                                    SDLK_BACKSPACE => {
+                                        state.focus.query.pop();
+                                        state.focus.filter();
+                                    }
+                                    SDLK_UP => state.focus.move_by(-1),
+                                    SDLK_DOWN => state.focus.move_by(1),
+                                    _ => (),
+                                }
+                            } else if e.key.key == SDLK_ESCAPE && !state.focus.open {
                                 if state.camera.is_some() {
                                     input = Some(Action::Camera)
                                 } else {
                                     break 'app;
                                 }
                             } else if !e.key.repeat {
-                                input = key(e.key.key)
+                                input = key(e.key.key, state.focus.open)
                             }
+                        }
+                        SDL_EVENT_TEXT_INPUT if state.focus.editing && !e.text.text.is_null() => {
+                            // SDL owns this UTF-8 string up to the next event poll.
+                            let s = CStr::from_ptr(e.text.text).to_string_lossy();
+                            let left = 96usize.saturating_sub(state.focus.query.chars().count());
+                            state
+                                .focus
+                                .query
+                                .extend(s.chars().filter(|c| !c.is_control()).take(left));
+                            state.focus.filter();
                         }
                         SDL_EVENT_MOUSE_BUTTON_DOWN => {
                             let btn = e.button;
                             if let Some(action) = ui.hit(btn.x * px, btn.y * px) {
                                 input = Some(action)
                             } else {
-                                drag = btn.button
+                                state.focus.editing = false;
+                                if !state.focus.open || btn.x * px > focus::SIDEBAR * scale {
+                                    drag = btn.button
+                                }
                             }
                         }
                         SDL_EVENT_MOUSE_BUTTON_UP => drag = 0,
                         SDL_EVENT_MOUSE_MOTION if drag != 0 => {
                             let v = Vec2::new(e.motion.xrel, e.motion.yrel);
                             if drag == 1 && state.camera.is_none() {
-                                state.yaw += v.x * 0.009
+                                state.yaw += v.x * 0.009;
+                                if state.focus.open {
+                                    state.focus.angle = None;
+                                    state.focus.pitch =
+                                        (state.focus.pitch + v.y * 0.009).clamp(-1.571, 1.571);
+                                }
                             } else {
                                 state.pan += v * px
+                            }
+                        }
+                        SDL_EVENT_MOUSE_WHEEL
+                            if state.focus.open
+                                && e.wheel.mouse_x * px < focus::SIDEBAR * scale =>
+                        {
+                            if e.wheel.y != 0. {
+                                input = Some(Action::Row(-e.wheel.y.signum() as isize));
                             }
                         }
                         SDL_EVENT_MOUSE_WHEEL => input = Some(Action::Zoom(e.wheel.y * 0.09)),
@@ -414,10 +588,35 @@ fn run() -> Result<(), String> {
                         }
                         _ => (),
                     }
+                    // Apply mode changes before interpreting queued keys against
+                    // the previous controls. Text entry must suppress shortcuts.
+                    if matches!(
+                        input,
+                        Some(Action::Explore | Action::Search | Action::Clear)
+                    ) {
+                        break;
+                    }
                 }
             }
-        } else {
+        } else if test_plate < 10 {
             state.plate = test_plate
+        } else {
+            if test_plate == 10 {
+                state.act(Action::Explore)?;
+                if library_smoke {
+                    state.act(Action::Browse(true))?;
+                }
+            }
+            let id = test_plate - 10;
+            let views = focus::ANGLES.len();
+            let row = id / views;
+            state.act(Action::Select(if library_smoke {
+                row
+            } else {
+                [0, 2, 3, 7][row]
+            }))?;
+            state.act(Action::Angle(id % views))?;
+            state.focus.solo = library_smoke || !id.is_multiple_of(views);
         }
         let running = state.camera.is_some();
         let result = input
@@ -428,6 +627,15 @@ fn run() -> Result<(), String> {
             state.status = "Unavailable";
             eprintln!("{message}");
         }
+        if was_editing != state.focus.editing {
+            unsafe {
+                if state.focus.editing {
+                    SDL_StartTextInput(window.raw);
+                } else {
+                    SDL_StopTextInput(window.raw);
+                }
+            }
+        }
         if running && state.camera.is_none() {
             scene.clear_camera(&gl)
         }
@@ -435,7 +643,15 @@ fn run() -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         }
-        let rig = state.pose(&scene.atlas, size);
+        let rig = state.pose(&scene.atlas, size, scale);
+        let marker = state
+            .focus
+            .current()
+            .filter(|item| state.focus.whole || item.kind == "Joint")
+            .and_then(|item| {
+                rig.as_ref()
+                    .map(|m| m[0].transform_point3(item.center).truncate())
+            });
         let cue = state.practice.cue();
         let mode = cue.map_or("", |c| c.mode.as_str());
         let opening = cue.is_some_and(|c| c.chapter == "Opening");
@@ -460,7 +676,11 @@ fn run() -> Result<(), String> {
             } else {
                 0.
             },
+            &state.focus,
         );
+        if smoke && state.focus.open {
+            verify_target(&gl, size, scale, test_plate)?;
+        }
 
         ui.draw(
             &gl,
@@ -475,6 +695,8 @@ fn run() -> Result<(), String> {
             cue.map(|c| c.text.as_str()),
             cue.map_or("", |c| c.chapter.as_str()),
             state.practice.audible,
+            &state.focus,
+            marker,
         );
         unsafe {
             if smoke {
@@ -484,13 +706,26 @@ fn run() -> Result<(), String> {
                     return Err(format!("GL {error} on plate {test_plate}"));
                 }
                 test_plate += 1;
-                if test_plate == 10 {
+                let targets = if library_smoke { state.focus.len() } else { 4 };
+                if test_plate == 10 + targets * focus::ANGLES.len() {
                     break;
                 }
             }
             if !smoke {
                 SDL_GL_SwapWindow(window.raw);
             }
+        }
+        if smoke {
+            continue;
+        }
+        if state.focus.open && drag == 0 {
+            // A still atlas has no timer. Wait for interaction or an expose
+            // event without consuming it before the input loop can dispatch.
+            unsafe {
+                SDL_WaitEvent(std::ptr::null_mut());
+            }
+            last = Instant::now();
+            continue;
         }
         let frame_ms = if state.camera.is_some() {
             30
@@ -530,6 +765,65 @@ fn main() {
 mod tests {
     use super::*;
     use glam::Vec3;
+    #[test]
+    fn explorer_is_offline_and_uses_one_landmark_at_every_angle() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let mut viewer = Viewer::new(root.clone());
+        viewer.focus = Focus::load(&root, usize::MAX).unwrap();
+        viewer.act(key(SDLK_E, false).unwrap()).unwrap();
+        assert!(viewer.focus.open && !viewer.focus.library);
+        assert_eq!(viewer.focus.len(), focus::TOUR);
+        viewer.act(Action::Prev).unwrap();
+        assert_eq!((viewer.focus.row, viewer.focus.step), (focus::TOUR - 1, 2));
+        viewer.act(Action::Next).unwrap();
+        assert_eq!((viewer.focus.row, viewer.focus.step), (0, 0));
+        viewer.act(Action::Search).unwrap();
+        viewer.focus.query = "FEMUR left bone".into();
+        viewer.focus.filter();
+        assert_eq!(viewer.focus.len(), 1);
+        assert_eq!(
+            viewer.focus.current().unwrap().name.to_lowercase(),
+            "left femur"
+        );
+        viewer.focus.query = "not-a-target".into();
+        viewer.focus.filter();
+        viewer.act(Action::Next).unwrap();
+        assert!(viewer.focus.current().is_none());
+        viewer.act(Action::Clear).unwrap();
+        assert!(viewer.focus.len() > 1_000);
+        let size = Vec2::new(1700., 1040.);
+        let dpi = 2.;
+        let expected = Vec2::new(1122., 514.);
+        for row in 0..viewer.focus.len() {
+            viewer.act(Action::Select(row)).unwrap();
+            for (i, near) in [-Vec3::Y, Vec3::X, Vec3::Y, -Vec3::X, Vec3::Z, -Vec3::Z]
+                .into_iter()
+                .enumerate()
+            {
+                viewer.act(Action::Angle(i)).unwrap();
+                let center = viewer.focus.current().unwrap().center;
+                let transform = viewer
+                    .focus
+                    .transform(size, dpi, 1., viewer.yaw, viewer.pan)
+                    .unwrap();
+                assert!(transform.transform_vector3(near).z < 0.);
+                assert!(
+                    transform
+                        .transform_point3(center)
+                        .truncate()
+                        .distance(expected)
+                        < 0.1
+                );
+            }
+        }
+        viewer.act(Action::Whole).unwrap();
+        viewer.act(Action::Isolate).unwrap();
+        assert!(!viewer.focus.whole && viewer.focus.solo);
+        assert_eq!(key(SDLK_C, true), None);
+        viewer.act(key(SDLK_ESCAPE, true).unwrap()).unwrap();
+        assert!(!viewer.focus.open && viewer.camera.is_none() && viewer.model.is_none());
+    }
+
     #[test]
     fn no_camera_on_navigation() {
         let mut viewer = Viewer::new(".".into());
