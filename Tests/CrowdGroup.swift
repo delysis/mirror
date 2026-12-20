@@ -416,6 +416,60 @@ private func checkSharedGap() {
         }
     }
 
+    // A correlated detector rebound just after a shared occlusion
+    // moves both people outside their normal step gates. Neither the
+    // opposite ID nor a fresh ID is an acceptable one-frame substitute.
+    for direction in [-1.0,1.0] {
+        var tracker=CrowdTracker()
+        var ids=[Int:Int]()
+        for i in -24...24 {
+            let t=Double(i)/16
+            var people=[(0,torso(330,250,95,132))]
+            if abs(t)>0.10 {
+                let x=180*t+8
+                let jump:Double=i==2 ? -56:i==3 ? 0.45*56:0
+                people.append((1,torso(640+direction*(x+jump),304,83,124)))
+                people.append((2,torso(640-direction*(x+jump*0.89),308,75,101)))
+            }
+            if i%2==0 {people.reverse()}
+            let out=tracker.update(people.map{$0.1},width:1280,height:720,time:2+t)
+            precondition(out.count==people.count)
+            for (owner,joints) in people {
+                let id=out.first{$0.joints["neck"]?.y==joints["neck"]?.y}!.id
+                if let old=ids[owner] {precondition(old==id,"Rebound lost owner at frame \(i)")}
+                ids[owner]=id
+            }
+        }
+    }
+
+    // The same approach can end in a pass or a turn hidden for 300 ms.
+    // On a true pass even misleading nose heights must not decide it.
+    for reverse in [false,true] {
+        var tracker=CrowdTracker()
+        var ids=[Int:Int]()
+        for i in 0...29 where i<=15 || i>=21 {
+            let back=reverse && i>=21
+            let dx=Double(back ? 36+12*(i-21):36-12*(i-15))
+            var people=[J]()
+            for k in 0...1 {
+                let x=640+(k==0 ? -dx:dx)
+                let w=k==0 ? 94.0:88.0
+                var j=torso(x,300,w,w*1.5)
+                let higher=(k==0) != (!reverse && i>=21)
+                j["nose"]=Landmark(x:x/1280,y:(higher ? 249.0:261.0)/720,confidence:0.95)
+                people.append(j)
+            }
+            if i%2==0 {people.reverse()}
+            let out=tracker.update(people,width:1280,height:720,time:Double(i)*0.05)
+            precondition(out.count==2)
+            for pose in out {
+                let owner=pose.joints["root"]!.y>435.0/720 ? 0:1
+                if let old=ids[owner] {precondition(old==pose.id,"Return lost owner at frame \(i)")}
+                ids[owner]=pose.id
+            }
+        }
+    }
+
     // A distant witness stalled with the stream. It never competed for
     // the same observation. A newcomer on the abandoned path gets a new ID.
     var tracker=CrowdTracker()

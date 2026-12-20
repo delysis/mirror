@@ -65,7 +65,7 @@ struct CrowdTracker {
     }
     private struct Edge {
         let cost,exchange,shapeError:Double
-        let rejoined:Bool
+        let rejoined,pairedOnly:Bool
         let old,new:Int
         let residual,motion:P
         let count:Double
@@ -318,6 +318,7 @@ struct CrowdTracker {
                 // Three common cues still test relative geometry if the
                 // hips drop out on the frame after the initial return.
                 var recovery:P?
+                var pairedOnly=false
                 if let coast=old.coast,coast.valid(at:time,step:dt),count>=3 {
                     let delta=motion-coast.predicted(after:dt)
                     let d=sqrt(simd_length_squared(delta)+(1+weight)*shape)/span
@@ -328,6 +329,14 @@ struct CrowdTracker {
                     if d<(count>=6 ? 0.14:0.20),d+0.06<cost {
                         cost=d+0.06
                         recovery=delta
+                    } else if squared>=limit*limit,d<0.50,count>=4 {
+                        // A rebound after a dropout can throw the correct
+                        // candidate outside the step limit. Keep this edge
+                        // only for a reciprocal exchange with strong shape
+                        // evidence. It cannot acquire a new observation.
+                        pairedOnly=true
+                        recovery=delta
+                        cost=d
                     }
                 }
                 guard recovery != nil || squared<limit*limit else {continue}
@@ -348,7 +357,8 @@ struct CrowdTracker {
                     exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
                 }
                 let shapeError=sqrt(shape)/span
-                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,rejoined:recovery != nil,
+                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,
+                                  rejoined:recovery != nil,pairedOnly:pairedOnly,
                                   old:i,new:j,residual:recovery ?? residual,
                                   motion:motion,count:count,cues:cues))
             }
@@ -361,7 +371,7 @@ struct CrowdTracker {
         var used=Set<Int>(),targets=Set<Int>(),chosen=[Int]()
         for k in edges.indices {
             let e=edges[k]
-            guard !used.contains(e.old),!targets.contains(e.new) else {continue}
+            guard !e.pairedOnly,!used.contains(e.old),!targets.contains(e.new) else {continue}
             used.insert(e.old)
             targets.insert(e.new)
             chosen.append(k)
@@ -373,22 +383,62 @@ struct CrowdTracker {
         // disagree. A single clean torso cannot decide for a neighbor.
         func pairCost(_ a:Edge,_ b:Edge,against c:Edge,_ d:Edge)->Double {
             let moving=a.exchange+b.exchange
+            let fallback=a.pairedOnly ? Double.infinity:moving
             let dt=time-tracks[a.old].time
-            guard dt>Self.predictionHorizon*0.5 ||
-                  tracks[a.old].coast?.valid(at:time,step:dt)==true ||
+            let gap=dt>Self.predictionHorizon*0.5
+            let common=min(a.count,b.count,c.count,d.count)
+            let shape=max(a.shapeError,b.shapeError)
+            guard gap || tracks[a.old].coast?.valid(at:time,step:dt)==true ||
                   tracks[b.old].coast?.valid(at:time,step:dt)==true,
-                  min(a.count,b.count,c.count,d.count)>=4,
-                  max(a.shapeError,b.shapeError)<0.04,
-                  min(c.shapeError,d.shapeError)>0.08 else {return moving}
+                  common>=4,shape<0.05 else {return fallback}
+            if shape>=0.04 || min(c.shapeError,d.shapeError)<=0.08 {
+                // A stopped pair can look like a crossing if the torsos
+                // project to similar widths. Require both to return in
+                // place and both head heights to reject the exchange.
+                // Lateral nose motion can just be a turn.
+                // A first return has to land at rest. On the next
+                // sample allow the pair to start moving apart again.
+                let still=gap ? 0.04:0.15
+                guard !a.pairedOnly,common>=6,simd_length(a.motion)<still*tracks[a.old].span,
+                      simd_length(b.motion)<still*tracks[b.old].span else {return fallback}
+                func height(_ edge:Edge)->Double? {
+                    let old=tracks[edge.old]
+                    guard let nose=edge.cues[6],let prior=old.cues[6],
+                          time-old.seen[6]<=Self.retention else {return nil}
+                    let span=(old.span+observed[edge.new].span)*0.5
+                    return abs(nose.y-prior.y-edge.motion.y)/span
+                }
+                guard let ah=height(a),let bh=height(b),let ch=height(c),let dh=height(d),
+                      max(ah,bh)<0.06,min(ch,dh)>0.08 else {return fallback}
+            }
             return min(moving,0.15+a.shapeError+b.shapeError)
+        }
+        func lengthError(_ edge:Edge)->Double {
+            func torso(_ cues:[P?])->Double? {
+                guard let l=cues[0],let r=cues[1],let h=cues[3],let g=cues[4] else {return nil}
+                return simd_length((l+r)-(h+g))*0.5
+            }
+            let old=tracks[edge.old]
+            guard torso(old.direct) != nil,let before=torso(old.cues),
+                  let now=torso(edge.cues) else {return 0}
+            return abs(now-before)/old.span
         }
         for i in chosen.indices {
             for j in 0..<i {
                 let a=edges[chosen[i]],b=edges[chosen[j]]
-                guard tracks[a.old].time==tracks[b.old].time,
+                guard !a.pairedOnly,!b.pairedOnly,tracks[a.old].time==tracks[b.old].time,
                       let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
                       let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
-                      pairCost(edges[u],edges[v],against:a,b)<pairCost(a,b,against:edges[u],edges[v]) else {continue}
+                      edges[u].pairedOnly==edges[v].pairedOnly else {continue}
+                if edges[u].pairedOnly {
+                    // Separate genuine pivots from a first-return jump.
+                    // Both original assignments must change torso length
+                    // on measured endpoints, independent of facing.
+                    guard !a.rejoined,!b.rejoined,
+                          tracks[a.old].coast?.since==tracks[b.old].coast?.since,
+                          min(lengthError(a),lengthError(b))>0.08 else {continue}
+                }
+                guard pairCost(edges[u],edges[v],against:a,b)<pairCost(a,b,against:edges[u],edges[v]) else {continue}
                 chosen[i]=u
                 chosen[j]=v
             }
@@ -418,6 +468,12 @@ struct CrowdTracker {
             track.coast=nil
             if edge.rejoined,let path {
                 track.velocity=path.velocity
+                // This match used both torsos to rescue a large jump.
+                // Keep the independent prediction through the next sample
+                // without renewing the original timestamp.
+                if edge.pairedOnly {
+                    track.coast=Coast(offset: -edge.residual,velocity:path.velocity,since:path.since)
+                }
                 observed[edge.new].recoveredAfter=time-path.since
             } else {
                 if dt>Self.predictionHorizon*0.5,edge.count>=4,edge.shapeError<0.08 {
@@ -425,8 +481,8 @@ struct CrowdTracker {
                         let other=edges[key]
                         guard other.old != edge.old,tracks[other.old].time==track.time else {return false}
                         return edges.contains {
-                            ($0.old==edge.old && $0.new==other.new) ||
-                            ($0.old==other.old && $0.new==edge.new)
+                            !$0.pairedOnly && (($0.old==edge.old && $0.new==other.new) ||
+                                              ($0.old==other.old && $0.new==edge.new))
                         }
                     }
                     path=ambiguous ? Coast(offset:track.lag,velocity:track.velocity,since:track.time):nil
@@ -597,6 +653,7 @@ extension CameraOptics {
 /// same detector, without constructing or opening a camera.
 final class PoseDetector {
     private var crowd=CrowdTracker()
+    private var lastLift:Double?
     private var jaw=JawTracker()
     private let request = VNDetectHumanBodyPoseRequest()
     private let handDetector:HandDetector
@@ -617,8 +674,45 @@ final class PoseDetector {
         ("left_ankle", .leftAnkle), ("right_ankle", .rightAnkle)
     ]
 
+    // Meter only a sparse sample of the camera's existing BGRA buffer.
+    // Use the 20th and 98th percentiles so isolated bright lights don't
+    // veto a dim group. Leave flat frames and well-lit scenes alone.
+    // Only the detector sees the lift. Display and color sampling stay raw.
+    static func inferenceImage(_ frame: CVPixelBuffer, wasDim:Bool=false) -> CIImage? {
+        guard CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(frame, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return nil }
+        let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
+        let row = CVPixelBufferGetBytesPerRow(frame)
+        let dx = max(1, w / 64), dy = max(1, h / 36)
+        var counts = [Int](repeating: 0, count: 256)
+        var n = 0
+        for y in stride(from: dy/2, to: h, by: dy) {
+            let p = base.advanced(by: y*row).assumingMemoryBound(to: UInt8.self)
+            for x in stride(from: dx/2, to: w, by: dx) {
+                let k = 4*x
+                let luma = (Int(p[k])+2*Int(p[k+1])+Int(p[k+2]))/4
+                counts[luma] += 1
+                n += 1
+            }
+        }
+        var top = 255, low = 0, bright = n/50, dark = n/5
+        while top > 0 && bright >= counts[top] { bright -= counts[top]; top -= 1 }
+        while low < 255 && dark >= counts[low] { dark -= counts[low]; low += 1 }
+        // Don't blink between two inference paths on a one-code change.
+        let margin = wasDim ? 1 : 0
+        guard top < 36 + margin, top-low >= 9 - margin else { return nil }
+        let boost = min(3.5, Double(max(1, 36 - top)) / 4.0)
+        return CIImage(cvPixelBuffer: frame).applyingFilter("CIExposureAdjust", parameters:["inputEV":boost])
+    }
+
     func detect(_ pixelBuffer: CVPixelBuffer, time: Double, optics:CameraOptics?=nil) throws -> PoseFrame {
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        let wasDim = lastLift.map { time > $0 && time-$0 <= CrowdTracker.retention } ?? false
+        let lifted = Self.inferenceImage(pixelBuffer, wasDim:wasDim)
+        lastLift = lifted == nil ? nil:time
+        let handler = lifted.map { VNImageRequestHandler(ciImage: $0, orientation: .up) }
+            ?? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         let size = CGSize(width:CVPixelBufferGetWidth(pixelBuffer),height:CVPixelBufferGetHeight(pixelBuffer))
         let surface = try SurfaceDetection.detect(handler, size:size, body:request, camera:pixelBuffer, jaw:&jaw, time:time)
         var people = request.results ?? []
@@ -628,7 +722,7 @@ final class PoseDetector {
         // the bottom edge for inference alone. Keep only head/shoulder points
         // that project back into the real frame, never joints in the padding.
         if people.isEmpty, CVPixelBufferGetWidth(pixelBuffer) > CVPixelBufferGetHeight(pixelBuffer) {
-            let image = CIImage(cvPixelBuffer: pixelBuffer)
+            let image = lifted ?? CIImage(cvPixelBuffer: pixelBuffer)
             let extra = floor(image.extent.height / 2)
             let bounds = CGRect(x: 0, y: 0, width: image.extent.width, height: image.extent.height + extra)
             let padded = image.transformed(by: .init(translationX: 0, y: extra))

@@ -95,6 +95,37 @@ import ImageIO
         print("PASS crowd ordering, motion, freeze, departure and mirrored pixels",addedLeft,addedRight)
     }
 
+    // Meter above black level, ignore isolated highlights and never
+    // brighten the display buffer or apply a filter to non-BGRA data.
+    static func checkDarkMeter() {
+        let w=127,h=73
+        let image=ScanChecks.buffer(w,h,kCVPixelFormatType_32BGRA)
+        let row=CVPixelBufferGetBytesPerRow(image)
+        for (low,high,lift) in [(0,0,false),(18,26,false),(4,22,true),(4,36,false),(4,37,false),(20,140,false)] {
+            precondition(CVPixelBufferLockBaseAddress(image,[])==0)
+            let p=CVPixelBufferGetBaseAddress(image)!.assumingMemoryBound(to:UInt8.self)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i=y*row+4*x
+                    let value=UInt8(x==1 ? 255:x<w/2 ? low:high)
+                    p[i]=value; p[i+1]=value; p[i+2]=value; p[i+3]=255
+                }
+            }
+            let before=Data(bytes:p,count:row*h)
+            CVPixelBufferUnlockBaseAddress(image,[])
+            let adjusted=PoseDetector.inferenceImage(image)
+            precondition((adjusted != nil)==lift)
+            let held=PoseDetector.inferenceImage(image,wasDim:true)
+            precondition((held != nil)==(lift || high==26 || high==36))
+            if let adjusted {precondition(adjusted.extent==CGRect(x:0,y:0,width:w,height:h))}
+            precondition(CVPixelBufferLockBaseAddress(image,.readOnly)==0)
+            precondition(Data(bytes:CVPixelBufferGetBaseAddress(image)!,count:row*h)==before)
+            CVPixelBufferUnlockBaseAddress(image,.readOnly)
+        }
+        let mask=ScanChecks.buffer(w,h,kCVPixelFormatType_OneComponent8)
+        precondition(PoseDetector.inferenceImage(mask)==nil)
+    }
+
     // Exercise Vision as well as the synthetic association tests. A single
     // full-frame matte may be drawn but must never size either person's rig.
     static func checkGroupDetection(_ fixtures:URL) throws {
@@ -450,6 +481,7 @@ import ImageIO
             checkCrowdPlacement()
             checkCrowdLens()
             checkCrowdReach()
+            checkDarkMeter()
             try checkGroupDetection(fixtures)
         }
         if crowdOnly {return}
