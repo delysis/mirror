@@ -64,8 +64,8 @@ struct CrowdTracker {
         }
     }
     private struct Edge {
-        let cost,exchange:Double
-        let rejoined,similar:Bool
+        let cost,exchange,shapeError:Double
+        let rejoined:Bool
         let old,new:Int
         let residual,motion:P
         let count:Double
@@ -315,13 +315,17 @@ struct CrowdTracker {
                 // outside its normal gate. Compare the same torso against
                 // the pre-gap path before discarding it. This alternate
                 // needs a tight match and never extends the ID lifetime.
+                // Three common cues still test relative geometry if the
+                // hips drop out on the frame after the initial return.
                 var recovery:P?
-                if let coast=old.coast,coast.valid(at:time,step:dt),count>=5 {
+                if let coast=old.coast,coast.valid(at:time,step:dt),count>=3 {
                     let delta=motion-coast.predicted(after:dt)
                     let d=sqrt(simd_length_squared(delta)+(1+weight)*shape)/span
                     // Distances include shape error in body widths. Favor
                     // recent evidence unless the older path wins clearly.
-                    if d<0.14,d+0.06<cost {
+                    // A complete torso gives a more precise prediction.
+                    // Allow modest extra motion error for a cropped return.
+                    if d<(count>=6 ? 0.14:0.20),d+0.06<cost {
                         cost=d+0.06
                         recovery=delta
                     }
@@ -343,11 +347,9 @@ struct CrowdTracker {
                     let offPath=travel-old.velocity*min(dt,max(earliest,duration))
                     exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
                 }
-                // A change in torso proportions during the gap makes
-                // extrapolating the old subject's motion unreliable.
-                let similar=shape<(span*0.08)*(span*0.08)
-                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,rejoined:recovery != nil,
-                                  similar:similar,old:i,new:j,residual:recovery ?? residual,
+                let shapeError=sqrt(shape)/span
+                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,rejoined:recovery != nil,
+                                  old:i,new:j,residual:recovery ?? residual,
                                   motion:motion,count:count,cues:cues))
             }
         }
@@ -364,13 +366,29 @@ struct CrowdTracker {
             targets.insert(e.new)
             chosen.append(k)
         }
+
+        // Someone can turn back while hidden and travel almost no net
+        // distance. During an ambiguous return, cap the motion penalty
+        // only if both torso shapes fit closely and BOTH alternatives
+        // disagree. A single clean torso cannot decide for a neighbor.
+        func pairCost(_ a:Edge,_ b:Edge,against c:Edge,_ d:Edge)->Double {
+            let moving=a.exchange+b.exchange
+            let dt=time-tracks[a.old].time
+            guard dt>Self.predictionHorizon*0.5 ||
+                  tracks[a.old].coast?.valid(at:time,step:dt)==true ||
+                  tracks[b.old].coast?.valid(at:time,step:dt)==true,
+                  min(a.count,b.count,c.count,d.count)>=4,
+                  max(a.shapeError,b.shapeError)<0.04,
+                  min(c.shapeError,d.shapeError)>0.08 else {return moving}
+            return min(moving,0.15+a.shapeError+b.shapeError)
+        }
         for i in chosen.indices {
             for j in 0..<i {
                 let a=edges[chosen[i]],b=edges[chosen[j]]
                 guard tracks[a.old].time==tracks[b.old].time,
                       let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
                       let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
-                      edges[u].exchange+edges[v].exchange<a.exchange+b.exchange else {continue}
+                      pairCost(edges[u],edges[v],against:a,b)<pairCost(a,b,against:edges[u],edges[v]) else {continue}
                 chosen[i]=u
                 chosen[j]=v
             }
@@ -402,7 +420,7 @@ struct CrowdTracker {
                 track.velocity=path.velocity
                 observed[edge.new].recoveredAfter=time-path.since
             } else {
-                if dt>Self.predictionHorizon*0.5,edge.count>=5,edge.similar {
+                if dt>Self.predictionHorizon*0.5,edge.count>=4,edge.shapeError<0.08 {
                     let ambiguous=chosen.contains { key in
                         let other=edges[key]
                         guard other.old != edge.old,tracks[other.old].time==track.time else {return false}

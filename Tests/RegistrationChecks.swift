@@ -82,6 +82,40 @@ enum RegistrationChecks {
             expect(tiny.feed(&tracker, group: true) == nil, "Unresolved group member")
             expect(small.feed(&tracker, group: true) { $0["left_hip"] = small.mark(88, -300) } == nil, "Inconsistent torso")
         }
+        // At very low light only one distant person may survive. Neither
+        // the current person count nor the shoulder width alone can tell
+        // whether Vision has resolved their full body.
+        for (span, length) in [(18.4, 45.4), (24.8, 53.6)] {
+            let f = Frame(height: 720, scale: 1.0)
+            func standing(_ edits: (inout [String: Landmark]) -> Void = { _ in }, group: Bool = false) -> TorsoFit? {
+                tracker.reset()
+                return f.feed(&tracker, group: group) { j in
+                    j["nose"] = f.mark(0, -18)
+                    for (side, sign) in [("left", 1.0), ("right", -1.0)] {
+                        j[side + "_eye"] = f.mark(sign * 1.2, -20)
+                        j[side + "_shoulder"] = f.mark(sign * span * 0.5, 0)
+                        j[side + "_hip"] = f.mark(sign * 5, length)
+                        j[side + "_knee"] = f.mark(sign * 5, 1.8 * length)
+                        j[side + "_ankle"] = f.mark(sign * 5, 2.6 * length)
+                    }
+                    edits(&j)
+                }
+            }
+            for group in [false, true] {
+                let fit = standing(group: group)
+                expect(fit?.partial == false, "Resolved small full body")
+                expect(fit.map { close($0.project(x: 0, z: 812), f.point(0, length)) } == true, "Distant hip axis")
+                for name in ["left_knee","right_knee","left_ankle","right_ankle","nose","left_eye","right_eye","left_hip","right_hip"] {
+                    expect(standing({ $0[name] = nil }, group: group) == nil, "Incomplete distant body")
+                }
+                for y in [-10.0, length + 4, length * 4] {
+                    expect(standing({ $0["left_knee"] = f.mark(5, y) }, group: group) == nil, "Conflicting leg")
+                }
+                expect(standing({ $0["right_shoulder"] = f.mark(0, 0) }, group: group) == nil, "Collapsed shoulders")
+                expect(standing({ $0["right_hip"] = f.mark(6, length) }, group: group) == nil, "Reversed hips")
+            }
+        }
+
         // In a 720p group, two small faces were tracked all the way to
         // the lower edge. Both rigs vanished as the hips went off-screen.
         for span in [33.0, 42.0] {

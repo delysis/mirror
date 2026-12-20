@@ -376,6 +376,46 @@ private func checkSharedGap() {
         }
     }
 
+    // The same two walkers either continue or reverse while hidden.
+    // In the third case the first detections return at displaced positions
+    // with different landmarks missing on each body. The next measurement
+    // is clean. Neither walker should carry the other's ID away.
+    enum Return:CaseIterable {case pass,lunge,displaced}
+    for path in Return.allCases {
+        for (rate,speed,shift) in [(24.0,200.0,4.0),(42.0,180.0,0.0)] {
+            var tracker=CrowdTracker()
+            var owners=[Int:Int]()
+            for i in -24...24 {
+                let time=Double(i)/rate
+                var people=[(0,torso(330,250,95,132))]
+                if abs(time)>0.10 {
+                    let motion=path == .lunge ? -hypot(time,0.065):time
+                    var x=speed*motion-shift
+                    let distorted=path == .displaced && i==Int(0.1*rate)+1
+                    if distorted {x *= -0.28}
+                    var a=torso(640+x,304,79,117)
+                    var b=torso(640-x,308,74,104)
+                    if distorted {
+                        a["left_hip"]=nil
+                        b["left_shoulder"]=nil
+                        b["root"]=nil
+                    }
+                    people.append((1,a))
+                    people.append((2,b))
+                }
+                if i%2==0 {people.reverse()}
+                let out=tracker.update(people.map{$0.1},width:1280,height:720,time:2+time)
+                precondition(out.count==people.count)
+                for (tag,joints) in people {
+                    let id=out.first{$0.joints["neck"]?.y==joints["neck"]?.y}!.id
+                    if let previous=owners[tag] {
+                        precondition(id==previous,"Hidden \(path) at \(rate) Hz swapped subject \(tag) at frame \(i)")
+                    } else {owners[tag]=id}
+                }
+            }
+        }
+    }
+
     // A distant witness stalled with the stream. It never competed for
     // the same observation. A newcomer on the abandoned path gets a new ID.
     var tracker=CrowdTracker()

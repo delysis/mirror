@@ -202,9 +202,42 @@ import simd
         }
     }
 
+    // The same first jump can be sustained travel or a detector spike.
+    // Check both directions and keep the stationary second sample capped.
+    private static func checkGroupTravel() {
+        let span:Float=160
+        for sign:Float in [-1,1] {
+            for moving in [true,false] {
+                var filter=Stability()
+                for (frame,offset) in [Float(0),110,moving ? 168:110].enumerated() {
+                    let x=600+sign*offset
+                    let p=Projection(origin:V2(x,300),right:V2(span/320,0),down:V2(0,span*ratio/503))
+                    func mark(_ dx:Float,_ dy:Float)->Landmark {
+                        Landmark(x:Double((x+dx)/size.x),y:Double((300+dy)/size.y),confidence:0.96)
+                    }
+                    let joints=["left_shoulder":mark(80,0),"right_shoulder":mark(-80,0),
+                                "left_hip":mark(46,span*ratio),"right_hip":mark(-46,span*ratio)]
+                    let f=PoseFrame(pixelBuffer:camera,time:Double(frame)/30,personCount:1,joints:joints)
+                    let fit=TrackingFit(projection:p,joints:joints,yaw:0,partial:false,
+                                        bridging:false,opacity:1,face:nil,head:nil)
+                    let guest=CrowdPose(id:2,joints:joints)
+                    let out=filter.update(f,fit:fit,shape:nil,side:false,subject:guest)
+                    guard let center=out?.projection.origin.x else {preconditionFailure("Lost walking guest")}
+                    let distance=sign*(center-600)
+                    if frame==2 && moving {
+                        precondition(distance>100 && distance<=121,"Guest outran center or snapped")
+                    } else {
+                        precondition(distance<=Float(frame)*25,"Unconfirmed jump moved the overlay")
+                    }
+                }
+            }
+        }
+    }
+
     static func main() {
         precondition(scan.valid)
         checkGroupReturn()
+        checkGroupTravel()
         run(0);run(.pi/2);run(-.pi/2)
         cropped(false);cropped(true)
         print("PASS front and bilateral side stability")

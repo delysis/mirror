@@ -85,15 +85,36 @@ struct Registration {
         }
         guard let right = pixel("right_shoulder"), let left = pixel("left_shoulder") else { return nil }
         let center = (left + right) * 0.5
-        let across = left - right
-        let span = simd_length(across)
+        var across = left - right
+        let measured = simd_length(across)
         let shortSide = Double(min(width, height))
         // A distant group member can have a well-resolved torso even
         // when the shoulders alone are too small for a partial fit.
-        let small = span < 0.06 * shortSide
-        guard span >= Self.minimumSpan, across.x > 0.64 * span else { return nil }
-        if small && !group { return nil }
-        let u = across / span, v = V(-u.y, u.x)
+        let small = measured < 0.06 * shortSide
+        guard across.x > 0.64 * measured else { return nil }
+        let u = across / measured, v = V(-u.y, u.x)
+        let needsBody = measured < Self.minimumSpan || (small && !group)
+        if needsBody {
+            // If only one person is detected or their shoulders are below
+            // resolution, require both leg chains to corroborate an upright
+            // torso. Use the longer shoulder-to-hip axis to estimate scale.
+            guard small, let r = pixel("right_hip", minimum: 0.4),
+                  let l = pixel("left_hip", minimum: 0.4) else { return nil }
+            let length = simd_dot((l + r) * 0.5 - center, v)
+            let scale = length * (320 / 503.0)
+            guard scale >= max(Self.minimumSpan, 0.04 * shortSide),
+                  (0.55...1.2).contains(measured / scale) else { return nil }
+            for (side, hip) in [("left", l), ("right", r)] {
+                guard let knee = pixel(side + "_knee", minimum: 0.4),
+                      let ankle = pixel(side + "_ankle", minimum: 0.4) else { return nil }
+                for segment in [knee - hip, ankle - knee] {
+                    guard (0.45...1.25).contains(simd_length(segment) / length),
+                          simd_dot(segment, v) > 0.25 * length else { return nil }
+                }
+            }
+            across = u * scale
+        }
+        let span = simd_length(across)
         func local(_ delta: V) -> V {
             V(simd_dot(delta, u), simd_dot(delta, v)) / span
         }
@@ -146,13 +167,13 @@ struct Registration {
             }
             // Require independent facial geometry for crops and foreshortened
             // shoulders. Vision's neck can be just the shoulder midpoint.
-            if partial || span < groupFloor {
+            if needsBody || partial || span < groupFloor {
                 guard let l = pixel("left_eye", minimum: 0.4),
                       let r = pixel("right_eye", minimum: 0.4) else { return nil }
                 let eyes = local(l - r)
                 let mid = (l + r) * 0.5
                 let offset = local(nose - mid)
-                guard eyes.x > 0.08, abs(eyes.y) < eyes.x,
+                guard eyes.x * span > 0.08 * measured, abs(eyes.y) < eyes.x,
                       abs(local(mid - center).x) < 0.25, local(nose - center).y < -0.20,
                       abs(offset.x) < eyes.x, (0...0.30).contains(offset.y) else { return nil }
             }

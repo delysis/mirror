@@ -11,6 +11,7 @@ struct Stability {
         var logSpan:Float
         var rate:Float
         var center:V2
+        var clippedHip:V2?
         var height:Float
     }
     private var prior:State?
@@ -231,6 +232,7 @@ struct Stability {
         }
         var rate:Float=0
         var axialHeight=height
+        var clippedHip:V2?
         if let old=prior {
             let dt=Float(f.time-old.time)
             guard dt>0 else {return nil}
@@ -260,6 +262,16 @@ struct Stability {
                 let catchUp=max(span*0.10*centerRate,simd_length(travel)-span/3)
                 limit=max(limit,min(catchUp,span*Float(subject.recoveredAfter)*centerRate))
             }
+            // A small guest walking across the image can outrun the
+            // shoulder-relative speed limit. Require two clipped samples
+            // and independent progress of the raw pelvis along the lag.
+            if full,anchored,let hip,simd_length(travel)>limit {
+                if let priorHip=old.clippedHip,simd_dot(travel,hip-priorHip)>span*0.04*simd_length(travel) {
+                    let catchUp=simd_length(travel)-span/4
+                    limit=max(limit,min(catchUp,span*0.60))
+                }
+                clippedHip=hip
+            }
             q.origin=old.center+travel*min(1,limit/max(0.001,simd_length(travel)))
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.
@@ -277,7 +289,7 @@ struct Stability {
             axialHeight=measured
         }
         if !held {
-            prior=State(size:size,time:f.time,logSpan:target,rate:rate,center:q.origin,height:axialHeight)
+            prior=State(size:size,time:f.time,logSpan:target,rate:rate,center:q.origin,clippedHip:clippedHip,height:axialHeight)
         } else if let old=prior,Silhouette.read(f.mask,size:size,{ $0?.inside(q.origin)==true }) {
             prior=State(size:size,time:f.time,logSpan:old.logSpan,rate:0,center:q.origin,height:old.height)
         }
