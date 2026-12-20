@@ -129,7 +129,7 @@ struct Motion {
     mutating func update(_ map:PoseMap,_ p:Projection,yaw:Float,time t:Double,mask:Silhouette?,
                          shape:ScanShape?,spatial:SpatialPose?,raw:[String:Landmark],source:PoseFrame?=nil,
                          pairedYaw:Float?=nil,pairedHip:Float?=nil,pairedRoll:Float?=nil,
-                         liveLandmarks:Bool=false) -> Trunk {
+                         liveLandmarks:Bool=false,group:Bool=false) -> Trunk {
         let frame=map.frameSize, k=simd_length(p.right), width=max(1,k*320)
         let u=unit(p.right),v=perpendicular(u)
         let dt=t-time
@@ -172,7 +172,7 @@ struct Motion {
         if let l=left,let r=right {
             // The order of the sockets reverses when the wearer turns
             // past profile. Preserve both endpoints in the camera plane.
-            let swap=pairedHip.map{cos($0)<0} ?? false
+            let swap=pairedHip.map{cos($0)<0} ?? (group && cos(yaw)<0)
             let line=swap ? r-l:l-r, length=simd_length(line)
             let c=(l+r)*0.5
             if length<width*1.09 && simd_dot(line,u) > -0.105*width &&
@@ -312,6 +312,9 @@ struct Motion {
             let recovery=clipped(Float((t-lastDepth-0.24)/0.52),0,1)
             hipYaw=old.hipYaw+(hipYaw-old.hipYaw)*recovery
         }
+        // At the back of a group turn a single image cannot resolve
+        // pelvic twist. Keep the sockets in the observed hemisphere.
+        if group && pairedHip == nil && evidence == nil && cos(yaw)<0 {hipYaw=yaw}
         let norm=length/width
         if confidence>0.85,abs(pitch)<0.21,abs(heading)<0.25,(1.11...1.98).contains(norm) {
             let base=referenceLength ?? norm
@@ -352,7 +355,7 @@ struct Motion {
         if let old {size=old.hipScale+(size-old.hipScale)*gain(0.12)}
         if let pairedYaw {heading=pairedYaw}
         var state=Trunk(center:center,chestRoll:roll,chestYaw:heading,pitch:pitch,
-                        hipRoll:hipRoll,hipYaw:pairedHip ?? clipped(hipYaw,-1.49,1.49),hipScale:size,
+                        hipRoll:hipRoll,hipYaw:pairedHip ?? (group ? atan2(sin(hipYaw),cos(hipYaw)):clipped(hipYaw,-1.49,1.49)),hipScale:size,
                         waist:waist,spineLength:fittedLength*width,depth:depth,support:confidence,
                         levelObserved:levelObserved,spatialLevel:spatialLevel)
         // A missing cut is not evidence of a straight back. Carry the last

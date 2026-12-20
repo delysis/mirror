@@ -448,7 +448,21 @@ struct CrowdTracker {
             let edge=edges[k]
             var track=tracks[edge.old]
             let raw=observed[edge.new].cues
-            if raw != edge.cues {
+            // A reversed first observation can keep "correcting" later
+            // clean frames. When a frontal face and both raw axes agree,
+            // do not send a double reversal to the body solver. Keep
+            // association history and arm corrections independent.
+            func frontalReturn()->Bool {
+                guard raw[0] != edge.cues[0],raw[3] != edge.cues[3],
+                      let l=raw[0],let r=raw[1],let a=raw[3],let b=raw[4],
+                      l.x-r.x>0.70*track.span,a.x-b.x>0.30*track.span,
+                      let nose=raw[6],nose.y<min(l.y,r.y),
+                      let left=observed[edge.new].joints["left_eye"],
+                      let right=observed[edge.new].joints["right_eye"],
+                      min(left.confidence,right.confidence)>0.5 else {return false}
+                return (left.x-right.x)*pixels.x>0.10*track.span
+            }
+            if raw != edge.cues && !frontalReturn() {
                 var fit=observed[edge.new].joints
                 for (row,part) in [(0,"shoulder"),(3,"hip")] where raw[row] != edge.cues[row] {
                     let left="left_"+part,right="right_"+part

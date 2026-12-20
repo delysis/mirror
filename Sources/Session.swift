@@ -222,7 +222,7 @@ private struct GuestTrack {
         stability.accept(pose,at:time)
         let map=PoseMap(frameSize:V2(Float(f.width),Float(f.height)),joints:pose.joints)
         let trunk=motion.update(map,pose.projection,yaw:pose.yaw,time:time,mask:nil,
-                                shape:nil,spatial:nil,raw:f.joints,source:f,liveLandmarks:true)
+                                shape:nil,spatial:nil,raw:f.joints,source:f,liveLandmarks:true,group:true)
         return Match(frame:f,fit:pose,trunk:trunk,excursion:0)
     }
 }
@@ -1192,7 +1192,7 @@ final class Session:ObservableObject {
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
                                      pairedYaw:shared.map{$0.chest+viewOffset},
                                      pairedHip:shared.map{$0.hips+viewOffset},pairedRoll:shared?.hipRoll,
-                                     liveLandmarks:!pose.bridging && f.personCount==1)
+                                     liveLandmarks:!pose.bridging && f.personCount==1,group:f.isGroup)
             }
         } else {motion=Motion();expansion=Excursion()}
         if guides,practice == nil,fixed == nil {

@@ -856,11 +856,16 @@ struct ProfileTracker {
     private struct State {
         var size, origin, shaft:V2
         var span, yaw:Float
+        var side:Float?
         var headHeight:Float?
         var time, observed:Double
     }
     private var prior:State?
-    mutating func reset() { prior=nil }
+    // A contradictory observation may bridge a continuous sequence but
+    // cannot refresh the timestamp of the last agreeing measurement.
+    private var square:(rear:Bool,seen:Double,confirmed:Double)?
+    private var disputed:Double?
+    mutating func reset() { prior=nil;square=nil;disputed=nil }
 
     mutating func update(_ f:PoseFrame, tracked:TrackingFit?, torsoRatio:Float?, group:Bool=false) -> TrackingFit? {
         guard f.personCount<=1, f.time.isFinite else {reset();return nil}
@@ -874,7 +879,9 @@ struct ProfileTracker {
             if let x, let y {return (x+y)*0.5}
             return x ?? y
         }
-        let shoulder=midpoint(l,r) ?? data.point("neck",0.48)
+        // In a crowd a lone shoulder can sit half a span off center.
+        let neck=data.point("neck",0.48)
+        let shoulder=group && (l==nil || r==nil) ? (neck ?? l ?? r):(midpoint(l,r) ?? neck)
         let hip=midpoint(a,b) ?? data.point("root",0.48)
         let ears=midpoint(data.point("left_ear"),data.point("right_ear"))
         let head=ears
@@ -931,14 +938,20 @@ struct ProfileTracker {
         } else {return nil}
         guard span.isFinite,span >= Float(Registration.minimumSpan),span<min(size.x,size.y)*1.42,
               shaft.y>0.025*simd_length(shaft) else {return nil}
-        // Continue a distant profile from fresh measurements on this track.
-        // Do not acquire polarity at this scale or rely on a single joint.
-        let distant = span <= 35
+        // At small scales require two complete torso axes and independent
+        // leg support to acquire. A recent profile can coast without knees.
+        let axes=group && measured && ["left_shoulder","right_shoulder","left_hip","right_hip"].allSatisfy {
+            data.point($0,0.4) != nil
+        }
+        let legs=axes && ["left_knee","right_knee"].allSatisfy { key in
+            guard let point=data.point(key,0.4) else {return false}
+            let leg=point-origin-shaft
+            let length=simd_length(leg)
+            return simd_dot(leg,unit(shaft))>0.50*length && (0.60...1.90).contains(length/span)
+        }
+        let distant=span<=35 && !legs
         if distant {
-            guard group, measured, let prior, f.time-prior.observed < 0.15,
-                  ["left_shoulder","right_shoulder","left_hip","right_hip"].allSatisfy({
-                      data.point($0,0.4) != nil
-                  }) else {return nil}
+            guard axes,let prior,f.time-prior.observed<0.15 else {return nil}
         }
         let deep=shaft.y<0.72*simd_length(shaft)
         // One current endpoint plus the chest outline may briefly support
@@ -963,8 +976,50 @@ struct ProfileTracker {
         // Allow more spread on the way back to avoid bouncing between
         // two scale estimates when the observations straddle the cutoff.
         let limit:Float=group && prior != nil ? 0.93:(oblique ? 0.88:0.68)
-        if let spread,spread>limit {
-            reset()
+        // Signed shoulder and pelvic chords distinguish facing away from
+        // a frontal pose. A real turn narrows first. Do not flip a broad
+        // frontal pose when both labels reverse for a few frames.
+        // Normalize the upper width bound for oblique rays near the edge.
+        var magnification:Float=1
+        if axes,let lens=f.optics,lens.size==size,lens.inferredAt==nil {
+            let slope=simd_dot((origin-lens.center)/lens.focal,u)
+            magnification=min(1.25,sqrt(1+slope*slope))
+        }
+        let broad = axes && (spread ?? 0)>0.66 && (spread ?? 0)<1.30*magnification &&
+                    (0.24...0.82*magnification).contains(abs(pelvis ?? 0))
+        let front=broad && (across ?? 0)>0 && (pelvis ?? 0)>0
+        let reversed=broad && (across ?? 0)<0 && (pelvis ?? 0)<0
+        // A sudden reversal can affect either side. Carry the last
+        // orientation only while the body stays broad and continuously
+        // observed. Bound the hold even if the first sample was wrong.
+        let lock:Bool
+        if !front && !reversed {
+            square=nil
+            lock=false
+        } else if let old=square,old.rear != reversed,
+                  (0...0.16).contains(f.time-old.seen),f.time-old.confirmed<0.94 {
+            square=(old.rear,f.time,old.confirmed)
+            lock=true
+        } else {
+            square=(reversed,f.time,f.time)
+            lock=false
+        }
+        let rear=square?.rear ?? false
+        // On entry an entire set of labels can be backwards. Give
+        // conflicting face and torso observations time to settle.
+        if prior==nil && rear,
+           let l=data.point("left_eye",0.50),let r=data.point("right_eye",0.50),
+           let nose=data.point("nose",0.50),abs(l.x-r.x)>0.10*span,nose.y<origin.y-0.18*span {
+            let start=min(disputed ?? f.time,f.time)
+            disputed=start
+            if f.time-start<0.21 {
+                square=nil
+                return nil
+            }
+        } else {disputed=nil}
+        let direct=legs && !rear && (lock || (tracked==nil && front))
+        if let spread,spread>limit && !rear && !direct {
+            prior=nil
             return f.personCount==1 && tracked?.bridging==false ? tracked:nil
         }
         if let p=prior {
@@ -983,16 +1038,32 @@ struct ProfileTracker {
                   simd_distance(s.hips,origin+shaft)<0.35*span else {return nil}
             return s.torsoYaw
         }
-        // Resolve polarity once. An isolated head turn or a detector swap
-        // on the far shoulder cannot reverse an established camera side.
+        // The sign of π on a cold rear start says nothing about which
+        // shoulder will come forward. Commit to a side only on evidence
+        // and allow a new decision as the subject passes through square.
+        var side=old?.side
+        if group,let old,abs(cos(old.yaw))>0.93 {side=nil}
+        if side==nil {
+            if let depth {side=depth}
+            else if abs(near)>0.9 {side=near}
+            else if abs(face)>0.42 {side=face}
+            else if let ears,let nose=data.point("nose",0.38),
+                    abs(simd_dot(nose-ears,u))>0.245*span {side=simd_dot(nose-ears,u)}
+            else if group && axes && (spread ?? 1)<0.87 {
+                var votes=0
+                for part in ["shoulder","hip","elbow","wrist"] {
+                    guard let l=f.joints["left_"+part],let r=f.joints["right_"+part] else {continue}
+                    let d=r.confidence-l.confidence
+                    if abs(d)>0.12 {votes += d>0 ? 1:-1}
+                }
+                if abs(votes)>=3 {side=Float(votes)}
+            }
+            if side==nil,let tracked,!tracked.bridging,abs(tracked.yaw)>0.85 {side=tracked.yaw}
+        }
         let sign:Float
-        if let old {sign=old.yaw}
-        else if let depth {sign=depth}
-        else if abs(near)>0.9 {sign=near}
-        else if abs(face)>0.42 {sign=face}
-        else if let ears,let nose=data.point("nose",0.38),
-                abs(simd_dot(nose-ears,u))>0.245*span {sign=simd_dot(nose-ears,u)}
-        else if let tracked,!tracked.bridging,abs(tracked.yaw)>0.85 {sign=tracked.yaw}
+        if let side {sign=side}
+        else if let old {sign=old.yaw}
+        else if rear || direct {sign=1}
         else {return nil}
 
         // A measured bend can reacquire without an upright frame after a
@@ -1026,7 +1097,8 @@ struct ProfileTracker {
         // Past profile, taking the absolute width alone exchanges the
         // near and far shoulders. Require both baselines to reverse.
         let beyond=group && (across ?? 0)<0 && (pelvis ?? 0)<0
-        var yaw=acos(beyond ? -cosine:cosine)*(sign>0 ? 1:-1)
+        var yaw=acos(clipped(beyond ? -cosine:cosine,-1,1))*(sign>0 ? 1:-1)
+        if direct || (rear && (lock || cosine>0.88 || side==nil)) {yaw=rear ? copysign(.pi,sign):0}
         if let old {
             let dt=f.time-old.time
             func gain(_ tau:Double)->Float {Float(1-exp(-dt/tau))}
@@ -1036,13 +1108,17 @@ struct ProfileTracker {
             span=old.span+(span-old.span)*alpha
             let swing=gain(simd_distance(shaft,old.shaft)>0.06*span ? 0.027:0.062)
             shaft=unit(old.shaft+(shaft-old.shaft)*swing)*(span*ratio)
-            yaw=old.yaw+(yaw-old.yaw)*gain(0.11)
+            if group {
+                let delta=atan2(sin(yaw-old.yaw),cos(yaw-old.yaw))
+                yaw=old.yaw+delta*gain(axes ? 0.042:0.11)
+                yaw=atan2(sin(yaw),cos(yaw))
+            } else {yaw=old.yaw+(yaw-old.yaw)*gain(0.11)}
         }
         var headHeight=old?.headHeight
         if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {
             headHeight=box.size.y/span
         }
-        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,headHeight:headHeight,time:f.time,
+        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,side:side,headHeight:headHeight,time:f.time,
                     observed:bridge ? (old?.observed ?? f.time):f.time)
         let q=Projection(origin:origin,right: -perpendicular(unit(shaft))*(span/320),down:shaft/503)
         return TrackingFit(projection:q,joints:f.joints,yaw:yaw,partial:!measured,

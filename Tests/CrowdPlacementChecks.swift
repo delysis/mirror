@@ -11,6 +11,7 @@ extension RenderChecks {
         checkPartialReturn()
         checkCrowdArms()
         checkDistantMember()
+        checkGroupHeading()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -297,6 +298,87 @@ extension RenderChecks {
                 }
             }
         }
+    }
+
+    // Both people may face away together. Check the actual chest and
+    // pelvis transforms, including a cold start without a face. Rotate in
+    // opposite directions with perspective and shuffled detector order.
+    private static func checkGroupHeading() {
+        for cold in [true,false] {
+            let session=Session()
+            session.transition(.live)
+            session.plate = .bones
+            defer {session.transition(.off)}
+            var tracker=CrowdTracker(),ids=[Int:Int]()
+            for i in 0..<(cold ? 55:112) {
+                let time=Double(i)/30
+                let phase=min(1,max(0,(44-abs(Double(i)-56))/34))
+                let angle=cold ? Double.pi:Double.pi*phase
+                var observations=[[String:Landmark]]()
+                for k in 0...1 {
+                    let span:Double=k==0 ? 32:78
+                    let z=320*860/span
+                    let x=(k==0 ? -246.0:246.0)*z/860
+                    let yaw=k==0 ? angle:-angle
+                    var body=[String:Landmark]()
+                    func put(_ key:String,_ u:Double,_ y:Double,_ depth:Double=0) {
+                        let f=860/(z+u*sin(yaw)+depth*cos(yaw))
+                        body[key]=Landmark(x:(640+f*(x+u*cos(yaw)-depth*sin(yaw)))/1280,
+                                           y:(360+f*(y-100*z/860))/720,confidence:0.90)
+                    }
+                    put("neck",0,0)
+                    put("root",0,503)
+                    // Even a spurious face plus a bilateral reversal
+                    // must not leave a stationary back stuck facing us.
+                    let falseFace=cold && (16...22).contains(i)
+                    if cos(yaw)>0.12 || falseFace {put("nose",0,-155,-111)}
+                    for side:Double in [-1,1] {
+                        // Bad labels at acquisition and a second burst
+                        // after returning. Both eyes remain trustworthy.
+                        let swap = falseFace || (!cold && (i<3 || (102...105).contains(i)))
+                        let name=side>0 ? "left_":"right_"
+                        let u=swap ? -side:side
+                        put(name+"shoulder",160*u,0)
+                        put(name+"hip",90*u,503)
+                        put(name+"knee",93*u,932)
+                        if cos(yaw)>0.35 || falseFace {
+                            put(name+"eye",32*(falseFace ? -side:side),-187,-96)
+                            put(name+"ear",72*side,-161)
+                        }
+                    }
+                    observations.append(body)
+                }
+                if i%2==1 {observations.reverse()}
+                let people=tracker.update(observations,width:1280,height:720,time:time)
+                precondition(people.count==2)
+                for person in people {
+                    let k=person.joints["neck"]!.x<0.5 ? 0:1
+                    precondition(ids[k]==nil || ids[k]==person.id)
+                    ids[k]=person.id
+                }
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,
+                    joints:people[0].joints,crowd:people,subjectID:people[0].id))
+                let view=session.exposure
+                let rigs=[view.rig].compactMap{$0}+view.others
+                if !cold && i<4 {continue}
+                precondition(rigs.count==2,"Group turn lost a rig at frame \(i)")
+                var placed=Set<Int>()
+                for rig in rigs {
+                    let point=rig.pixel(rig.transforms[0],0,1315)
+                    let k=point.x<640 ? 0:1
+                    precondition(placed.insert(k).inserted)
+                    precondition(simd_distance(point,V2(k==0 ? 394:886,260))<9)
+                    if cold || i<12 || (52...60).contains(i) || i>=101 {
+                        for bone in [0,130] {
+                            let axis=rig.transforms[bone].orientation(rig.scale).act(CameraPoint(1,0,0))
+                            precondition(axis.x*Float(cos(angle))>0.68,
+                                         "Wrong group heading at frame \(i) bone \(bone)")
+                        }
+                    }
+                }
+            }
+        }
+        print("PASS group turns, rear entry and label reversals")
     }
 
     private static func checkDistantMember() {
