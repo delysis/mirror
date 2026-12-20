@@ -152,6 +152,66 @@ import ImageIO
         let centers=[first,view.others[0]].map{$0.pixel($0.transforms[0],0,1315).x}.sorted()
         precondition(abs(centers[0]-310)<40 && abs(centers[1]-940)<40)
         print("PASS Vision pair with independent fits",centers)
+        checkDetailMerging()
+
+        // Four independently placed, small, dim figures. Full-frame Vision
+        // found four partial charts here but only one produced a usable rig.
+        var distant = CIImage(color:.black).cropped(to:rect)
+        let targets = [160.0, 480, 800, 1120]
+        for x in targets {
+            let k = 190 / photo.extent.height
+            let actor = photo.transformed(by:.init(scaleX:k, y:k))
+                .transformed(by:.init(translationX:x-photo.extent.width*k/2, y:245))
+                .applyingFilter("CIExposureAdjust", parameters:["inputEV":-4.0])
+            distant = actor.composited(over:distant)
+        }
+        CIContext().render(distant.cropped(to:rect), to:image)
+        let group = try PoseDetector().detect(image, time:1)
+        let fresh = Session()
+        fresh.transition(.live)
+        defer { fresh.transition(.off) }
+        fresh.accept(group)
+        let scene = fresh.exposure
+        let positions = ([scene.rig].compactMap { $0 } + scene.others)
+            .map { $0.pixel($0.transforms[0], 0, 1315).x }.sorted()
+        precondition(Set(group.crowd.map { $0.id }).count == targets.count)
+        precondition(positions.count == targets.count && zip(positions, targets).allSatisfy { abs(Double($0) - $1) < 30 })
+        print("PASS distant Vision group", positions)
+    }
+
+    private static func checkDetailMerging() {
+        let size = CGSize(width:1280, height:720)
+        let left = CGRect(x:0, y:0, width:736, height:720)
+        let right = CGRect(x:544, y:0, width:736, height:720)
+        func person(_ x: Double, span: Double = 44, confidence: Double = 0.9) -> BodyDetail.Chart {
+            func p(_ dx: Double, _ dy: Double) -> Landmark {
+                Landmark(x:(x+dx*span)/1280, y:(240+dy*span)/720, confidence:confidence)
+            }
+            return ["left_shoulder":p(0.5,0), "right_shoulder":p(-0.5,0),
+                    "left_hip":p(0.35,1.5), "right_hip":p(-0.35,1.5)]
+        }
+        let center = person(640), near = person(300, span:120)
+        precondition(!BodyDetail.needed([near], faces:1, size:size))
+        precondition(BodyDetail.needed([near], faces:2, size:size))
+        precondition(BodyDetail.needed([center], faces:0, size:size))
+        precondition(!BodyDetail.needed([], faces:0, size:CGSize(width:720, height:1280)))
+        var weak = person(633, confidence:0.35)
+        weak["left_wrist"] = Landmark(x:0.6, y:0.9, confidence:1)
+        var charts = [near, weak]
+        BodyDetail.merge([person(305), center, person(722)], tile:left, into:&charts, size:size)
+        // No carry-over of an unconfirmed limb, protected foreground, and
+        // no new person at the cut edge until the other side confirms it.
+        precondition(charts == [near, center])
+        BodyDetail.merge([person(642, confidence:0.6), person(722)], tile:right, into:&charts, size:size)
+        precondition(charts == [near, center, person(722)])
+        var crop = person(910)
+        crop["left_hip"] = nil
+        BodyDetail.merge([crop, person(1020, confidence:0.28)], tile:right, into:&charts, size:size)
+        precondition(charts == [near, center, person(722)])
+        let close = [person(610), person(640)]
+        charts = close
+        BodyDetail.merge([person(625)], tile:left, into:&charts, size:size)
+        precondition(charts == close)
     }
 
     static func checkLight(_ save:(String?,Exposure,Int,Int)throws->[UInt32]) throws {

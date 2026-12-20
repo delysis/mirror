@@ -807,6 +807,70 @@ extension CameraOptics {
     }
 }
 
+/// A wide shot costs small people much of Vision's effective resolution.
+/// Inspect both halves with overlap, then associate *once* in full-frame
+/// coordinates. Never combine limbs from different observations.
+struct BodyDetail {
+    typealias Chart = [String: Landmark]
+    let center: SIMD2<Double>
+    let span, strength: Double
+    let complete: Bool
+
+    init?(_ joints: Chart, size: CGSize) {
+        func point(_ name: String) -> SIMD2<Double>? {
+            guard let p = joints[name], p.confidence >= 0.25 else { return nil }
+            return SIMD2(p.x * size.width, p.y * size.height)
+        }
+        let l = point("left_shoulder"), r = point("right_shoulder")
+        guard let neck = point("neck") ?? l ?? r else { return nil }
+        let upper = ((l ?? neck) + (r ?? neck)) * 0.5
+        let a = point("left_hip"), b = point("right_hip")
+        let root = point("root") ?? a ?? b ?? upper
+        let lower = ((a ?? root) + (b ?? root)) * 0.5
+        let length = simd_distance(upper, lower)
+        center = upper
+        // Use the same span proxy as CrowdTracker, including in profile.
+        span = max(simd_distance(l ?? neck, r ?? neck), length * 0.64)
+        strength = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
+            .map { joints[$0]?.confidence ?? 0 }.min() ?? 0
+        complete = strength >= 0.40 && lower.y > upper.y && length >= 0.8 * span
+            && span >= max(12, 0.03 * min(size.width, size.height))
+    }
+
+    static func needed(_ poses: [Chart], faces: Int, size: CGSize) -> Bool {
+        guard size.width >= 1.4 * size.height else { return false }
+        return poses.isEmpty || faces > poses.count || poses.contains {
+            (Self($0, size:size)?.span ?? 0) < 0.10 * size.height
+        }
+    }
+
+    static func merge(_ extra: [Chart], tile: CGRect, into poses: inout [Chart], size: CGSize) {
+        next: for person in extra {
+            guard let body = Self(person, size:size), body.complete else { continue }
+            // Ignore a body truncated by an artificial edge. The adjoining
+            // tile sees that same person with context on both sides.
+            let clearance = tile.minX == 0 ? tile.maxX - body.center.x : body.center.x - tile.minX
+            guard clearance >= 0.75 * body.span else { continue }
+            var match: Int?
+            for (i, original) in poses.enumerated() {
+                guard let other = Self(original, size:size) else { continue }
+                let radius = max(body.span, other.span)
+                let distance = simd_distance(body.center, other.center)
+                if distance > radius { continue }
+                // One close match can be improved. Leave unresolved overlap
+                // and well-resolved foreground subjects to the wider view.
+                guard distance <= 0.45 * radius, match == nil else { continue next }
+                if other.complete && (other.span >= 0.10 * size.height || other.strength > body.strength) {
+                    continue next
+                }
+                match = i
+            }
+            if let match { poses[match] = person }
+            else { poses.append(person) }
+        }
+    }
+}
+
 /// One instance per serial inference queue. The still-image test path uses this
 /// same detector, without constructing or opening a camera.
 final class PoseDetector {
@@ -814,6 +878,8 @@ final class PoseDetector {
     private var lastLift:Double?
     private var jaw=JawTracker()
     private let request = VNDetectHumanBodyPoseRequest()
+    private let detailRequest = VNDetectHumanBodyPoseRequest()
+    private var lastEmptySearch: Double?
     private let handDetector:HandDetector
     private let spatial:SpatialDetector
     private var extremities=ExtremityTracker()
@@ -865,6 +931,29 @@ final class PoseDetector {
         return CIImage(cvPixelBuffer: frame).applyingFilter("CIExposureAdjust", parameters:["inputEV":boost])
     }
 
+    private static func landmarks(_ people:[VNHumanBodyPoseObservation], yScale:Double=1,
+                                  offset:Double=0, scale:Double=1) -> [[String:Landmark]] {
+        people.map { person -> [String:Landmark] in
+            guard let points=try? person.recognizedPoints(.all) else {return [:]}
+            var joints: [String: Landmark] = [:]
+            for (name, key) in Self.names {
+                if yScale > 1 {
+                    switch key {
+                    case .nose, .leftEye, .rightEye, .leftEar, .rightEar, .neck, .leftShoulder, .rightShoulder: break
+                    default: continue
+                    }
+                }
+                guard let p = points[key], p.confidence > 0,
+                      (0...1).contains(p.location.x), (0...1).contains(p.location.y) else { continue }
+                let y = (1 - Double(p.location.y)) * yScale
+                guard y <= 1 else { continue }
+                joints[name] = Landmark(x: offset + Double(p.location.x) * scale, y: y,
+                                        confidence: Double(p.confidence))
+            }
+            return joints
+        }
+    }
+
     func detect(_ pixelBuffer: CVPixelBuffer, time: Double, optics:CameraOptics?=nil) throws -> PoseFrame {
         let wasDim = lastLift.map { time > $0 && time-$0 <= CrowdTracker.retention } ?? false
         let lifted = Self.inferenceImage(pixelBuffer, wasDim:wasDim)
@@ -891,32 +980,34 @@ final class PoseDetector {
                 yScale = bounds.height / image.extent.height
             }
         }
-        let candidates=people.map { person -> [String:Landmark] in
-            guard let points=try? person.recognizedPoints(.all) else {return [:]}
-            var joints: [String: Landmark] = [:]
-            for (name, key) in Self.names {
-                if yScale > 1 {
-                    switch key {
-                    case .nose, .leftEye, .rightEye, .leftEar, .rightEar, .neck, .leftShoulder, .rightShoulder: break
-                    default: continue
-                    }
+        var candidates = Self.landmarks(people, yScale:yScale)
+        if BodyDetail.needed(candidates, faces:surface.count, size:size) {
+            let empty = candidates.isEmpty && surface.count == 0
+            // Back off only after an unsuccessful search of an empty frame.
+            // Any face or pose restores full cadence immediately.
+            if !empty || lastEmptySearch.map({ time <= $0 || time-$0 >= 0.15 }) ?? true {
+                let source = lifted ?? CIImage(cvPixelBuffer:pixelBuffer)
+                let width = ceil(size.width * 0.575)
+                for x in [0, size.width - width] {
+                    let tile = CGRect(x:x, y:0, width:width, height:size.height)
+                    let image = source.cropped(to:tile).transformed(by:.init(translationX:-x, y:0))
+                    let handler = VNImageRequestHandler(ciImage:image, orientation:.up)
+                    guard (try? handler.perform([detailRequest])) != nil else { continue }
+                    let extra = Self.landmarks(detailRequest.results ?? [], offset:x/size.width, scale:width/size.width)
+                    BodyDetail.merge(extra, tile:tile, into:&candidates, size:size)
                 }
-                guard let p = points[key], p.confidence > 0,
-                      (0...1).contains(p.location.x), (0...1).contains(p.location.y) else { continue }
-                let y = (1 - Double(p.location.y)) * yScale
-                guard y <= 1 else { continue }
-                joints[name] = Landmark(x: Double(p.location.x), y: y,
-                                        confidence: Double(p.confidence))
+                lastEmptySearch = empty && candidates.isEmpty ? time : nil
             }
-            return joints
+        } else {
+            lastEmptySearch = nil
         }
         let poses=crowd.update(candidates,width:Int(size.width),height:Int(size.height),time:time)
-        if max(people.count,surface.count)>1 {
+        if max(candidates.count,surface.count)>1 {
             // The full-image silhouette is useful for compositing but would
             // let one person's outline resize another person's skeleton.
             spatial.reset()
             extremities=ExtremityTracker()
-            return PoseFrame(pixelBuffer:pixelBuffer,time:time,personCount:poses.isEmpty ? max(people.count,surface.count):1,
+            return PoseFrame(pixelBuffer:pixelBuffer,time:time,personCount:poses.isEmpty ? max(candidates.count,surface.count):1,
                              joints:poses.first?.joints ?? [:],optics:optics,crowd:poses,
                              subjectID:poses.first?.id,crowdMask:surface.mask)
         }
@@ -924,9 +1015,9 @@ final class PoseDetector {
         let pixels=SIMD2(Float(size.width),Float(size.height))
         let hands=handDetector.detect(handler,size:pixels)
         let ends=extremities.update(hands,joints:&joints,mask:surface.mask,size:pixels,time:time)
-        if people.isEmpty {joints.removeAll()}
-        let volume=spatial.update(pixelBuffer,joints:joints,people:people.count,time:time)
-        return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:people.count,
+        if candidates.isEmpty {joints.removeAll()}
+        let volume=spatial.update(pixelBuffer,joints:joints,people:candidates.count,time:time)
+        return PoseFrame(pixelBuffer:pixelBuffer, time:time, personCount:candidates.count,
                          joints:joints,mask:surface.mask,face:surface.face,head:surface.head,extremities:ends,
                          spatial:volume,optics:optics ?? volume?.optics(at:time),subjectID:poses.first?.id)
     }
