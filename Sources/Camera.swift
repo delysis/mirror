@@ -63,6 +63,38 @@ struct CrowdTracker {
     private var nextID=1
     private var size=P.zero
 
+    // Each torso row stores left, right, then center. Test only the
+    // measurements on this association edge, before smoothing or gap fill.
+    private static func reversed(_ row:Int,from old:Track,to new:Candidate,
+                                 span:Double,time:Double)->Bool {
+        guard let l=new.cues[row],let r=new.cues[row+1],
+              time-min(old.seen[row],old.seen[row+1])<=retention else {return false}
+        let margin=span*(row==0 ? 0.50:0.30)
+        let now=l-r
+        guard simd_length_squared(now)>margin*margin else {return false}
+        if let a=old.direct[row],let b=old.direct[row+1] {
+            // With only one axis to judge the turn, require full width
+            // on both frames. A fast pivot can skip profile completely.
+            if row==3 && (old.direct[0]==nil || old.direct[1]==nil) &&
+               min(simd_length_squared(a-b),simd_length_squared(now))<0.25*span*span {return false}
+            return simd_length_squared(a-b)>margin*margin && simd_dot(a-b,now) < -margin*margin
+        }
+
+        // One endpoint just returned. Require a simultaneous reversal
+        // of the other pair. Its midpoint measures translation even
+        // when mislabeled. The surviving point must match its opposite.
+        let peer=3-row
+        guard time-old.time<=0.10,let prior=old.direct[row] ?? old.direct[row+1],
+              let a=old.direct[peer],let b=old.direct[peer+1],
+              let x=new.cues[peer],let y=new.cues[peer+1] else {return false}
+        let width=span*(peer==0 ? 0.50:0.30)
+        guard simd_dot(a-b,x-y) < -width*width,
+              simd_dot(a-b,now) < -0.10*span*span else {return false}
+        let target=prior+((x+y)-(a+b))*0.5
+        let left=old.direct[row] != nil
+        return simd_distance(target,left ? r:l)<margin*0.5 && simd_distance(target,left ? l:r)>margin
+    }
+
     mutating func update(_ candidates:[[String:Landmark]],width:Int,height:Int,time:Double)->[CrowdPose] {
         let pixels=P(Double(width),Double(height))
         guard width>0,height>0,time.isFinite else {return []}
@@ -136,16 +168,8 @@ struct CrowdTracker {
                 // the smoothed cues can keep pointing the old way.
                 var cues=new.cues
                 if competing && dt<=0.40 && !narrowing {
-                    for row in [0,3] {
-                        guard let a=old.direct[row],let b=old.direct[row+1],
-                              let l=cues[row],let r=cues[row+1],
-                              time-min(old.seen[row],old.seen[row+1])<=Self.retention else {continue}
-                        let margin=span*(row==0 ? 0.50:0.30)
-                        let prior=a-b,now=l-r
-                        if min(simd_length_squared(prior),simd_length_squared(now))>margin*margin,
-                           simd_dot(prior,now) < -margin*margin {
-                            cues.swapAt(row,row+1)
-                        }
+                    for row in [0,3] where Self.reversed(row,from:old,to:new,span:span,time:time) {
+                        cues.swapAt(row,row+1)
                     }
                     // A noisy first observation can itself be backwards.
                     // Never split two clearly agreeing axes into a twist.

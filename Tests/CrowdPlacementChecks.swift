@@ -8,9 +8,10 @@ extension RenderChecks {
     static func checkCrowdPlacement() {
         checkCrowdEntry()
         checkTurnAfterGap()
+        checkPartialReturn()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
-            (2,0,false,0),(2,0,false,1)
+            (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
         ]
         for (count,missing,crop,reversed) in cases {
             let session=Session()
@@ -44,7 +45,7 @@ extension RenderChecks {
                         joint(p+"hip",s*0.087,0.503)
                         joint(p+"knee",s*0.08,0.93)
                     }
-                    if k==1 && (27..<33).contains(i) {
+                    if reversed==nil && k==1 && (27..<33).contains(i) {
                         if missing>=1 {joints["left_shoulder"]=nil}
                         if missing==2 {joints["right_shoulder"]=nil}
                         if crop {
@@ -53,8 +54,14 @@ extension RenderChecks {
                     }
                     if k==reversed && (28...31).contains(i) {
                         flippedNose=joints["nose"]!.y
+                        // The last bad frame is also the first frame
+                        // with both shoulders visible again.
+                        if missing==1 && i<31 {
+                            joints[k==0 ? "right_shoulder":"left_shoulder"]=nil
+                        }
                         for part in ["hip","shoulder"] {
                             let left="left_"+part,right="right_"+part
+                            guard joints[left] != nil && joints[right] != nil else {continue}
                             let a=joints[left]
                             joints[left]=joints[right]
                             joints[right]=a
@@ -82,7 +89,7 @@ extension RenderChecks {
                         for (key,point) in person.joints {
                             let other=["left_shoulder":"right_shoulder","right_shoulder":"left_shoulder",
                                        "left_hip":"right_hip","right_hip":"left_hip"][key] ?? key
-                            let used=fit[other]!
+                            let used=fit[person.joints[other]==nil ? key:other]!
                             precondition(used.x==point.x && used.y==point.y && used.confidence==point.confidence)
                         }
                     }
@@ -95,6 +102,60 @@ extension RenderChecks {
             precondition(session.exposure.others.isEmpty)
             print("Crowd placement",count,"hidden shoulders",missing,"crop",crop,"peak px",peak,"scale",scale)
             precondition(peak<20 && scale<0.20)
+        }
+    }
+
+    // Recover both shoulder and hip labels across a unilateral gap. A
+    // legitimate twist can also project the two axes in opposite directions.
+    // Neither the other row alone nor an old full pair establishes a swap.
+    private static func checkPartialReturn() {
+        for row in ["shoulder","hip"] {
+            for side in ["left_","right_"] {
+                for twist in [false,true] {
+                    var tracker=CrowdTracker(),id:Int?
+                    for i in 0..<18 {
+                        func body(_ x:Double,_ turned:Bool)->[String:Landmark] {
+                            var j=[String:Landmark]()
+                            for part in ["shoulder","hip"] {
+                                let top=part=="shoulder"
+                                let angle=turned ? Double.pi/2+(top ? 0.56:-0.56):0
+                                for s:Double in [-1,1] {
+                                    let a=s*(top ? 0.205:0.13)
+                                    let f=960/(3-a*sin(angle))
+                                    j[(s>0 ? "left_":"right_")+part]=Landmark(
+                                        x:(640+f*(x+a*cos(angle)))/1280,
+                                        y:(320+f*(top ? 0:0.52))/720,confidence:0.98)
+                                }
+                            }
+                            return j
+                        }
+                        var j=body(0.035*Double(i-6),twist)
+                        if (4...5).contains(i) {j[side+row]=nil}
+                        if twist && i==5 {
+                            // The lone detection can itself have the wrong
+                            // label. The next complete frame is correct.
+                            let other=side=="left_" ? "right_":"left_"
+                            j[side+row]=j.removeValue(forKey:other+row)
+                        }
+                        let truth=j
+                        if !twist && i==6 {
+                            for part in ["shoulder","hip"] {
+                                j["left_"+part]=truth["right_"+part]
+                                j["right_"+part]=truth["left_"+part]
+                            }
+                        }
+                        let guest=body(1.25,false)
+                        let people=tracker.update(i%2==0 ? [j,guest]:[guest,j],width:1280,height:720,time:Double(i)/12)
+                        precondition(people.count==2)
+                        let actor=people.first{($0.joints["left_shoulder"] ?? $0.joints["right_shoulder"]!).x<0.7}!
+                        if id==nil {id=actor.id}
+                        precondition(actor.id==id && people.first{$0.id != id}?.aligned==nil)
+                        let fit=actor.aligned ?? actor.joints
+                        precondition(fit.count==truth.count && truth.allSatisfy{fit[$0.key]?.x==$0.value.x && fit[$0.key]?.y==$0.value.y},
+                                     "Lost torso labels after a partial \(row) at \(i)")
+                    }
+                }
+            }
         }
     }
 
