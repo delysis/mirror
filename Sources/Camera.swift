@@ -26,6 +26,7 @@ struct CrowdPose {
     // Keep detections intact for association diagnostics. Only the fit
     // may use the same measured endpoints with their labels exchanged.
     var aligned:[String:Landmark]?=nil
+    var recoveredAfter:Double=0  // seconds from the pre-gap observation on a confirmed rejoin
     var partialMatch=false  // previously supported ID under a brief crop
 }
 
@@ -48,6 +49,27 @@ struct CrowdTracker {
         var velocity=P.zero
         var lag=P.zero
         var arms:ArmHistory?
+        // A second path can distinguish a crossing from a coherent
+        // detector jump on the first frame back. Never render this guess.
+        var coast:Coast?
+    }
+    // Offset is relative to the last accepted torso observation. The
+    // timestamp and velocity stay fixed at the start of the gap.
+    private struct Coast {
+        let offset,velocity:P
+        let since:Double
+        func predicted(after dt:Double)->P {offset+velocity*dt}
+        func valid(at time:Double,step:Double)->Bool {
+            step>0 && step<=predictionHorizon*0.5 && time-since<=retention
+        }
+    }
+    private struct Edge {
+        let cost,exchange:Double
+        let rejoined,similar:Bool
+        let old,new:Int
+        let residual,motion:P
+        let count:Double
+        let cues:[P?]
     }
     private struct Candidate {
         let joints:[String:Landmark]
@@ -55,6 +77,7 @@ struct CrowdTracker {
         var cues:[P?]
         var direct:[P?]
         var aligned:[String:Landmark]?=nil
+        var recoveredAfter:Double=0
         let complete,weak:Bool
         let hasHips:Bool
         let span,priority:Double
@@ -219,7 +242,7 @@ struct CrowdTracker {
 
         // Compare the same landmarks in both observations. A lone
         // shoulder jumping to the other side is not torso motion.
-        var edges=[(cost:Double,exchange:Double,old:Int,new:Int,residual:P,motion:P,count:Double,cues:[P?])]()
+        var edges=[Edge]()
         for (i,old) in tracks.enumerated() {
             let dt=time-old.time
             let horizon=min(dt,Self.predictionHorizon)
@@ -281,13 +304,29 @@ struct CrowdTracker {
                 }
                 let squared=error/count
                 let limit=(new.weak ? 0.30:0.82+2*horizon)*span
-                guard squared<limit*limit else {continue}
                 let motion=(end-start)/count,residual=motion-predicted
                 // As extrapolation gets less certain, relative torso shape
                 // carries more information than the predicted center.
                 let shape=max(0,squared-simd_length_squared(residual))
                 let weight=min(5,dt*20)
-                let cost=sqrt(squared+weight*shape)/span
+                var cost=sqrt(squared+weight*shape)/span
+
+                // A coherent first return can put the next measurement
+                // outside its normal gate. Compare the same torso against
+                // the pre-gap path before discarding it. This alternate
+                // needs a tight match and never extends the ID lifetime.
+                var recovery:P?
+                if let coast=old.coast,coast.valid(at:time,step:dt),count>=5 {
+                    let delta=motion-coast.predicted(after:dt)
+                    let d=sqrt(simd_length_squared(delta)+(1+weight)*shape)/span
+                    // Distances include shape error in body widths. Favor
+                    // recent evidence unless the older path wins clearly.
+                    if d<0.14,d+0.06<cost {
+                        cost=d+0.06
+                        recovery=delta
+                    }
+                }
+                guard recovery != nil || squared<limit*limit else {continue}
 
                 // Two walkers emerging together may have already crossed
                 // beyond the prediction horizon. For reciprocal exchanges
@@ -304,7 +343,12 @@ struct CrowdTracker {
                     let offPath=travel-old.velocity*min(dt,max(earliest,duration))
                     exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
                 }
-                edges.append((cost+dt*0.35,exchange,i,j,residual,motion,count,cues))
+                // A change in torso proportions during the gap makes
+                // extrapolating the old subject's motion unreliable.
+                let similar=shape<(span*0.08)*(span*0.08)
+                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,rejoined:recovery != nil,
+                                  similar:similar,old:i,new:j,residual:recovery ?? residual,
+                                  motion:motion,count:count,cues:cues))
             }
         }
         edges.sort {$0.cost<$1.cost}
@@ -349,6 +393,34 @@ struct CrowdTracker {
             observed[edge.new].direct=edge.cues
             observed[edge.new].cues=edge.cues
             let dt=time-track.time
+            // Preserve a second path only when two simultaneous returns
+            // compete for a detection. An unrelated bystander across the
+            // frame must not enable a match to a newcomer after a stall.
+            var path=track.coast
+            track.coast=nil
+            if edge.rejoined,let path {
+                track.velocity=path.velocity
+                observed[edge.new].recoveredAfter=time-path.since
+            } else {
+                if dt>Self.predictionHorizon*0.5,edge.count>=5,edge.similar {
+                    let ambiguous=chosen.contains { key in
+                        let other=edges[key]
+                        guard other.old != edge.old,tracks[other.old].time==track.time else {return false}
+                        return edges.contains {
+                            ($0.old==edge.old && $0.new==other.new) ||
+                            ($0.old==other.old && $0.new==edge.new)
+                        }
+                    }
+                    path=ambiguous ? Coast(offset:track.lag,velocity:track.velocity,since:track.time):nil
+                } else if path?.valid(at:time,step:dt) != true {path=nil}
+                if let path {
+                    let offset=path.predicted(after:dt)-edge.motion
+                    // Drop the alternative as soon as the paths agree.
+                    if simd_length(offset)>0.36*track.span {
+                        track.coast=Coast(offset:offset,velocity:path.velocity,since:path.since)
+                    }
+                }
+            }
             let prior=track.arms
             track.arms=nil
             if competing && (edge.cues[0] != nil || edge.cues[1] != nil) {
@@ -421,10 +493,11 @@ struct CrowdTracker {
             let track=Track(id:old?.id ?? nextID,cues:new.cues,direct:new.direct,
                             seen:old?.seen ?? Array(repeating:time,count:new.cues.count),span:new.span,time:time,
                             supported:new.weak ? (old?.supported ?? time):time,
-                            velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero,arms:old?.arms)
+                            velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero,arms:old?.arms,coast:old?.coast)
             if old==nil {nextID+=1}
             active.append(track)
-            poses.append(CrowdPose(id:track.id,joints:new.joints,aligned:new.aligned,partialMatch:new.weak))
+            poses.append(CrowdPose(id:track.id,joints:new.joints,aligned:new.aligned,
+                                   recoveredAfter:new.recoveredAfter,partialMatch:new.weak))
         }
         // Missing tracks can reclaim an ID but never supply stale joints.
         for (i,old) in tracks.enumerated() where active.count<5 && !used.contains(i) {

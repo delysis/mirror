@@ -172,9 +172,12 @@ import simd
     // Weak continuation, a hold and the solo path keep the short cap.
     private static func checkGroupReturn() {
         let span:Float=160
-        for mode in ["guest","weak","hold","solo"] {
+        for mode in ["guest","weak","hold","solo","rejoin","ordinary"] {
             var filter=Stability()
-            for frame in [0,10] {
+            // A corrected ID may still have a bad center from the preceding
+            // frame. Only the confirmed rejoin can spend the earlier gap.
+            let quick=mode=="rejoin" || mode=="ordinary"
+            for frame in [0,quick ? 1:10] {
                 let x:Float=frame==0 ? 400:560
                 let p=Projection(origin:V2(x,300),right:V2(span/320,0),down:V2(0,span*ratio/503))
                 func point(_ u:Float)->Landmark {
@@ -184,11 +187,14 @@ import simd
                 let f=PoseFrame(pixelBuffer:camera,time:Double(frame)/30,personCount:1,joints:joints)
                 let fit=TrackingFit(projection:p,joints:joints,yaw:0,partial:false,
                                     bridging:mode=="hold" && frame>0,opacity:1,face:nil,head:nil)
-                let guest=CrowdPose(id:2,joints:joints,partialMatch:mode=="weak" && frame>0)
+                let recovery=frame>0 && mode != "ordinary" && mode != "guest" ? 1.0/3:0
+                let guest=CrowdPose(id:2,joints:joints,recoveredAfter:recovery,partialMatch:mode=="weak" && frame>0)
                 let out=filter.update(f,fit:fit,shape:nil,side:false,subject:mode=="solo" ? nil:guest)
                 guard let center=out?.projection.origin.x else {preconditionFailure("Lost \(mode)")}
                 if frame==0 || mode=="guest" {
                     precondition(abs(center-x)<1,"Stale guest center after crossing")
+                } else if mode=="rejoin" {
+                    precondition(abs(center-x)<=0.34*span && center<x,"Failed to settle the corrected group center")
                 } else {
                     precondition(center<=400+0.46*span,"Unconfirmed \(mode) jumped after crossing")
                 }

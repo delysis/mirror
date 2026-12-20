@@ -248,8 +248,18 @@ struct Stability {
             // A solid return gets the distance budget for the elapsed time,
             // capped by prior expiry above. Keep zoom, weak crops and holds
             // on the short step so they cannot spend the gap as motion.
-            let travelTime = subject?.partialMatch == false && !held ? dt:step
-            let limit=exp(old.logSpan)*travelTime*(supported || anchored ? 4.5:2.6)
+            let full = subject?.partialMatch == false && !held
+            let span=exp(old.logSpan)
+            let centerRate:Float=supported || anchored ? 4.5:2.6
+            var limit=span*(full ? dt:step)*centerRate
+            if full,let subject,subject.recoveredAfter>0 {
+                // A bad first return may have put the center on a neighbor.
+                // Move back within a third of a width, preserving the speed
+                // bound since the last trusted match. Never spend this time
+                // on zoom, or project an unobserved point.
+                let catchUp=max(span*0.10*centerRate,simd_length(travel)-span/3)
+                limit=max(limit,min(catchUp,span*Float(subject.recoveredAfter)*centerRate))
+            }
             q.origin=old.center+travel*min(1,limit/max(0.001,simd_length(travel)))
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.

@@ -348,6 +348,47 @@ private func checkSharedGap() {
             }
         }
     }
+
+    // During a crossing, the first one or two detections after a five-frame
+    // gap can be coherent copies of an earlier position. The next clean
+    // frame used to swap both IDs until the end of the clip.
+    for delayed in 0...2 {
+        var tracker=CrowdTracker()
+        var ids=[Int:Int]()
+        for i in -20...14 {
+            let step=Double(i)
+            var people=[(0,torso(258,278,134,175))]
+            if abs(i)>=3 {
+                let lag=(3..<(3+delayed)).contains(i) ? 0.60:0.0
+                people.append((1,torso(650-step*10+lag*91,311,91,116)))
+                people.append((2,torso(650+step*9-lag*79,304,79,100)))
+            }
+            if i%2==0 {people.reverse()}
+            let out=tracker.update(people.map{$0.1},width:1280,height:720,time:1+step/27)
+            precondition(out.count==people.count)
+            for (tag,joints) in people {
+                let neck=joints["neck"]!
+                let match=out.first{$0.joints["neck"]?.x==neck.x && $0.joints["neck"]?.y==neck.y}!
+                if let id=ids[tag] {
+                    precondition(id==match.id,"Delayed return swapped subject \(tag) at frame \(i)")
+                } else {ids[tag]=match.id}
+            }
+        }
+    }
+
+    // A distant witness stalled with the stream. It never competed for
+    // the same observation. A newcomer on the abandoned path gets a new ID.
+    var tracker=CrowdTracker()
+    var walker:Int?
+    for i in -18...4 where abs(i)>=3 {
+        let x=i==3 ? 686:650-12*Double(i)
+        let out=tracker.update([torso(230,270,90,120),torso(x,320,80,100)],
+                               width:1280,height:720,time:1+Double(i)/27)
+        let id=out.first{$0.joints["neck"]?.x==x/1280}!.id
+        if i==4 {precondition(id != walker,"Unrelated bystander authorized reassignment")}
+        else if let walker {precondition(walker==id)}
+        else {walker=id}
+    }
 }
 
 @main enum Runner {
