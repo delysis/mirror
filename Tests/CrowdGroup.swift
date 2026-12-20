@@ -377,6 +377,49 @@ private func checkSharedGap() {
             }
         }
     }
+    // A lateral label vanishes, then returns on the opposite side.
+    // At high rates a stale offset can pass the first match and then
+    // split the track one frame later as smoothing catches up.
+    for rate in [40,53,60] {
+        for mirror in [-1.0,1.0] {
+            var tracker=CrowdTracker()
+            var id:Int?
+            for i in 0...20 {
+                let side=(3..<16).contains(i) ? mirror:-mirror
+                let sign:Double=i<16 ? 1:-1
+                var partial=chart(sign*114,sign*78,105)
+                partial["nose"]=nil
+                for part in ["shoulder","hip"] {
+                    partial[(side<0 ? "left_":"right_")+part]=nil
+                }
+                let time=Double(i)/Double(rate)
+                let poses=tracker.update([peer,partial],width:1280,height:720,time:time)
+                guard let now=poses.first(where:{$0.joints==partial})?.id else {
+                    preconditionFailure("Lost half-visible torso")
+                }
+                if let id {precondition(now==id,"Returning landmarks split stationary track")}
+                id=now
+            }
+        }
+    }
+    // Re-delivering an exposure with hidden shoulders must preserve
+    // the same track when only the shoulders are visible next.
+    let axis=start.filter { $0.key=="neck" || $0.key=="root" }
+    let shoulders=start.filter { $0.key.hasSuffix("_shoulder") }
+    for duplicate in [false,true] {
+        var tracker=CrowdTracker()
+        func check(_ j:J,_ t:Double,_ reverse:Bool=false)->Int {
+            let poses=tracker.update(reverse ? [peer,j]:[j,peer],width:1280,height:720,time:t)
+            guard poses.count==2,let id=poses.first(where:{$0.joints==j})?.id else {
+                preconditionFailure("Lost torso on a repeated exposure")
+            }
+            return id
+        }
+        let id=check(start,0)
+        precondition(check(axis,0.05)==id)
+        if duplicate {precondition(check(axis,0.05,true)==id)}
+        precondition(check(shoulders,0.10)==id,"Repeated exposure erased the shoulders")
+    }
     enum Path:CaseIterable {case coast,brake,reverse}
     for path in Path.allCases {
         var tracker=CrowdTracker()

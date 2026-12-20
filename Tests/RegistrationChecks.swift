@@ -141,6 +141,27 @@ enum RegistrationChecks {
                 for name in ["left_knee","right_knee","left_ankle","right_ankle","nose","left_eye","right_eye","left_hip","right_hip"] {
                     expect(standing({ $0[name] = nil }, group: group) == nil, "Incomplete distant body")
                 }
+                // The only detected person in a dim group can have both
+                // ankles and one knee hidden. Test each diagonal separately.
+                for (near, far, side) in [("left", "right", 1.0), ("right", "left", -1.0)] {
+                    func obstructed(_ change: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
+                        standing({ j in
+                            j["left_ankle"] = nil
+                            j["right_ankle"] = nil
+                            j[near + "_knee"] = nil
+                            j[near + "_elbow"] = f.mark(side * span, length * 0.5)
+                            change(&j)
+                        }, group: group)
+                    }
+                    expect(obstructed()?.partial == false, "Lost distant diagonal")
+                    expect(obstructed { $0[near + "_elbow"] = f.mark(side * span, length * 2) } == nil, "Borrowed elbow")
+                    expect(obstructed { $0[far + "_knee"] = f.mark(0, length) } == nil, "Collapsed thigh")
+                    expect(obstructed { $0[near + "_ankle"] = f.mark(0, -length) } == nil, "Borrowed foot")
+                    expect(obstructed { $0["left_eye"] = nil } == nil, "Face missing")
+                    expect(obstructed { $0["nose"] = f.mark(span, -18) } == nil, "Other face")
+                    expect(obstructed { $0[near + "_knee"] = f.mark(0, length * 3) } == nil, "Contradictory knee")
+                    expect(obstructed { $0[far + "_elbow"] = $0.removeValue(forKey: near + "_elbow") } == nil, "Same side")
+                }
                 for y in [-10.0, length + 4, length * 4] {
                     expect(standing({ $0["left_knee"] = f.mark(5, y) }, group: group) == nil, "Conflicting leg")
                 }

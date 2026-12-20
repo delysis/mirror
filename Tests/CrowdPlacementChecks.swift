@@ -15,6 +15,7 @@ extension RenderChecks {
         checkRearWalk()
         checkHiddenTurn()
         checkSwappedStance()
+        checkFacingEvidence()
         checkOneSidedBend()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
@@ -567,6 +568,51 @@ extension RenderChecks {
             }
         }
         print("PASS stationary guest with reversed shin labels")
+    }
+
+    // A new entrant may have the wrong facing for the first few
+    // frames. The same interruption after a steady view is a glitch.
+    private static func checkFacingEvidence() {
+        enum Start:CaseIterable {case reversed,interrupted,steady}
+        for rate in [15,30,60] {
+            for start in Start.allCases {
+                var profile=ProfileTracker()
+                for i in 0...rate*2 {
+                    let t=Double(i)/Double(rate)
+                    let flipped:Bool
+                    switch start {
+                    case .reversed: flipped=t<0.2
+                    case .interrupted:
+                        // Two isolated agreements cannot turn all the
+                        // intervening contradictions into supporting time.
+                        flipped=t<0.14 || i==rate/3 || i==rate/2
+                    case .steady: flipped=(1.0..<1.4).contains(t)
+                    }
+                    var joints=[String:Landmark]()
+                    func put(_ key:String,_ x:Double,_ y:Double) {
+                        joints[key]=Landmark(x:(600+x)/1280,y:(164+y)/720,confidence:0.9)
+                    }
+                    put("neck",0,0)
+                    put("root",0,166)
+                    for s in [-1.0,1.0] {
+                        let name=s<0 ? "right_":"left_"
+                        let side=flipped ? -s:s
+                        put(name+"shoulder",50*side,0)
+                        put(name+"hip",27*side,166)
+                        put(name+"knee",27*side,285)
+                    }
+                    let frame=PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,joints:joints)
+                    guard let fit=profile.update(frame,tracked:nil,torsoRatio:nil,group:true) else {
+                        preconditionFailure("Lost broad torso")
+                    }
+                    let deadline:Double=start == .interrupted ? 1.23:0.85
+                    if start == .steady || t>=deadline {
+                        precondition(cos(fit.yaw)>0.95,"Entrant kept an unsupported reversal")
+                    }
+                }
+            }
+        }
+        print("PASS broad facing evidence")
     }
 
     // Visibility alone points the wrong way when the whole near side

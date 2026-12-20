@@ -919,7 +919,7 @@ struct ProfileTracker {
     private var prior:State?
     // A contradictory observation may bridge a continuous sequence but
     // cannot refresh the timestamp of the last agreeing measurement.
-    private var square:(rear:Bool,seen:Double,confirmed:Double)?
+    private var square:(rear:Bool,seen:Double,confirmed:Double,hold:Double)?
     private var disputed:Double?
     mutating func reset() { prior=nil;square=nil;disputed=nil }
 
@@ -1078,19 +1078,24 @@ struct ProfileTracker {
         let squareSupport=broad || (unilateral != nil && abs(upper)>0.66 && abs(lower)>0.24)
         let front=squareSupport && upper>0 && lower>0
         let reversed=squareSupport && upper<0 && lower<0
-        // A sudden reversal can affect either side. Carry the last
-        // orientation only while the body stays broad and continuously
-        // observed. Bound the hold even if the first sample was wrong.
+        // A brief swap is common even on entry, but the first observation
+        // can itself be reversed. Only extend the hold for time between
+        // consecutive agreements, never across a contradiction or gap.
         let lock:Bool
         if !front && !reversed {
             square=nil
             lock=false
-        } else if let old=square,old.rear != reversed,
-                  (0...0.16).contains(f.time-old.seen),f.time-old.confirmed<0.94 {
-            square=(old.rear,f.time,old.confirmed)
+        } else if let old=square,(0...0.16).contains(f.time-old.seen),
+                  old.rear != reversed,f.time-old.confirmed<old.hold {
+            square=(old.rear,f.time,old.confirmed,old.hold)
             lock=true
         } else {
-            square=(reversed,f.time,f.time)
+            var hold=0.10
+            if let old=square,old.rear==reversed,(0...0.16).contains(f.time-old.seen) {
+                let agreement=old.seen==old.confirmed ? f.time-old.seen:0
+                hold=min(0.94,old.hold+agreement)
+            }
+            square=(reversed,f.time,f.time,hold)
             lock=false
         }
         let rear=square?.rear ?? false

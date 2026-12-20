@@ -52,6 +52,24 @@ struct CrowdTracker {
         // A second path can distinguish a crossing from a coherent
         // detector jump on the first frame back. Never render this guess.
         var coast:Coast?
+
+        // A shoulder or hip can return on the other side of a still
+        // torso. Only discount its old offset when both centers agree.
+        // A change in the neck-to-root vector can signal a different
+        // person at the same location. Keep more of the shape test then.
+        func shapeFloor(_ current:[P?],span:Double)->Double {
+            guard let neck=direct[2],let waist=direct[5],
+                  let upper=current[2],let lower=current[5],
+                  simd_distance(neck,upper)<0.30*span,
+                  simd_distance(waist,lower)<0.30*span else {return 1}
+            return simd_distance(neck-waist,upper-lower)/span
+        }
+
+        func reliability(_ k:Int,at now:Double,floor:Double)->Double {
+            guard floor<1,now>time,k<6,k%3 != 2,direct[k]==nil else {return 1}
+            let dt=now-time
+            return max(floor,dt/max(dt,now-seen[k]))
+        }
     }
     // Offset is relative to the last accepted torso observation. The
     // timestamp and velocity stay fixed at the start of the gap.
@@ -64,7 +82,7 @@ struct CrowdTracker {
         }
     }
     private struct Edge {
-        let cost,exchange,shapeError:Double
+        let cost,exchange,shapeError,shapeFloor:Double
         let rejoined,pairedOnly:Bool
         let old,new:Int
         let residual,motion:P
@@ -347,6 +365,7 @@ struct CrowdTracker {
                         cues=new.cues
                     }
                 }
+                let floor=competing ? old.shapeFloor(cues,span:span):1
                 var count=0.0,error=0.0
                 var start=P.zero,end=P.zero,aa=0.0,bb=0.0
                 for (k,pair) in zip(old.cues,cues).enumerated() {
@@ -355,7 +374,8 @@ struct CrowdTracker {
                     guard time-old.seen[k]<=Self.geometryAge else {continue}
                     // A head turn can move the nose across a still chest.
                     // Keep more weight on it when the hips vanish.
-                    let weight=k==old.cues.count-1 ? (competing && new.hasHips ? 0.03:0.25):1.0
+                    let weight=k==old.cues.count-1 ? (competing && new.hasHips ? 0.03:0.25)
+                        : old.reliability(k,at:time,floor:floor)
                     let change=b-a
                     start+=a*weight;end+=b*weight
                     aa+=weight*simd_length_squared(a);bb+=weight*simd_length_squared(b)
@@ -430,7 +450,7 @@ struct CrowdTracker {
                     exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
                 }
                 let shapeError=sqrt(shape)/span
-                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,
+                edges.append(Edge(cost:cost+dt*0.35,exchange:exchange,shapeError:shapeError,shapeFloor:floor,
                                   rejoined:recovery != nil,pairedOnly:pairedOnly,
                                   old:i,new:j,residual:recovery ?? residual,
                                   motion:motion,count:count,cues:cues))
@@ -548,6 +568,14 @@ struct CrowdTracker {
             observed[edge.new].direct=edge.cues
             observed[edge.new].cues=edge.cues
             let dt=time-track.time
+            // Re-delivering the same exposure can change detector order.
+            // Do not replace the filtered offsets or spend the recovery
+            // path twice. Distinct measurements still go through as usual.
+            if dt==0 && track.direct==edge.cues {
+                observed[edge.new].cues=track.cues
+                matches[edge.new]=track
+                continue
+            }
             // Preserve a second path only when two simultaneous returns
             // compete for a detection. An unrelated bystander across the
             // frame must not enable a match to a newcomer after a stall.
@@ -616,11 +644,18 @@ struct CrowdTracker {
             if dt>0 {
                 // Average only the relative offsets. Translate the old cue
                 // pattern by this observation's common motion before blending.
-                let keep=exp(-dt/0.11)
+                let smooth=exp(-dt/0.11)
                 for k in track.cues.indices {
                     let prior=time-track.seen[k]<=Self.geometryAge ? track.cues[k]:nil
                     if let b=observed[edge.new].cues[k] {
-                        if let a=prior {observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep}
+                        if let a=prior {
+                            // Use the same effective sample interval here.
+                            // Otherwise the first return timestamps a stale
+                            // smoothed offset as a fresh measurement.
+                            let weight=track.reliability(k,at:time,floor:edge.shapeFloor)
+                            let keep=weight<1 ? exp(-dt/(0.11*weight)):smooth
+                            observed[edge.new].cues[k]=b+(a+edge.motion-b)*keep
+                        }
                         // A proposed correction cannot renew its own evidence.
                         if raw[k]==edge.cues[k] {track.seen[k]=time}
                     } else if competing,k+1<track.cues.count,let a=prior {

@@ -97,22 +97,42 @@ struct Registration {
         let u = across / measured, v = V(-u.y, u.x)
         let needsBody = measured < Self.minimumSpan || (small && !group)
         if needsBody {
-            // If only one person is detected or their shoulders are below
-            // resolution, require both leg chains to corroborate an upright
-            // torso. Use the longer shoulder-to-hip axis to estimate scale.
+            // The longer shoulder-to-hip axis estimates scale. Require
+            // independent limb geometry even for a single detection.
             guard small, let r = pixel("right_hip", minimum: 0.4),
                   let l = pixel("left_hip", minimum: 0.4) else { return nil }
             let length = simd_dot((l + r) * 0.5 - center, v)
             let scale = length * (320 / 503.0)
             guard scale >= max(Self.minimumSpan, 0.04 * shortSide),
                   (0.55...1.2).contains(measured / scale) else { return nil }
-            for (side, hip) in [("left", l), ("right", r)] {
-                guard let knee = pixel(side + "_knee", minimum: 0.4),
-                      let ankle = pixel(side + "_ankle", minimum: 0.4) else { return nil }
-                for segment in [knee - hip, ankle - knee] {
-                    guard (0.45...1.25).contains(simd_length(segment) / length),
-                          simd_dot(segment, v) > 0.25 * length else { return nil }
+            func upright(_ segment: V) -> Bool {
+                (0.45...1.25).contains(simd_length(segment) / length) &&
+                simd_dot(segment, v) > 0.25 * length
+            }
+            let sides = [("left", l, "right_elbow", right), ("right", r, "left_elbow", left)]
+            var legs = 0
+            var diagonal = false
+            for (side, hip, elbowKey, shoulder) in sides {
+                let ankle = pixel(side + "_ankle", minimum: 0.4)
+                guard let knee = pixel(side + "_knee", minimum: 0.4) else {
+                    if let ankle, !upright((ankle - hip) * 0.5) { return nil }
+                    continue
                 }
+                guard upright(knee - hip) else { return nil }
+                if let ankle {
+                    guard upright(ankle - knee) else { return nil }
+                    legs += 1
+                }
+                // A rail or a table may hide the feet. Require a knee and
+                // the opposite upper arm as well as the face checks below.
+                if let elbow = pixel(elbowKey, minimum: 0.4),
+                   (0.25...0.95).contains(simd_distance(elbow, shoulder) / length) {
+                    diagonal = true
+                }
+            }
+            if legs < 2 {
+                let offset = simd_dot((l + r) * 0.5 - center, u)
+                guard diagonal, abs(offset) < 0.35 * scale else { return nil }
             }
             across = u * scale
         }
@@ -151,7 +171,7 @@ struct Registration {
             }
         }
         if small {
-            guard let nose, pixel("left_shoulder", minimum: 0.4) != nil,
+            guard !needsBody || !partial, let nose, pixel("left_shoulder", minimum: 0.4) != nil,
                   pixel("right_shoulder", minimum: 0.4) != nil else { return nil }
             let groupFloor = 0.04 * shortSide
             if !partial {
