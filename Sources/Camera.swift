@@ -46,6 +46,7 @@ struct CrowdTracker {
         let time,supported:Double
         var velocity=P.zero
         var lag=P.zero
+        var arms:ArmHistory?
     }
     private struct Candidate {
         let joints:[String:Landmark]
@@ -62,6 +63,76 @@ struct CrowdTracker {
     private var primary:Int?
     private var nextID=1
     private var size=P.zero
+
+    // Keep arms out of torso association. Reorder only complete, current
+    // measurements, and only after the torso has an established owner.
+    private static let armKeys=["left_elbow","right_elbow","left_wrist","right_wrist"]
+    private struct ArmHistory {
+        var points:[P]
+        let since,observed:Double
+    }
+    private struct ArmMatch {
+        let index:Int
+        let history:ArmHistory
+        let points,expected:[P]
+        let cues:[P?]
+        let span,dt:Double
+
+        // Longest visible upper arm in units of projected torso span.
+        private func reach(_ source:ArmMatch,flip:Bool=false)->Double {
+            var length=0.0
+            for i in 0...1 {
+                if let p=cues[i] {length=max(length,simd_distance(p,source.points[flip ? 1-i:i]))}
+            }
+            return length/span
+        }
+
+        func accepts(_ source:ArmMatch)->Bool {
+            let flip=index==source.index
+            let proposed=reach(source,flip:flip)
+            guard proposed<1 else {return false}
+            if flip {
+                // Crossed wrists are common. Require a stretched upper arm.
+                guard reach(self)>1 else {return false}
+            } else {
+                // A bad initial assignment can look stable. An exchange
+                // must also improve the current pair's combined geometry.
+                guard reach(self)+source.reach(source)>proposed+source.reach(self)+0.10 else {return false}
+            }
+            for k in [0,2] {
+                func error(_ p:[P],_ reverse:Bool)->Double {
+                    let a=reverse ? k+1:k,b=reverse ? k:k+1
+                    return max(simd_distance(expected[k],p[a]),simd_distance(expected[k+1],p[b]))
+                }
+                let before=error(points,false),after=error(source.points,flip)
+                guard before>span*(0.20+dt),after<span*(0.14+5*dt),after<0.65*before else {return false}
+            }
+            return true
+        }
+    }
+
+    private static func alignArms(_ tests:[ArmMatch],_ observed:inout [Candidate],_ matches:inout [Int:Track]) {
+        // Each assignment must be unique and reciprocal. A self-match
+        // reverses sides, a mutual match trades both arm chains intact.
+        let choices=tests.map { target -> Int? in
+            let possible=tests.indices.filter {target.accepts(tests[$0])}
+            return possible.count==1 ? possible[0]:nil
+        }
+        for (i,test) in tests.enumerated() {
+            guard let j=choices[i],choices[j]==i else {continue}
+            let source=tests[j],index=test.index
+            var fit=observed[index].aligned ?? observed[index].joints
+            var history=test.history
+            for (k,key) in armKeys.enumerated() {
+                let other=i==j ? (k ^ 1):k
+                fit[key]=observed[source.index].joints[armKeys[other]]
+                history.points[k]=source.points[other]
+            }
+            observed[index].aligned=fit
+            // Corrections cannot renew their own evidence.
+            matches[index]?.arms=history
+        }
+    }
 
     // Each torso row stores left, right, then center. Test only the
     // measurements on this association edge, before smoothing or gap fill.
@@ -242,7 +313,7 @@ struct CrowdTracker {
                 chosen[j]=v
             }
         }
-        var matches=[Int:Track]()
+        var matches=[Int:Track](),armTests=[ArmMatch]()
         for k in chosen {
             let edge=edges[k]
             var track=tracks[edge.old]
@@ -260,6 +331,37 @@ struct CrowdTracker {
             observed[edge.new].direct=edge.cues
             observed[edge.new].cues=edge.cues
             let dt=time-track.time
+            let prior=track.arms
+            track.arms=nil
+            if competing && (edge.cues[0] != nil || edge.cues[1] != nil) {
+                let joints=observed[edge.new].joints
+                let points=Self.armKeys.compactMap { key -> P? in
+                    guard let p=joints[key],(0.40...1).contains(p.confidence),
+                          (0...1).contains(p.x),(0...1).contains(p.y) else {return nil}
+                    return P(p.x,p.y)*pixels
+                }
+                if points.count==Self.armKeys.count {
+                    var since=time
+                    if let prior,dt>0,dt<=0.10 {
+                        let expected=prior.points.map{$0+edge.motion}
+                        // A missed swap must not turn clean recovery into
+                        // a new swap. Rebuild trust after a gap or a jump.
+                        if zip(expected,points).allSatisfy({simd_distance($0,$1)<=track.span*(0.08+3*dt)}) {
+                            since=prior.since
+                        }
+                        // An ambiguous shoulder reversal needs a longer
+                        // record, clear of any retained torso geometry.
+                        let window=raw[0]==edge.cues[0] ? 0.40:Self.geometryAge
+                        if prior.observed-prior.since>=window && time-prior.observed<=Self.retention {
+                            armTests.append(ArmMatch(index:edge.new,history:prior,points:points,expected:expected,
+                                                     cues:edge.cues,span:track.span,dt:dt))
+                        }
+                    }
+                    if raw[0]==edge.cues[0] {
+                        track.arms=ArmHistory(points:points,since:since,observed:time)
+                    }
+                }
+            }
             if dt>0 {
                 // Average only the relative offsets. Translate the old cue
                 // pattern by this observation's common motion before blending.
@@ -286,6 +388,7 @@ struct CrowdTracker {
             }
             matches[edge.new]=track
         }
+        if !armTests.isEmpty {Self.alignArms(armTests,&observed,&matches)}
         var order=Array(observed.indices)
         if let primary,let j=order.firstIndex(where:{matches[$0]?.id==primary}) {
             // Preserve priority order so a returning subject outside the
@@ -300,7 +403,7 @@ struct CrowdTracker {
             let track=Track(id:old?.id ?? nextID,cues:new.cues,direct:new.direct,
                             seen:old?.seen ?? Array(repeating:time,count:new.cues.count),span:new.span,time:time,
                             supported:new.weak ? (old?.supported ?? time):time,
-                            velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero)
+                            velocity:old?.velocity ?? .zero,lag:old?.lag ?? .zero,arms:old?.arms)
             if old==nil {nextID+=1}
             active.append(track)
             poses.append(CrowdPose(id:track.id,joints:new.joints,aligned:new.aligned,partialMatch:new.weak))

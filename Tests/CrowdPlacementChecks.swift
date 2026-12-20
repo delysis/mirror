@@ -9,6 +9,7 @@ extension RenderChecks {
         checkCrowdEntry()
         checkTurnAfterGap()
         checkPartialReturn()
+        checkCrowdArms()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -211,6 +212,87 @@ extension RenderChecks {
                     let person=people.first{$0.joints["neck"]!.x==0.5}!
                     if id==nil {id=person.id}
                     precondition(person.id==id && person.aligned==nil)
+                }
+            }
+        }
+    }
+
+    // A tracker can retain both IDs yet draw one person's arms on the
+    // other. Keep measured and fitted labels independently observable.
+    private static func checkCrowdArms() {
+        enum Fault:CaseIterable {case clean,arms,whole,trade,arrival,closeArrival,missing,gap,interrupted}
+        for fault in Fault.allCases {
+            var tracker=CrowdTracker(),ids=[Int:Int]()
+            for i in 0..<44 {
+                let x=Double(i)*1.5
+                // A real cross-body reach, then a hold with wrists crossed.
+                let reach=fault == .interrupted ? 0:min(1,Double(i)/16)
+                var truth=[[String:Landmark]]()
+                for k in 0...1 {
+                    let center=fault == .closeArrival ? (k==0 ? 616.0:664.0):(k==0 ? 325+x:935-x)
+                    var joints=[String:Landmark]()
+                    func add(_ name:String,_ dx:Double,_ y:Double) {
+                        joints[name]=Landmark(x:(center+dx)/1280,y:y/720,confidence:0.80+Double(k)*0.07+dx/2000)
+                    }
+                    add("neck",0,200)
+                    add("root",0,385)
+                    for s:Double in [-1,1] {
+                        let side=s>0 ? "left_":"right_"
+                        add(side+"shoulder",s*60,200)
+                        add(side+"hip",s*34,385)
+                        add(side+"elbow",s*(71-23*reach),277)
+                        add(side+"wrist",s*(80-104*reach),339-47*reach)
+                    }
+                    truth.append(joints)
+                }
+                if fault == .missing && i==27 {truth[0]["left_wrist"]=nil}
+                var input=truth
+                // At 12 Hz a quarter-second gap and eight bad samples
+                // outlast the old shoulders' half-second reference.
+                let interrupted=fault == .interrupted && (7...14).contains(i)
+                let initial=i<20 && (fault == .arrival || fault == .closeArrival)
+                let unsupported=i==28 && (fault == .missing || fault == .gap)
+                let brief=(28...30).contains(i)
+                if interrupted || unsupported || (initial && fault == .arrival) || (brief && (fault == .arms || fault == .whole)) {
+                    for part in (fault == .whole || interrupted) ? ["shoulder","hip","elbow","wrist"]:["elbow","wrist"] {
+                        let l="left_"+part,r="right_"+part
+                        input[0][l]=truth[0][r]
+                        input[0][r]=truth[0][l]
+                    }
+                }
+                if (brief && fault == .trade) || (initial && fault == .closeArrival) {
+                    for key in ["left_elbow","right_elbow","left_wrist","right_wrist"] {
+                        input[0][key]=truth[1][key]
+                        input[1][key]=truth[0][key]
+                    }
+                }
+                let time=fault == .interrupted ? Double(i+(i>=7 ? 2:0))/12:
+                         Double(i)/30+(fault == .gap && i>=28 ? 0.2:0)
+                let poses=tracker.update(i%2==0 ? input:Array(input.reversed()),width:1280,height:720,time:time)
+                precondition(poses.count==2)
+                for pose in poses {
+                    let k=pose.joints["neck"]!.x<0.5 ? 0:1
+                    if i==0 {ids[k]=pose.id}
+                    precondition(pose.id==ids[k])
+                    // With no reliable history, keep the raw measurements.
+                    // Clean frames after a bad start must stay clean.
+                    if fault == .interrupted {
+                        // Torso labels are ambiguous here. Its correction
+                        // must not override the recovered arms.
+                        if i>=15 {
+                            for key in ["left_elbow","right_elbow","left_wrist","right_wrist"] {
+                                precondition((pose.aligned ?? pose.joints)[key]?.x==truth[k][key]?.x,
+                                             "Held wrong arms after a tracking gap")
+                            }
+                        }
+                        continue
+                    }
+                    let expected=initial || unsupported ? input[k]:truth[k]
+                    for (actual,want) in [(pose.joints,input[k]),(pose.aligned ?? pose.joints,expected)] {
+                        precondition(actual.count==want.count && want.allSatisfy { key,value in
+                            actual[key]?.x==value.x && actual[key]?.y==value.y && actual[key]?.confidence==value.confidence
+                        },"Wrong group arm assignment at \(fault) frame \(i)")
+                    }
                 }
             }
         }
