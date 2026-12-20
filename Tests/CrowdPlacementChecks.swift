@@ -10,6 +10,7 @@ extension RenderChecks {
         checkTurnAfterGap()
         checkPartialReturn()
         checkCrowdArms()
+        checkDistantMember()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -296,5 +297,48 @@ extension RenderChecks {
                 }
             }
         }
+    }
+
+    private static func checkDistantMember() {
+        // Replay both roles. A small member can already have priority
+        // when a larger person enters nearer the camera.
+        for lead in [false,true] {
+            let session=Session()
+            session.transition(.live)
+            session.plate = .bones
+            defer {session.transition(.off)}
+            func pose(_ id:Int,_ x:Double,_ span:Double)->CrowdPose {
+                var j=[String:Landmark]()
+                func add(_ name:String,_ a:Double,_ b:Double) {
+                    j[name]=Landmark(x:(x+span*a)/1280,y:(260+span*b)/720,confidence:0.84)
+                }
+                add("neck",0,0)
+                add("root",0,1.57)
+                add("nose",0,-0.5)
+                for side:Double in [-1,1] {
+                    let prefix=side>0 ? "left_":"right_"
+                    add(prefix+"shoulder",0.5*side,0)
+                    add(prefix+"hip",0.275*side,1.57)
+                    add(prefix+"eye",0.10*side,-0.55)
+                }
+                return CrowdPose(id:id,joints:j)
+            }
+            let near=pose(1,850,112)
+            for i in 0..<31 {
+                let span=46-14*sin(Double(i)*Double.pi/30)
+                let far=pose(2,230,span)
+                let group=lead ? [far,near]:[near,far]
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:Double(i)/30,personCount:1,
+                    joints:group[0].joints,crowd:group,subjectID:group[0].id))
+                let view=session.exposure
+                guard let primary=view.rig,view.others.count==1 else {
+                    preconditionFailure("Lost distant member at frame \(i)")
+                }
+                let target=lead ? primary:view.others[0]
+                let center=target.pixel(target.transforms[0],0,1315)
+                precondition(simd_distance(center,V2(230,260))<5 && abs(target.scale*320-Float(span))<6)
+            }
+        }
+        print("PASS distant primary and guest")
     }
 }

@@ -213,7 +213,7 @@ private struct GuestTrack {
         time=raw.time
         let f=PoseFrame(pixelBuffer:raw.pixelBuffer,time:time,personCount:1,joints:person.aligned ?? person.joints,
                         optics:raw.optics)
-        let fit=registration.update(joints:f.joints,people:1,width:f.width,height:f.height,time:time)
+        let fit=registration.update(joints:f.joints,people:1,width:f.width,height:f.height,time:time,group:true)
         let refined=personal.update(f,fit:fit)
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
@@ -1033,7 +1033,7 @@ final class Session:ObservableObject {
         if let primary=f.crowd.first,primary.id==f.subjectID,let aligned=primary.aligned {
             f.joints=aligned
         }
-        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time)
+        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time,group:f.crowd.count>1)
         if f.personCount>1 {
             clearRock()
             clearPair()

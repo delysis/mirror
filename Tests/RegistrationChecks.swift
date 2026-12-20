@@ -43,11 +43,11 @@ enum RegistrationChecks {
             }
             return j
         }
-        func feed(_ tracker: inout Registration, time: Double = 1.0, people: Int = 1,
+        func feed(_ tracker: inout Registration, time: Double = 1.0, people: Int = 1, group: Bool = false,
                   edits: (inout [String: Landmark]) -> Void = { _ in }) -> TorsoFit? {
             var j = landmarks
             edits(&j)
-            return tracker.update(joints: j, people: people, width: width, height: height, time: time)
+            return tracker.update(joints: j, people: people, width: width, height: height, time: time, group: group)
         }
     }
 
@@ -63,6 +63,25 @@ enum RegistrationChecks {
             total += 1
         }
 
+        // Individual observations in a group can be farther from the
+        // lens. Only a complete, supported torso gets the smaller floor.
+        for h in [480, 720, 1080] {
+            let span = max(27, 0.05 * Double(h))
+            let small = Frame(height: h, scale: span / 320)
+            expect(small.feed(&tracker) == nil, "Solo scale gate")
+            expect(small.feed(&tracker, group: true)?.partial == false, "Distant group member")
+            expect(small.feed(&tracker, people: 2, group: true) == nil, "Unseparated people")
+            for key in ["left_shoulder","right_shoulder","left_hip","right_hip","nose"] {
+                expect(small.feed(&tracker, group: true) { $0[key] = nil } == nil, "Missing distant anchor")
+                expect(small.feed(&tracker, group: true) { marks in
+                    let p=marks[key]!
+                    marks[key]=Landmark(x:p.x, y:p.y, confidence:0.39)
+                } == nil, "Weak distant anchor")
+            }
+            let tiny = Frame(height: h, scale: max(25, 0.039 * Double(h)) / 320)
+            expect(tiny.feed(&tracker, group: true) == nil, "Unresolved group member")
+            expect(small.feed(&tracker, group: true) { $0["left_hip"] = small.mark(88, -300) } == nil, "Inconsistent torso")
+        }
         for angle in [-0.44, 0.0, 0.24, 0.40] {
             for scale in [0.49, 0.94] {
                 tracker.reset()

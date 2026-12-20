@@ -36,9 +36,9 @@ struct Registration {
     mutating func reset() { last = nil }
 
     mutating func update(joints: [String: Landmark], people: Int, width: Int, height: Int,
-                         time: Double) -> TorsoFit? {
+                         time: Double, group: Bool = false) -> TorsoFit? {
         guard people == 1, width > 0, height > 0, time.isFinite,
-              var s = Self.measure(joints: joints, width: width, height: height, time: time)
+              var s = Self.measure(joints: joints, width: width, height: height, time: time, group: group)
         else {
             reset()
             return nil
@@ -75,7 +75,7 @@ struct Registration {
     }
 
     private static func measure(joints: [String: Landmark], width: Int, height: Int,
-                                time: Double) -> Sample? {
+                                time: Double, group: Bool) -> Sample? {
         // Bounds and confidence gates below are engineering heuristics, not probabilities.
         func pixel(_ name: String, minimum: Double = 0.25) -> V? {
             guard let j = joints[name], (minimum...1).contains(j.confidence),
@@ -87,7 +87,11 @@ struct Registration {
         let across = left - right
         let span = simd_length(across)
         let shortSide = Double(min(width, height))
-        guard span >= max(26, 0.06 * shortSide), across.x > 0.64 * span else { return nil }
+        // A distant group member can have a well-resolved torso even
+        // when the shoulders alone are too small for a partial fit.
+        let small = span < 0.06 * shortSide
+        guard span >= max(26, 0.04 * shortSide), across.x > 0.64 * span else { return nil }
+        if small && !group { return nil }
         let u = across / span, v = V(-u.y, u.x)
         func local(_ delta: V) -> V {
             V(simd_dot(delta, u), simd_dot(delta, v)) / span
@@ -121,6 +125,12 @@ struct Registration {
                 torso = V(shear * extent, extent)
                 partial = false
             }
+        }
+        if small {
+            guard !partial, nose != nil,
+                  ["left_shoulder", "right_shoulder", "left_hip", "right_hip"].allSatisfy({
+                      pixel($0, minimum: 0.4) != nil
+                  }) else { return nil }
         }
         if partial, nose == nil, span < shortSide * 0.21 { return nil }
         return Sample(time: time, width: width, height: height, center: center, across: across,
