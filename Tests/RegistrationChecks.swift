@@ -82,6 +82,39 @@ enum RegistrationChecks {
             expect(tiny.feed(&tracker, group: true) == nil, "Unresolved group member")
             expect(small.feed(&tracker, group: true) { $0["left_hip"] = small.mark(88, -300) } == nil, "Inconsistent torso")
         }
+        // Low light can weaken the nose and one hip at the same time.
+        // Exercise both sides, including the weak shoulders from the
+        // distant entrance replay. Reject conflicting or borrowed points.
+        for side in [-1.0, 1.0] {
+            for weak in [true, false] {
+                let frame = Frame(width: 1280, height: 720, center: CGPoint(x: 455, y: 292), scale: 1)
+                let key = side > 0 ? "left_hip" : "right_hip"
+                func dim(_ edits: (inout [String: Landmark]) -> Void = { _ in }, group: Bool = true) -> TorsoFit? {
+                    tracker.reset()
+                    return frame.feed(&tracker, group: group) { j in
+                        j = ["left_shoulder": frame.mark(45, 2, weak ? 0.27 : 0.72),
+                             "right_shoulder": frame.mark(-42, 0, weak ? 0.30 : 0.86),
+                             "left_eye": frame.mark(5, -38, 0.60), "right_eye": frame.mark(-10, -45, 0.66),
+                             "nose": frame.mark(-4, -36, 0.26), "neck": frame.mark(0, -3, 0.43),
+                             "root": frame.mark(5, 102, weak ? 0.38 : 0.78),
+                             key: frame.mark(5 + side * 27, 105, 0.69)]
+                        edits(&j)
+                    }
+                }
+                expect(dim()?.partial == true, "Dim group observation")
+                expect(dim({ $0["nose"] = nil })?.partial == true, "Missing nose")
+                expect(dim(group: false) == nil, "Keep solo gate")
+                for name in [key, "root", "left_eye", "right_eye"] {
+                    expect(dim({ $0[name] = nil }) == nil, "Missing support " + name)
+                }
+                expect((dim({ $0["neck"] = nil }) != nil) == !weak, "Uncorroborated weak shoulders")
+                expect(dim({ $0[key] = frame.mark(5 - side * 27, 105) }) == nil, "Wrong hip")
+                expect(dim({ $0["neck"] = frame.mark(32, 1) }) == nil, "Borrowed neck")
+                expect(dim({ $0["nose"] = frame.mark(2, 47, 0.28) }) == nil, "Contradictory nose")
+                expect(dim({ $0["root"] = frame.mark(51, 102) }) == nil, "Borrowed waist")
+            }
+        }
+
         // At very low light only one distant person may survive. Neither
         // the current person count nor the shoulder width alone can tell
         // whether Vision has resolved their full body.

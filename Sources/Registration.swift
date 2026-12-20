@@ -178,7 +178,33 @@ struct Registration {
                       abs(offset.x) < eyes.x, (0...0.30).contains(offset.y) else { return nil }
             }
         }
-        if partial, nose == nil, span < shortSide * 0.21 { return nil }
+        if partial, nose == nil, span < shortSide * 0.21 {
+            // In low light the nose and one hip can drop below threshold.
+            // Require a coherent face, a pelvic center and the surviving
+            // hip on its own side. Never retry two disputed hip markers.
+            guard group, let a = pixel("left_eye", minimum: 0.5),
+                  let b = pixel("right_eye", minimum: 0.5),
+                  let root = pixel("root", minimum: 0.35) else { return nil }
+            let eyes = local(a - b)
+            let face = local((a + b) * 0.5 - center)
+            let hips = local(root - center)
+            let l = pixel("left_hip", minimum: 0.30), r = pixel("right_hip", minimum: 0.30)
+            guard (l == nil) != (r == nil), let hip = l ?? r,
+                  (0.10...0.27).contains(eyes.x), abs(eyes.y) < eyes.x * 0.5,
+                  abs(face.x) < 0.20, (-0.85 ... -0.24).contains(face.y),
+                  abs(hips.x) < 0.32, (0.85...2.05).contains(hips.y) else { return nil }
+            if let n = pixel("nose", minimum: 0.21) {
+                let delta = local(n - (a + b) * 0.5)
+                guard abs(delta.x) < eyes.x, (-0.04...0.28).contains(delta.y) else { return nil }
+            }
+            let offset = local(hip - root)
+            guard (0.09...0.46).contains(l != nil ? offset.x : -offset.x), abs(offset.y) < 0.18 else { return nil }
+            if let neck = pixel("neck") {
+                guard simd_distance(neck, center) < 0.18 * span else { return nil }
+            } else if pixel("left_shoulder", minimum: 0.4) == nil || pixel("right_shoulder", minimum: 0.4) == nil {
+                return nil
+            }
+        }
         return Sample(time: time, width: width, height: height, center: center, across: across,
                       torso: torso, partial: partial)
     }

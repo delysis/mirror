@@ -12,6 +12,7 @@ extension RenderChecks {
         checkCrowdArms()
         checkDistantMember()
         checkGroupHeading()
+        checkRearWalk()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -346,6 +347,15 @@ extension RenderChecks {
                             put(name+"ear",72*side,-161)
                         }
                     }
+                    // One side stays hidden during a sustained label
+                    // reversal. Neither body should spin or drop out.
+                    if cold && (25...48).contains(i) {
+                        let visible=(30...38).contains(i) ? "right_":"left_"
+                        for part in ["shoulder","hip"] {
+                            body[visible+part]=body["left_"+part]
+                            body[(visible=="left_" ? "right_":"left_")+part]=nil
+                        }
+                    }
                     observations.append(body)
                 }
                 if i%2==1 {observations.reverse()}
@@ -379,6 +389,55 @@ extension RenderChecks {
             }
         }
         print("PASS group turns, rear entry and label reversals")
+    }
+
+    // A rear-facing walker goes behind another person. The visible
+    // shoulder changes sides and the neck disappears before the gap.
+    // Keep the waist moving without mistaking a lost shoulder for a turn.
+    private static func checkRearWalk() {
+        for lead in [true,false] {
+            for direction:Double in [-1,1] {
+                let session=Session()
+                session.transition(.live)
+                session.plate = .bones
+                defer {session.transition(.off)}
+                func body(_ x:Double,_ sign:Double,_ span:Double,_ i:Int)->CrowdPose {
+                    var marks=[String:Landmark]()
+                    func put(_ name:String,_ a:Double,_ b:Double) {
+                        marks[name]=Landmark(x:(x+a*span)/1280,y:(320+b*span)/720,confidence:0.85)
+                    }
+                    if !(7...19).contains(i) {put("neck",0,0)}
+                    put("root",0,1.57)
+                    if sign>0 {put("nose",0,-0.5)}
+                    for side:Double in [-1,1] {
+                        let name=side>0 ? "left_":"right_"
+                        let hidden=side==direction ? (3...10).contains(i):(16...23).contains(i)
+                        if !hidden {put(name+"shoulder",sign*side*0.5,0)}
+                        if !hidden || i<10 || i>=19 {put(name+"hip",sign*side*0.275,1.57)}
+                        put(name+"knee",sign*side*0.29,2.91)
+                    }
+                    return CrowdPose(id:sign>0 ? 1:2,joints:marks)
+                }
+                let other=body(640+direction*300,1,100,0)
+                for i in 0...28 where !(11...15).contains(i) {
+                    let x=640+direction*(8*Double(i)-480)
+                    let walker=body(x,-1,47,i)
+                    let group=lead ? [walker,other]:[other,walker]
+                    session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:Double(i)/25,personCount:1,
+                        joints:group[0].joints,crowd:group,subjectID:group[0].id))
+                    let view=session.exposure
+                    guard let primary=view.rig,view.others.count==1 else {
+                        preconditionFailure("Lost walker or companion at frame \(i)")
+                    }
+                    let rig=lead ? primary:view.others[0]
+                    let center=rig.pixel(rig.transforms[0],0,1315)
+                    let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(1,0,0))
+                    precondition(simd_distance(center,V2(Float(x),320))<10,"Rear walk drift at frame \(i)")
+                    precondition(axis.x < -0.86,"Occlusion turned the chest at frame \(i)")
+                }
+            }
+        }
+        print("PASS rear walk through shoulder occlusion")
     }
 
     private static func checkDistantMember() {

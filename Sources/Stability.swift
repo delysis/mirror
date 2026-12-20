@@ -101,6 +101,17 @@ struct Stability {
                 if let neck {return simd_distance(neck,q.origin)<0.26*raw}
                 return single
             }
+            // When one hip is occluded, validate the root against both
+            // the predicted pelvis and the remaining socket. The socket
+            // itself is not a center and can change sides between frames.
+            if let socket=a ?? b,let root=m.joint("root",0.48),
+               simd_distance(socket-root,q.right*((a != nil ? 88:-88)*cos(fit.yaw)))<0.20*raw {
+                let delta=(root-q.origin)/raw
+                guard (0.86...2.05).contains(simd_dot(delta,unit(q.down))),
+                      abs(simd_dot(delta,unit(q.right)))<0.26 else {return false}
+                if let l,let r {return simd_distance((l+r)*0.5,q.origin)<0.24*raw}
+                return single
+            }
             // Without waist evidence require both upper landmarks on a
             // short-lived match. This branch cannot acquire a new body.
             guard subject.partialMatch,a==nil,b==nil,let neck,l==nil || r==nil else {return false}
@@ -265,7 +276,7 @@ struct Stability {
             // A small guest walking across the image can outrun the
             // shoulder-relative speed limit. Require two clipped samples
             // and independent progress of the raw pelvis along the lag.
-            if full,anchored,let hip,simd_length(travel)>limit {
+            if full,anchored,let hip=hip ?? point("root"),simd_length(travel)>limit {
                 if let priorHip=old.clippedHip,simd_dot(travel,hip-priorHip)>span*0.04*simd_length(travel) {
                     let catchUp=simd_length(travel)-span/4
                     limit=max(limit,min(catchUp,span*0.60))

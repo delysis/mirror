@@ -207,7 +207,8 @@ import simd
     private static func checkGroupTravel() {
         let span:Float=160
         for sign:Float in [-1,1] {
-            for moving in [true,false] {
+            for (waist,moving) in [("both",true),("both",false),("alternating",true),
+                                   ("alternating",false),("conflict",true)] {
                 var filter=Stability()
                 for (frame,offset) in [Float(0),110,moving ? 168:110].enumerated() {
                     let x=600+sign*offset
@@ -215,8 +216,13 @@ import simd
                     func mark(_ dx:Float,_ dy:Float)->Landmark {
                         Landmark(x:Double((x+dx)/size.x),y:Double((300+dy)/size.y),confidence:0.96)
                     }
-                    let joints=["left_shoulder":mark(80,0),"right_shoulder":mark(-80,0),
+                    var joints=["left_shoulder":mark(80,0),"right_shoulder":mark(-80,0),
                                 "left_hip":mark(46,span*ratio),"right_hip":mark(-46,span*ratio)]
+                    if waist != "both" {
+                        // A side change alone is as large as the true movement.
+                        joints[frame==1 ? "left_hip":"right_hip"]=nil
+                        joints["root"]=mark(waist=="conflict" ? 106:0,span*ratio)
+                    }
                     let f=PoseFrame(pixelBuffer:camera,time:Double(frame)/30,personCount:1,joints:joints)
                     let fit=TrackingFit(projection:p,joints:joints,yaw:0,partial:false,
                                         bridging:false,opacity:1,face:nil,head:nil)
@@ -224,7 +230,7 @@ import simd
                     let out=filter.update(f,fit:fit,shape:nil,side:false,subject:guest)
                     guard let center=out?.projection.origin.x else {preconditionFailure("Lost walking guest")}
                     let distance=sign*(center-600)
-                    if frame==2 && moving {
+                    if frame==2 && moving && waist != "conflict" {
                         precondition(distance>100 && distance<=121,"Guest outran center or snapped")
                     } else {
                         precondition(distance<=Float(frame)*25,"Unconfirmed jump moved the overlay")
