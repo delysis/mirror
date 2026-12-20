@@ -237,6 +237,31 @@ struct CrowdTracker {
         return simd_distance(target,left ? r:l)<margin*0.5 && simd_distance(target,left ? l:r)>margin
     }
 
+    // A different person can emerge in the same place after an occlusion.
+    // A depth change scales lengths together. A turn can narrow both
+    // widths. Reject a rejoin only if the widths and lengths move in
+    // opposite directions, proportions change, and the head stays put
+    // relative to the neck (a fold can also shorten a torso).
+    private static func incompatibleShape(_ a:[P?],_ b:[P?])->Bool {
+        func spans(_ points:[P?])->SIMD4<Double>? {
+            guard let l=points[0],let r=points[1],let neck=points[2],
+                  let h=points[3],let g=points[4],let root=points[5] else {return nil}
+            let length=simd_distance(neck,root)
+            let shoulders=simd_distance(l,r),hips=simd_distance(h,g)
+            guard length>20,shoulders>0.43*length,hips>0.23*length else {return nil}
+            let trunk=simd_length((l+r)-(h+g))*0.5
+            guard trunk>0 else {return nil}
+            return SIMD4(shoulders,hips,length,trunk)
+        }
+        guard let first=spans(a),let last=spans(b),
+              let n=a[2],let nose=a[6],let m=b[2],let tip=b[6] else {return false}
+        let ratio=first.z>last.z ? last/first:first/last
+        let smaller=min(ratio.x,ratio.y)
+        return smaller>1.10 && max(ratio.z,ratio.w)<0.88 &&
+               max(ratio.x,ratio.y)>1.09*smaller &&
+               simd_distance(nose-n,tip-m)<0.12*max(first.z,last.z)
+    }
+
     mutating func update(_ candidates:[[String:Landmark]],width:Int,height:Int,time:Double)->[CrowdPose] {
         let pixels=P(Double(width),Double(height))
         guard width>0,height>0,time.isFinite else {return []}
@@ -299,9 +324,12 @@ struct CrowdTracker {
                       let p=old.cues[k],let q=old.cues[k+1] else {return false}
                 return simd_length(a-b)<0.92*simd_length(p-q)
             }
+            // Slow capture alone is not an individual tracking gap.
+            let interrupted=competing && dt>0.10 && tracks.contains { $0.time>old.time }
             for (j,new) in observed.enumerated() {
                 let span=(old.span+new.span)*0.5
                 if new.weak && time-old.supported>0.35 {continue}
+                if interrupted,Self.incompatibleShape(old.direct,new.direct) {continue}
                 // A full-width pair reversing abruptly during a crossing
                 // suggests a detector label swap. A turn passes through
                 // profile. Compare consecutive measured axes here, since

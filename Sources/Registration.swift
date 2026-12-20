@@ -37,9 +37,11 @@ struct Registration {
     mutating func reset() { last = nil }
 
     mutating func update(joints: [String: Landmark], people: Int, width: Int, height: Int,
-                         time: Double, group: Bool = false) -> TorsoFit? {
+                         time: Double, group: Bool = false, recentGroup: Bool = false) -> TorsoFit? {
         guard people == 1, width > 0, height > 0, time.isFinite,
               var s = Self.measure(joints: joints, width: width, height: height, time: time, group: group)
+                ?? (recentGroup && !group ? Self.measure(joints: joints, width: width, height: height,
+                                                         time: time, group: true) : nil)
         else {
             reset()
             return nil

@@ -232,7 +232,7 @@ final class Session:ObservableObject {
     private var guestMatches=[Match]()
     private var inGroup:Bool {match?.frame.isGroup==true}
     private var groupPresent:Bool {inGroup || phone?.inGroup==true || front?.inGroup==true}
-    private var subject:(id:Int,time:Double)?
+    private var subject:(id:Int,time:Double,lastGroup:Double?)?
     // Only the owner stores these stream-local IDs. After a crowd splits,
     // seeing one body per view is insufficient evidence of a common body.
     private var interruptedPair:(main:Int?,side:Int?,time:Double)?
@@ -995,12 +995,14 @@ final class Session:ObservableObject {
         // Blank frames cannot announce a handoff. Compare with the last
         // actual observation while its ID is still eligible for matching.
         if let id=raw.subjectID {
+            var lastGroup=subject.flatMap { $0.id==id ? $0.lastGroup:nil }
             if let prior=subject,prior.id != id,raw.time-prior.time<=CrowdTracker.retention {
                 let returning=guests[id]
                 clear()
                 // The new primary may have been in view the whole time.
                 // Carry only their own recent motion across the handoff.
                 if let returning,raw.time-returning.time<=CrowdTracker.retention {
+                    lastGroup=returning.time
                     tracker=returning.registration
                     turns=returning.turns
                     profileTracker=returning.profile
@@ -1008,7 +1010,7 @@ final class Session:ObservableObject {
                     motion=returning.motion
                 }
             }
-            subject=(id,raw.time)
+            subject=(id,raw.time,raw.isGroup ? raw.time:lastGroup)
         }
         if group {
             let owner=isPhone ? front:self
@@ -1033,7 +1035,14 @@ final class Session:ObservableObject {
         if let primary=f.crowd.first,primary.id==f.subjectID,let aligned=primary.aligned {
             f.joints=aligned
         }
-        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,time:f.time,group:f.isGroup)
+        // In low light the same distant person may be the only detection
+        // for a few frames. Allow the group fit on current measurements
+        // for that ID only. Solo observations never extend the deadline.
+        let recentGroup=f.subjectID != nil && subject?.lastGroup.map {
+            (0...CrowdTracker.retention).contains(f.time-$0)
+        } == true
+        let fit=tracker.update(joints:f.joints,people:f.personCount,width:f.width,height:f.height,
+                               time:f.time,group:f.isGroup,recentGroup:recentGroup)
         if f.personCount>1 {
             clearRock()
             clearPair()

@@ -345,6 +345,38 @@ private func checkSharedGap() {
                 "left_shoulder":p(w/2,0),"right_shoulder":p(-w/2,0),
                 "left_hip":p(w/4,h),"right_hip":p(-w/4,h)]
     }
+    // Same screen position after a gap. A simultaneous change in
+    // proportions can distinguish an arrival from a step or a fold.
+    func chart(_ width:Double,_ hips:Double,_ length:Double,_ fold:Bool=false)->J {
+        let y=fold ? 249.0:220.0
+        var j=torso(450,y,width,length)
+        j["nose"]=Landmark(x:(fold ? 446.0:450.0)/1280,y:(y-(fold ? 9:30))/720,confidence:0.94)
+        for (name,side) in [("left_hip",1.0),("right_hip",-1.0)] {
+            j[name]=Landmark(x:(450+side*hips/2)/1280,y:(y+length)/720,confidence:0.94)
+        }
+        return j
+    }
+    let start=chart(100,60,130),peer=torso(905,220,96,119)
+    for (end,same) in [(chart(117,81,102),false),(chart(135,70,102),false),
+                       (chart(85,44,165),false),(chart(125,75,162),true),
+                       (chart(135,70,102,true),true),(start,true)] {
+        for gap in [true,false] {
+            var tracker=CrowdTracker()
+            var initial:Int?
+            for i in 0...7 {
+                if !gap && (3...5).contains(i) {continue}
+                let people=i<3 ? [start,peer]:(i<6 ? [peer]:[end,peer])
+                let poses=tracker.update(people,width:1280,height:720,time:Double(i)*0.06)
+                if i==0 {initial=poses.first(where:{$0.joints==start})?.id}
+                if i>=6 {
+                    guard let initial,let current=poses.first(where:{$0.joints==end})?.id else {
+                        preconditionFailure("Lost visible arrival")
+                    }
+                    precondition((current==initial)==(same || !gap),"Wrong identity on return")
+                }
+            }
+        }
+    }
     enum Path:CaseIterable {case coast,brake,reverse}
     for path in Path.allCases {
         var tracker=CrowdTracker()

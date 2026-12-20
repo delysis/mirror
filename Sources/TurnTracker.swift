@@ -131,6 +131,38 @@ struct TurnTracker {
             return abs(d)>0.55 ? 0.6*sign:0
         }
 
+        // A label swap can reverse both apparent length contrasts.
+        // In profile the two knee offsets from the pelvis-to-ankle
+        // chords are independent of which leg is called left. Veto
+        // only when both oppose the proposed direction.
+        func kneesOppose(_ direction:Float,root:V2,span:Float)->Bool {
+            func opposes(_ side:String)->Bool {
+                guard let knee=point(side+"knee"),let ankle=point(side+"ankle") else {return false}
+                let leg=ankle-root
+                let offset=simd_dot(knee-root,-perpendicular(leg))
+                return simd_length_squared(leg)>span*span &&
+                       offset*copysign(1,direction) < -0.05*simd_length_squared(leg)
+            }
+            return opposes("left_") && opposes("right_")
+        }
+
+        // If a whole side disappears there are no paired lengths.
+        // A forward knee and a backward elbow can still agree. Allow
+        // for sideways splay of a full thigh projected onto the image.
+        func bendDirection(left:Bool,span:Float,axis:V2,across:Float)->Float? {
+            let seen=left ? "left_":"right_",hidden=left ? "right_":"left_"
+            guard ["elbow","wrist","knee","ankle"].allSatisfy({point(hidden+$0)==nil}),
+                  let s=point(seen+"shoulder",0.45),let e=point(seen+"elbow",0.45),let w=point(seen+"wrist",0.45),
+                  let h=point(seen+"hip",0.45),let k=point(seen+"knee",0.45),let a=point(seen+"ankle",0.45),
+                  (0.60...1.90).contains(simd_distance(h,k)/span),(0.60...1.90).contains(simd_distance(k,a)/span),
+                  (0.45...1.45).contains(simd_distance(s,e)/span),(0.45...1.45).contains(simd_distance(e,w)/span),
+                  min(a.y-h.y,w.y-s.y)>0.8*span else {return nil}
+            let knee=simd_dot(k-0.5*(h+a),axis)/span
+            let elbow=simd_dot(e-0.5*(s+w),axis)/span
+            guard abs(knee)>0.18+abs(across)*1.3,abs(elbow)>0.10,knee*elbow<0 else {return nil}
+            return copysign(1,knee)
+        }
+
         // With both near-side torso landmarks hidden, visibility alone
         // can reverse a turn. Check for perspective enlargement on two
         // separate pairs of bones. A flexing limb can fake one cue.
@@ -871,7 +903,7 @@ struct TurnTracker {
 struct ProfileTracker {
     private struct State {
         var size, origin, shaft:V2
-        var span, yaw:Float
+        var span, yaw, upper:Float
         var side:Float?
         var headHeight:Float?
         var time, observed:Double
@@ -880,6 +912,7 @@ struct ProfileTracker {
     }
     private struct Perspective {
         let leftVisible:Bool
+        let bend:Float?
         var contrast=V2.zero
         var samples=0
     }
@@ -1101,28 +1134,40 @@ struct ProfileTracker {
         if group,let old,abs(cos(old.yaw))>0.93 {side=nil}
         let partial=unilateral != nil && neck != nil && (l==nil)==(a==nil) && (r==nil)==(b==nil)
         // One obstruction can hide both joints. A brief loss should not
-        // redirect a turn. Accumulate both limb contrasts only while the
-        // same torso side, neck and waist remain continuously measured.
+        // redirect a turn. Restart the count if the visible side, type
+        // of evidence or direction of a single-side bend changes.
         let dt=old.map { f.time-$0.time } ?? 0
         let continuous=dt>0 && dt<=0.15
         var perspective:Perspective?
-        if partial,depth==nil,abs(face)<0.42,let signal=data.limbPerspective(span:span) {
-            var sample=Perspective(leftVisible:l != nil)
-            if continuous,let p=old?.perspective,p.leftVisible==sample.leftVisible {sample=p}
-            sample.contrast += (signal-sample.contrast)*Float(1-exp(-min(dt,0.05)/0.07))
-            sample.samples+=1
-            perspective=sample
+        if partial,depth==nil,abs(face)<0.42 {
+            let signal=data.limbPerspective(span:span)
+            let bend=signal==nil ? data.bendDirection(left:l != nil,span:span,axis:u,across:upper):nil
+            if signal != nil || bend != nil {
+                var sample=Perspective(leftVisible:l != nil,bend:bend)
+                if continuous,let p=old?.perspective,p.leftVisible==sample.leftVisible,p.bend==bend {sample=p}
+                if let signal {
+                    sample.contrast += (signal-sample.contrast)*Float(1-exp(-min(dt,0.05)/0.07))
+                }
+                sample.samples+=1
+                perspective=sample
+            }
         }
         // An established profile cannot rotate to the opposite side
         // without first widening. A limb label swap must not reverse it.
         let narrowView=group && (axes || partial) && abs(upper)<0.54 && abs(lower)<0.38
         var confirmed=narrowView && continuous && old?.confirmed==true
         let supported=(perspective?.samples ?? 0)>=3
-        if supported,abs(upper)<0.88,let v=perspective?.contrast {
+        if supported,abs(upper)<0.88,let perspective {
+            let v=perspective.contrast
             let total=v.x+v.y
-            if !confirmed,abs(total)>0.027,v.x*v.y>0 {
-                side=total
-                if narrowView,let old,sin(old.yaw)*copysign(1,total)>0.82 {confirmed=true}
+            var direction=perspective.bend
+            if abs(total)>0.027,v.x*v.y>0,let root,
+               !narrowView || !data.kneesOppose(total,root:root,span:span) {
+                direction=total
+            }
+            if !confirmed,let direction {
+                side=direction
+                if narrowView,let old,sin(old.yaw)*copysign(1,direction)>0.82 {confirmed=true}
             } else if let previous=old?.side {
                 // The display can pass through square during correction.
                 side=previous
@@ -1197,7 +1242,17 @@ struct ProfileTracker {
             let swing=gain(simd_distance(shaft,old.shaft)>0.06*span ? 0.027:0.062)
             shaft=unit(old.shaft+(shaft-old.shaft)*swing)*(span*ratio)
             if group {
-                let delta=atan2(sin(yaw-old.yaw),cos(yaw-old.yaw))
+                var delta=atan2(sin(yaw-old.yaw),cos(yaw-old.yaw))
+                // Near profile a delayed bend cue can ask for a half
+                // turn. The shortest arc can lead back through the side
+                // just left. Predict one sample of signed shoulder width
+                // and choose the arc that moves cos(yaw) toward it.
+                if supported,perspective?.bend != nil,abs(delta)>2.1 {
+                    let projected=upper+(upper-old.upper)
+                    if abs(projected)>0.05,delta*sin(old.yaw)*projected>0 {
+                        delta -= copysign(2*Float.pi,delta)
+                    }
+                }
                 let step=delta*gain(axes || unilateral != nil ? 0.042:0.11)
                 // A sign repair can be nearly a half turn. Bound both
                 // rotation per second and travel on the first frame back.
@@ -1211,7 +1266,7 @@ struct ProfileTracker {
         if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {
             headHeight=box.size.y/span
         }
-        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,side:side,headHeight:headHeight,time:f.time,
+        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,upper:upper,side:side,headHeight:headHeight,time:f.time,
                     observed:bridge ? (old?.observed ?? f.time):f.time,perspective:perspective,confirmed:confirmed)
         let q=Projection(origin:origin,right: -perpendicular(unit(shaft))*(span/320),down:shaft/503)
         return TrackingFit(projection:q,joints:f.joints,yaw:yaw,partial:!measured,

@@ -14,6 +14,8 @@ extension RenderChecks {
         checkGroupHeading()
         checkRearWalk()
         checkHiddenTurn()
+        checkSwappedStance()
+        checkOneSidedBend()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
             (2,0,false,0),(2,0,false,1),(2,1,false,0),(2,1,false,1)
@@ -513,6 +515,117 @@ extension RenderChecks {
         print("PASS obscured turn on both sides")
     }
 
+    // A stationary guest partway through a stride. Only the near torso
+    // edge is visible. Swapping shin labels makes an apparent half-pixel
+    // length difference agree with the more foreshortened forearm.
+    private static func checkSwappedStance() {
+        for mirror:Double in [-1,1] {
+            let session=Session()
+            session.transition(.live)
+            session.plate = .bones
+            defer {session.transition(.off)}
+            var tracker=CrowdTracker()
+            var guestID:Int?
+            for i in 0..<55 {
+                func chart(_ guest:Bool)->[String:Landmark] {
+                    var points=[String:Landmark]()
+                    let scale=guest ? 1.25:2
+                    func put(_ key:String,_ x:Double,_ y:Double) {
+                        points[key]=Landmark(x:((guest ? 734:320)+x*scale)/1280,
+                                             y:((guest ? 408:165)+y*scale)/720,confidence:0.82)
+                    }
+                    put("neck",0,0)
+                    put("root",0,49)
+                    for side:Double in [-1,1] {
+                        let p=side>0 ? "left_":"right_"
+                        if !guest || side==mirror {
+                            put(p+"shoulder",guest ? 0:16*side,0)
+                            put(p+"hip",guest ? 0:9*side,49)
+                        }
+                        put(p+"elbow",7*side,28)
+                        put(p+"wrist",7*side,guest ? 54-side*mirror:54)
+                        let leg=guest && (25...33).contains(i) ? -side:side
+                        put(p+"knee",14*leg,89)
+                        let back=guest && leg==mirror
+                        put(p+"ankle",back ? 46*leg:11*leg,back ? 117:131)
+                    }
+                    return points
+                }
+                let time=Double(i)/16
+                let poses=tracker.update([chart(true),chart(false)],width:1280,height:720,time:time)
+                precondition(poses.count==2)
+                if guestID==nil {guestID=poses[1].id}
+                precondition(poses[1].id==guestID)
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:time,personCount:1,
+                    joints:poses[0].joints,crowd:poses,subjectID:poses[0].id))
+                let view=session.exposure
+                guard view.rig != nil,view.others.count==1,let rig=view.others.first else {
+                    preconditionFailure("Lost stationary guest")
+                }
+                let axis=rig.transforms[0].orientation(rig.scale).act(CameraPoint(1,0,0))
+                precondition(axis.z*Float(mirror) < -0.85,"Shin label swap reversed stationary guest")
+            }
+        }
+        print("PASS stationary guest with reversed shin labels")
+    }
+
+    // Visibility alone points the wrong way when the whole near side
+    // is missing. Opposing elbow and knee bends can resolve the turn.
+    private static func checkOneSidedBend() {
+        for direction:Double in [-1,1] {
+            var profile=ProfileTracker()
+            var j=[String:Landmark]()
+            func put(_ name:String,_ x:Double,_ y:Double) {
+                j[name]=Landmark(x:(640+x*direction)/1280,y:(220+y)/720,confidence:0.9)
+            }
+            let side=direction>0 ? "left_":"right_"
+            put("neck",0,0)
+            put("root",0,100)
+            put(side+"shoulder",0,0)
+            put(side+"hip",0,100)
+            put(side+"elbow",-19,54)
+            put(side+"wrist",0,104)
+            put(side+"ankle",0,250)
+            for i in 0..<18 {
+                // Interrupt the first two samples with a straight leg.
+                put(side+"knee",i==2 ? 0:30,175)
+                let f=PoseFrame(pixelBuffer:ScanChecks.base,time:Double(i)/25,personCount:1,joints:j)
+                guard let fit=profile.update(f,tracked:nil,torsoRatio:nil,group:true) else {
+                    preconditionFailure("Dropped one-sided bend")
+                }
+                if i<5 {precondition(sin(fit.yaw)*Float(direction) < -0.99)}
+                if i==17 {precondition(sin(fit.yaw)*Float(direction)>0.95,"Wrong one-sided bend")}
+            }
+        }
+        // A delayed bend cue arrives just as the measured shoulder
+        // passes through profile. A half turn must take the arc toward
+        // the new facing, in either direction.
+        for toward:Double in [-1,1] {
+            var profile=ProfileTracker()
+            for i in 0..<6 {
+                var j=[String:Landmark]()
+                func put(_ name:String,_ x:Double,_ y:Double) {
+                    j[name]=Landmark(x:(640+x)/1280,y:(220+y)/720,confidence:0.9)
+                }
+                let x=32*toward*Double(i-5)*0.09
+                put("neck",0,0)
+                put("root",0,100)
+                put("left_shoulder",x,0)
+                put("left_hip",x*0.55,100)
+                put("left_elbow",x-19,54)
+                put("left_wrist",x,104)
+                put("left_ankle",x*0.55,250)
+                put("left_knee",x*0.55+(i>=3 ? 32:0),175)
+                let f=PoseFrame(pixelBuffer:ScanChecks.base,time:Double(i)/30,personCount:1,joints:j)
+                guard let fit=profile.update(f,tracked:nil,torsoRatio:nil,group:true) else {
+                    preconditionFailure("Dropped one-sided turn")
+                }
+                if i==5 {precondition(cos(fit.yaw)*Float(toward)>0,"Bend reversed the turn")}
+            }
+        }
+        print("PASS one-sided bend")
+    }
+
     private static func checkDistantMember() {
         // Replay both roles. A small member can already have priority
         // when a larger person enters nearer the camera.
@@ -553,6 +666,23 @@ extension RenderChecks {
                 let center=target.pixel(target.transforms[0],0,1315)
                 precondition(simd_distance(center,V2(230,260))<5 && abs(target.scale*320-Float(span))<6)
             }
+            // Only one distant person is still detected. Require
+            // a moving rig even when this person was a guest.
+            for i in 1...10 {
+                let far=pose(2,230+Double(i)*3,35)
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:1+Double(i)/30,personCount:1,
+                    joints:far.joints,subjectID:far.id))
+                guard let rig=session.exposure.rig else {preconditionFailure("Lost sole detection")}
+                if i==10 {
+                    precondition(abs(rig.pixel(rig.transforms[0],0,1315).x-260)<10,"Stale distant rig")
+                }
+            }
+            // Neither a new ID nor a long gap inherits group support.
+            let next=pose(lead ? 3:2,260,35)
+            session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:lead ? 1.4:2.3,personCount:1,
+                joints:next.joints,subjectID:next.id))
+            precondition(session.exposure.rig==nil,"Leaked group scale gate")
+
             // Keep the same group status if just one candidate is
             // usable. Exercise first acquisition, not a stale pose hold.
             session.transition(.off)
