@@ -36,6 +36,7 @@ struct CrowdTracker {
     // An individual landmark can drop out before the detector loses the
     // whole person. Its age never extends the ID lifetime.
     private static let geometryAge=0.70
+    private static let predictionHorizon=0.22
     private typealias P=SIMD2<Double>
     private struct Track {
         let id:Int
@@ -218,10 +219,10 @@ struct CrowdTracker {
 
         // Compare the same landmarks in both observations. A lone
         // shoulder jumping to the other side is not torso motion.
-        var edges=[(cost:Double,old:Int,new:Int,residual:P,motion:P,count:Double,cues:[P?])]()
+        var edges=[(cost:Double,exchange:Double,old:Int,new:Int,residual:P,motion:P,count:Double,cues:[P?])]()
         for (i,old) in tracks.enumerated() {
             let dt=time-old.time
-            let horizon=min(dt,0.22)
+            let horizon=min(dt,Self.predictionHorizon)
             let predicted=old.velocity*horizon+old.lag
             // When a pair was already narrowing before a gap, the unseen
             // motion may have taken it through profile. Trust the new labels.
@@ -285,8 +286,25 @@ struct CrowdTracker {
                 // As extrapolation gets less certain, relative torso shape
                 // carries more information than the predicted center.
                 let shape=max(0,squared-simd_length_squared(residual))
-                let cost=sqrt(squared+min(5,dt*20)*shape)/span
-                edges.append((cost+dt*0.35,i,j,residual,motion,count,cues))
+                let weight=min(5,dt*20)
+                let cost=sqrt(squared+weight*shape)/span
+
+                // Two walkers emerging together may have already crossed
+                // beyond the prediction horizon. For reciprocal exchanges
+                // only, measure distance to the segment between braking
+                // uniformly to rest (half travel) and coasting. Open the
+                // segment gradually after half the horizon. Keep the gate
+                // and greedy cost unchanged for an entrant or stale rival.
+                var exchange=cost
+                let earliest=max(dt,Self.predictionHorizon)*0.5
+                let speedSquared=simd_length_squared(old.velocity)
+                if dt>earliest,speedSquared>0 {
+                    let travel=motion-old.lag
+                    let duration=simd_dot(travel,old.velocity)/speedSquared
+                    let offPath=travel-old.velocity*min(dt,max(earliest,duration))
+                    exchange=sqrt(simd_length_squared(offPath)+(1+weight)*shape)/span
+                }
+                edges.append((cost+dt*0.35,exchange,i,j,residual,motion,count,cues))
             }
         }
         edges.sort {$0.cost<$1.cost}
@@ -308,7 +326,7 @@ struct CrowdTracker {
                 guard tracks[a.old].time==tracks[b.old].time,
                       let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
                       let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
-                      edges[u].cost+edges[v].cost<a.cost+b.cost else {continue}
+                      edges[u].exchange+edges[v].exchange<a.exchange+b.exchange else {continue}
                 chosen[i]=u
                 chosen[j]=v
             }

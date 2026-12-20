@@ -306,6 +306,50 @@ func checkWeakCrowd() {
     precondition(Set(fresh).count==2 && Set(fresh).isDisjoint(with:pair))
 }
 
+// Two walkers vanish behind a nearer bystander for seven frames.
+// Their projections meet, but the tracks are on different depth planes.
+// Assign by submitted observation, independent of rank and detector order.
+private func checkSharedGap() {
+    func torso(_ x:Double,_ y:Double,_ w:Double,_ h:Double)->J {
+        func p(_ dx:Double,_ dy:Double)->Landmark {
+            Landmark(x:(x+dx)/1280,y:(y+dy)/720,confidence:0.95)
+        }
+        return ["neck":p(0,0),"root":p(0,h),"nose":p(0,-0.32*h),
+                "left_shoulder":p(w/2,0),"right_shoulder":p(-w/2,0),
+                "left_hip":p(w/4,h),"right_hip":p(-w/4,h)]
+    }
+    enum Path:CaseIterable {case coast,brake,reverse}
+    for path in Path.allCases {
+        var tracker=CrowdTracker()
+        var ids=[Int:Int]()
+        for i in -14...14 {
+            let step=Double(i)
+            let t:Double
+            switch path {
+            case .brake where step > -4: t = -pow(min(step-4,0),2)/16
+            case .reverse: t = -abs(step)-3
+            default: t = step
+            }
+            var people=[(0,torso(695+step*6,350,78,100))]
+            if abs(i)>=4 {
+                people.append((1,torso(702-t*13,318,74,92)))
+                people.append((2,torso(682+t*11,325,62,80)))
+            }
+            if i%2==0 {people.reverse()}
+            let output=tracker.update(people.map{$0.1},width:1280,height:720,time:1+step/18)
+            precondition(output.count==people.count)
+            for (tag,joints) in people {
+                guard let id=output.first(where:{$0.joints["neck"]?.y==joints["neck"]?.y})?.id else {
+                    preconditionFailure("Missing subject \(tag)")
+                }
+                if let previous=ids[tag] {
+                    precondition(previous==id,"Shared gap \(path) swapped subject \(tag) at frame \(i)")
+                } else {ids[tag]=id}
+            }
+        }
+    }
+}
+
 @main enum Runner {
     static func main() {
         let trace=CommandLine.arguments.contains("--events")
@@ -314,7 +358,10 @@ func checkWeakCrowd() {
         let turning=swaps || hidden || CommandLine.arguments.contains("--turns")
         let rates=hidden ? [14,24,39] : turning ? [16,27,35]:[13,23,47]
         let seeds=swaps ? 871...882 : hidden ? 191...202 : turning ? 101...112:37...48
-        if CommandLine.arguments.contains("--check") {checkWeakCrowd()}
+        if CommandLine.arguments.contains("--check") {
+            checkWeakCrowd()
+            checkSharedGap()
+        }
         print("mode,count,clips,damaged,visible,hidden,wrong,transfers,fragments,missed,primaryVisible,priorityWrong,reappear,wrongReturn,switches,finalActors,finalWrong,finalPriority,longestTransferMS,maxSubjectDistanceMM")
         var total=Score(),bySize=[Int:Score]()
         for mode in Course.allCases {

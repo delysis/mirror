@@ -244,7 +244,12 @@ struct Stability {
             if !fixed {rate=old.rate+(delta/dt-old.rate)*(1-exp(-step/0.084))}
 
             let travel=q.origin-old.center
-            let limit=exp(old.logSpan)*step*(supported || anchored ? 4.5:2.6)
+            // Group members can be absent while the stream keeps running.
+            // A solid return gets the distance budget for the elapsed time,
+            // capped by prior expiry above. Keep zoom, weak crops and holds
+            // on the short step so they cannot spend the gap as motion.
+            let travelTime = subject?.partialMatch == false && !held ? dt:step
+            let limit=exp(old.logSpan)*travelTime*(supported || anchored ? 4.5:2.6)
             q.origin=old.center+travel*min(1,limit/max(0.001,simd_length(travel)))
             // Preserve measured foreshortening. Limit independent vertical
             // jumps when the fit switches to a predicted or cropped torso.

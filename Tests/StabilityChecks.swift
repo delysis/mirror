@@ -168,8 +168,37 @@ import simd
         precondition(lag.max()<0.06 && sample(1).max()<0.03,"Cropped approach stalled")
     }
 
+    // A guest travels one shoulder width in a third of a second.
+    // Weak continuation, a hold and the solo path keep the short cap.
+    private static func checkGroupReturn() {
+        let span:Float=160
+        for mode in ["guest","weak","hold","solo"] {
+            var filter=Stability()
+            for frame in [0,10] {
+                let x:Float=frame==0 ? 400:560
+                let p=Projection(origin:V2(x,300),right:V2(span/320,0),down:V2(0,span*ratio/503))
+                func point(_ u:Float)->Landmark {
+                    Landmark(x:Double(u/size.x),y:Double(300/size.y),confidence:0.96)
+                }
+                let joints=["left_shoulder":point(x+span/2),"right_shoulder":point(x-span/2)]
+                let f=PoseFrame(pixelBuffer:camera,time:Double(frame)/30,personCount:1,joints:joints)
+                let fit=TrackingFit(projection:p,joints:joints,yaw:0,partial:false,
+                                    bridging:mode=="hold" && frame>0,opacity:1,face:nil,head:nil)
+                let guest=CrowdPose(id:2,joints:joints,partialMatch:mode=="weak" && frame>0)
+                let out=filter.update(f,fit:fit,shape:nil,side:false,subject:mode=="solo" ? nil:guest)
+                guard let center=out?.projection.origin.x else {preconditionFailure("Lost \(mode)")}
+                if frame==0 || mode=="guest" {
+                    precondition(abs(center-x)<1,"Stale guest center after crossing")
+                } else {
+                    precondition(center<=400+0.46*span,"Unconfirmed \(mode) jumped after crossing")
+                }
+            }
+        }
+    }
+
     static func main() {
         precondition(scan.valid)
+        checkGroupReturn()
         run(0);run(.pi/2);run(-.pi/2)
         cropped(false);cropped(true)
         print("PASS front and bilateral side stability")
