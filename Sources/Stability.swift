@@ -90,17 +90,22 @@ struct Stability {
         // shoulders are too narrow for the ordinary frontal scale check.
         let m=PoseMap(frameSize:size,joints:f.joints)
         let anchored:Bool = {
-            guard let subject,f.personCount==1 else {return false}
+            guard f.personCount==1 else {return false}
             let l=m.joint("left_shoulder",0.4),r=m.joint("right_shoulder",0.4)
             let neck=m.joint("neck",0.4)
             let a=m.joint("left_hip",0.4),b=m.joint("right_hip",0.4)
             let single=(l ?? r).map {simd_distance($0,q.at((l != nil ? 160:-160)*cos(fit.yaw),1315))<0.25*raw} ?? false
             if let a,let b {
                 guard simd_distance((a+b)*0.5,q.at(0,812))<0.33*raw else {return false}
-                if let l,let r {return simd_distance((l+r)*0.5,q.origin)<0.30*raw}
+                if let l,let r {
+                    guard subject != nil || (f.subjectID != nil && raw<0.10*min(size.x,size.y)) else {return false}
+                    return simd_distance((l+r)*0.5,q.origin)<0.30*raw
+                }
+                guard subject != nil else {return false}
                 if let neck {return simd_distance(neck,q.origin)<0.26*raw}
                 return single
             }
+            guard let subject else {return false}
             // When one hip is occluded, validate the root against both
             // the predicted pelvis and the remaining socket. The socket
             // itself is not a center and can change sides between frames.
@@ -261,7 +266,7 @@ struct Stability {
             // A solid return gets the distance budget for the elapsed time,
             // capped by prior expiry above. Keep zoom, weak crops and holds
             // on the short step so they cannot spend the gap as motion.
-            let full = subject?.partialMatch == false && !held
+            let full = !held && (subject?.partialMatch == false || (subject == nil && anchored))
             let span=exp(old.logSpan)
             let centerRate:Float=supported || anchored ? 4.5:2.6
             var limit=span*(full ? dt:step)*centerRate

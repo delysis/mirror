@@ -258,8 +258,9 @@ struct CrowdTracker {
     // A different person can emerge in the same place after an occlusion.
     // A depth change scales lengths together. A turn can narrow both
     // widths. Reject a rejoin only if the widths and lengths move in
-    // opposite directions, proportions change, and the head stays put
-    // relative to the neck (a fold can also shorten a torso).
+    // opposite directions while the head stays put relative to the
+    // neck. A fold can also shorten the torso, but often brings the
+    // face closer, enlarging its offset from the neck.
     private static func incompatibleShape(_ a:[P?],_ b:[P?])->Bool {
         func spans(_ points:[P?])->SIMD4<Double>? {
             guard let l=points[0],let r=points[1],let neck=points[2],
@@ -275,8 +276,9 @@ struct CrowdTracker {
               let n=a[2],let nose=a[6],let m=b[2],let tip=b[6] else {return false}
         let ratio=first.z>last.z ? last/first:first/last
         let smaller=min(ratio.x,ratio.y)
+        let (longHead,shortHead)=first.z>last.z ? (nose-n,tip-m):(tip-m,nose-n)
         return smaller>1.10 && max(ratio.z,ratio.w)<0.88 &&
-               max(ratio.x,ratio.y)>1.09*smaller &&
+               simd_length(shortHead)<1.10*simd_length(longHead) &&
                simd_distance(nose-n,tip-m)<0.12*max(first.z,last.z)
     }
 
@@ -470,6 +472,20 @@ struct CrowdTracker {
             chosen.append(k)
         }
 
+        // With one side hidden, two assignments can be scored on different
+        // sets of joints. Compare both on the same measured torso axis.
+        // Its length generally changes more slowly than its midpoint,
+        // especially when both people reverse direction at a crossing.
+        func axisCost(_ edge:Edge)->Double? {
+            let old=tracks[edge.old]
+            guard let neck=old.direct[2],let root=old.direct[5],
+                  let upper=edge.cues[2],let lower=edge.cues[5] else {return nil}
+            let predicted=old.velocity*min(time-old.time,Self.predictionHorizon)+old.lag
+            let motion=simd_length(((upper-neck)+(lower-root))*0.5-predicted)
+            let change=abs(simd_distance(neck,root)-simd_distance(upper,lower))
+            return (motion+4*change)/old.span
+        }
+
         // Someone can turn back while hidden and travel almost no net
         // distance. During an ambiguous return, cap the motion penalty
         // only if both torso shapes fit closely and BOTH alternatives
@@ -519,11 +535,31 @@ struct CrowdTracker {
         for i in chosen.indices {
             for j in 0..<i {
                 let a=edges[chosen[i]],b=edges[chosen[j]]
-                guard !a.pairedOnly,!b.pairedOnly,tracks[a.old].time==tracks[b.old].time,
+                guard !a.pairedOnly,!b.pairedOnly,
                       let u=edges.firstIndex(where:{$0.old==a.old && $0.new==b.new}),
                       let v=edges.firstIndex(where:{$0.old==b.old && $0.new==a.new}),
                       edges[u].pairedOnly==edges[v].pairedOnly else {continue}
-                if edges[u].pairedOnly {
+                let c=edges[u],d=edges[v]
+                let first=tracks[a.old].time,second=tracks[b.old].time
+                // Only compare asynchronous tracks if both have been
+                // absent. A stale track cannot displace a current one.
+                // Use the axis alone only when both shoulder pairs are
+                // incomplete and there is no common shoulder to compare.
+                let bothMissing=time-max(first,second)>Self.predictionHorizon*0.5
+                if !c.pairedOnly,(first==second || bothMissing),
+                   !observed[a.new].complete,!observed[b.new].complete,
+                   a.cues[0]==nil || b.cues[0]==nil,
+                   a.cues[1]==nil || b.cues[1]==nil,
+                   let keepA=axisCost(a),let keepB=axisCost(b),
+                   let swapA=axisCost(c),let swapB=axisCost(d) {
+                    if swapA+swapB<keepA+keepB {
+                        chosen[i]=u
+                        chosen[j]=v
+                    }
+                    continue
+                }
+                guard first==second else {continue}
+                if c.pairedOnly {
                     // Separate genuine pivots from a first-return jump.
                     // Both original assignments must change torso length
                     // on measured endpoints, independent of facing.
@@ -531,7 +567,7 @@ struct CrowdTracker {
                           tracks[a.old].coast?.since==tracks[b.old].coast?.since,
                           min(lengthError(a),lengthError(b))>0.08 else {continue}
                 }
-                guard pairCost(edges[u],edges[v],against:a,b)<pairCost(a,b,against:edges[u],edges[v]) else {continue}
+                guard pairCost(c,d,against:a,b)<pairCost(a,b,against:c,d) else {continue}
                 chosen[i]=u
                 chosen[j]=v
             }

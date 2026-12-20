@@ -16,6 +16,7 @@ extension RenderChecks {
         checkHiddenTurn()
         checkSwappedStance()
         checkFacingEvidence()
+        checkFacingAfterStall()
         checkOneSidedBend()
         let cases:[(Int,Int,Bool,Int?)]=[
             (2,1,false,nil),(2,2,false,nil),(2,1,true,nil),(3,0,false,nil),
@@ -570,6 +571,37 @@ extension RenderChecks {
         print("PASS stationary guest with reversed shin labels")
     }
 
+    // A short camera stall followed by four reversed charts must not turn
+    // a stationary, full-width torso around. The last agreeing sample is
+    // at 350 ms. Test both sides of the old 160 ms discontinuity.
+    private static func checkFacingAfterStall() {
+        for gap in [0.159,0.167] {
+            var profile=ProfileTracker()
+            for i in 0..<18 {
+                let t=i<8 ? Double(i)/20 : 0.35+gap+Double(i-8)/20
+                let swapped=(8..<12).contains(i)
+                var joints=[String:Landmark]()
+                func put(_ key:String,_ x:Double,_ y:Double) {
+                    joints[key]=Landmark(x:(600+x)/1280,y:(164+y)/720,confidence:0.9)
+                }
+                put("neck",0,0)
+                put("root",0,157)
+                for side in [-1.0,1.0] {
+                    let name=side<0 ? "right_":"left_"
+                    let s=swapped ? -side:side
+                    put(name+"shoulder",50*s,0)
+                    put(name+"hip",27.5*s,157)
+                    put(name+"knee",27.5*s,285)
+                }
+                let f=PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,joints:joints)
+                guard let fit=profile.update(f,tracked:nil,torsoRatio:nil,group:true) else {
+                    preconditionFailure("Lost broad torso after camera stall")
+                }
+                precondition(cos(fit.yaw)>0.95,"Reversed labels turned a stationary torso")
+            }
+        }
+    }
+
     // A new entrant may have the wrong facing for the first few
     // frames. The same interruption after a steady view is a glitch.
     private static func checkFacingEvidence() {
@@ -672,7 +704,41 @@ extension RenderChecks {
         print("PASS one-sided bend")
     }
 
+    // With just one distant detection, both left/right pairs can swap
+    // while their centers continue moving together. Follow the translation
+    // to within half a shoulder width without changing the person's size.
+    private static func checkDistantSwap() {
+        for direction:Double in [-1,1] {
+            let session=Session()
+            session.transition(.live)
+            session.plate = .bones
+            defer {session.transition(.off)}
+            for i in 0..<8 {
+                let y=310+direction*Double(max(0,i-3))*16
+                var joints=[String:Landmark]()
+                func point(_ name:String,_ dx:Double,_ dy:Double) {
+                    joints[name]=Landmark(x:(670+dx)/1280,y:(y+dy)/720,confidence:0.73)
+                }
+                point("neck",0,0)
+                point("root",0,75.45)
+                for side:Double in [-1,1] {
+                    let prefix=side>0 ? "left_":"right_"
+                    let sign=i<4 ? side:-side
+                    point(prefix+"shoulder",24*sign,0)
+                    point(prefix+"hip",13*sign,75.45)
+                }
+                session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:Double(i+1)/24,
+                    personCount:1,joints:joints,subjectID:1))
+                guard let rig=session.exposure.rig else {preconditionFailure("Lost distant torso at frame \(i)")}
+                let center=rig.pixel(rig.transforms[0],0,1315)
+                precondition(simd_distance(center,V2(670,Float(y)))<24 && abs(rig.scale*320-48)<4,
+                             "Stale or resized distant torso after a label swap at frame \(i)")
+            }
+        }
+    }
+
     private static func checkDistantMember() {
+        checkDistantSwap()
         // Replay both roles. A small member can already have priority
         // when a larger person enters nearer the camera.
         for lead in [false,true] {

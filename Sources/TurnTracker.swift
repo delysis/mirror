@@ -487,6 +487,21 @@ struct TurnTracker {
             let ratio=c.width/(s*(h.shirtRatio ?? 1.355))
             if !(0.405...1.57).contains(ratio) || simd_distance(c.center,p.origin)>0.64*s {chest=nil}
         }
+        // The estimated torso can translate while the detector swaps its
+        // labels. This updates the center of a recent fit only. Do not use a
+        // reversed shoulder or hip pair to initialize a pose. Require
+        // travel along the torso since switching the visible shoulder
+        // during a turn can shift the center sideways on its own.
+        let movingPair:Bool = {
+            guard refined==nil,!f.isGroup,f.subjectID != nil,dt<=0.16,s<min(data.size.x,data.size.y)*0.1,
+                  f.time-h.seen<=0.16,let center,let pair,
+                  simd_distance(center,p.origin)<0.95*s,simd_length(pair)<1.4*s,
+                  abs(simd_dot(center-p.origin,v))>0.25*s,
+                  let a=data.point("left_hip",0.40),let b=data.point("right_hip",0.40),
+                  data.point("left_shoulder",0.40) != nil,data.point("right_shoulder",0.40) != nil else {return false}
+            let waist=(a+b)*0.5
+            return simd_distance(waist-center,p.down*503)<0.20*s
+        }()
         let nearPair = center.map {simd_distance($0,p.origin)<0.54*s} == true &&
             (pair.map {simd_length($0)<1.40*s && simd_dot($0,u) > -0.16*s} == true)
         // A hand touching the shirt can pass the cap symmetry check even
@@ -716,7 +731,7 @@ struct TurnTracker {
         var aim = p.origin
         var recovered=false
         if let q = refined?.projection {aim=q.origin}
-        else if let center, nearPair {aim=center}
+        else if let center, nearPair || movingPair {aim=center}
         else if let single = shoulder, closeShoulder {
             let sign:Float = l == nil ? -1:1
             let estimate=single-axis*(sign*0.5*span*cos(yaw))
@@ -901,6 +916,7 @@ struct TurnTracker {
 /// shoulders can occupy the same pixel. Recover scale from the long axis of
 /// the torso using proportions from the front camera, never its pixel size.
 struct ProfileTracker {
+    private static let maxTurnRate=11.0   // radians per second
     private struct State {
         var size, origin, shaft:V2
         var span, yaw, upper:Float
@@ -1081,11 +1097,16 @@ struct ProfileTracker {
         // A brief swap is common even on entry, but the first observation
         // can itself be reversed. Only extend the hold for time between
         // consecutive agreements, never across a contradiction or gap.
+        // A genuine change from front to back must pass edge-on.
+        // Limit the inferred chord by the observed pelvic breadth. A
+        // closing hip axis can be evidence of a turn already in progress.
+        let travel=min(abs(upper-(prior?.upper ?? upper)),2,2*abs(lower)/0.55)
+        let passage=max(0.16,Double(travel)/Self.maxTurnRate)
         let lock:Bool
         if !front && !reversed {
             square=nil
             lock=false
-        } else if let old=square,(0...0.16).contains(f.time-old.seen),
+        } else if let old=square,(0...passage).contains(f.time-old.seen),
                   old.rear != reversed,f.time-old.confirmed<old.hold {
             square=(old.rear,f.time,old.confirmed,old.hold)
             lock=true
@@ -1261,7 +1282,7 @@ struct ProfileTracker {
                 let step=delta*gain(axes || unilateral != nil ? 0.042:0.11)
                 // A sign repair can be nearly a half turn. Bound both
                 // rotation per second and travel on the first frame back.
-                let limit=Float(min(dt,0.06)*11)
+                let limit=Float(min(dt,0.06)*Self.maxTurnRate)
                 yaw=old.yaw+(supported ? clipped(step,-limit,limit):step)
                 yaw=atan2(sin(yaw),cos(yaw))
             } else {yaw=old.yaw+(yaw-old.yaw)*gain(0.11)}

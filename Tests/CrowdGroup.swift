@@ -357,7 +357,13 @@ private func checkSharedGap() {
         return j
     }
     let start=chart(100,60,130),peer=torso(905,220,96,119)
-    for (end,same) in [(chart(117,81,102),false),(chart(135,70,102),false),
+    // A person folding towards the lens can foreshorten the torso
+    // while bringing the face nearer. A different build can change
+    // both widths in proportion without bringing the face nearer.
+    var nearFold=chart(134,73,100)
+    nearFold["nose"]=Landmark(x:450.0/1280,y:182.0/720,confidence:0.94)
+    for (end,same) in [(nearFold,true),(chart(120,72,103),false),
+                       (chart(117,81,102),false),(chart(135,70,102),false),
                        (chart(85,44,165),false),(chart(125,75,162),true),
                        (chart(135,70,102,true),true),(start,true)] {
         for gap in [true,false] {
@@ -419,6 +425,53 @@ private func checkSharedGap() {
         precondition(check(axis,0.05)==id)
         if duplicate {precondition(check(axis,0.05,true)==id)}
         precondition(check(shoulders,0.10)==id,"Repeated exposure erased the shoulders")
+    }
+    // Two people at different depths overlap on screen. Only the
+    // central landmarks survive at the closest approach. Exchanging
+    // IDs here can leave both rigs on the wrong people for the rest
+    // of the clip. Also check a real crossing and a mislabeled return.
+    enum Crossing:CaseIterable {case brake,pass,interrupted}
+    for crossing in Crossing.allCases {
+        for rate in [13,21,33] {
+            var tracker=CrowdTracker()
+            var owners=[Int:Int]()
+            for frame in -(rate/2)...(rate/2) {
+                let t=Double(frame)/Double(rate)
+                var people=[(0,peer)]
+                if crossing != .interrupted || t < -0.15 || t >= 0.04 {
+                    let travel=crossing == .brake ? 0.055-hypot(t,0.055):t
+                    for sign in [-1,1] {
+                        var joints=torso(535+Double(sign)*165*travel,300+Double(sign)*2,78,sign>0 ? 102:122)
+                        joints["nose"]=nil
+                        for part in ["shoulder","hip"] {
+                            let side=(t<0 ? -sign:sign)>0 ? "left_":"right_"
+                            if abs(t)<0.28 {joints[side+part]=nil}
+                            if abs(t)<=0.025 {
+                                joints["left_"+part]=nil
+                                joints["right_"+part]=nil
+                            } else if crossing == .interrupted && t>0 && t<0.20 {
+                                let left=joints["left_"+part]
+                                joints["left_"+part]=joints["right_"+part]
+                                joints["right_"+part]=left
+                            }
+                        }
+                        people.append((sign,joints))
+                    }
+                }
+                if frame%2==0 {people.reverse()}
+                let poses=tracker.update(people.map{$0.1},width:1280,height:720,time:1+t)
+                precondition(poses.count==people.count)
+                for (actor,body) in people {
+                    guard let id=poses.first(where:{$0.joints==body})?.id else {
+                        preconditionFailure("Missing actor in cropped crossing")
+                    }
+                    if let prior=owners[actor] {
+                        precondition(prior==id,"Cropped \(crossing) swapped actor \(actor) at \(rate) Hz")
+                    }
+                    owners[actor]=id
+                }
+            }
+        }
     }
     enum Path:CaseIterable {case coast,brake,reverse}
     for path in Path.allCases {
