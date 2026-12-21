@@ -1,0 +1,3 @@
+inject,eligible,actors,any_base,any_final,any_delta,all_base,all_final,all_delta,fitted_base,fitted_final,fitted_delta,extra_base,extra_final,extra_delta,transfers_base,transfers_final,transfers_delta,strict_base,strict_final,strict_delta,maxMatch_base,maxMatch_final,maxMatch_delta
+0,2594,7150,2594,2594,0,2146,2146,0,6698,6698,0,0,0,0,0,0,0,6543,6543,0,6688,6688,0
+1,2594,7150,2594,2594,0,2148,2148,0,6700,6700,0,10,10,0,3,3,0,6514,6514,0,6663,6663,0

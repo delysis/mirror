@@ -1,0 +1,6 @@
+pose,n,seen_base,seen_final,seen_delta,within_base,within_final,within_delta,jump_base,jump_final,jump_delta,reverse_base,reverse_final,reverse_delta,unsteady_base,unsteady_final,unsteady_delta
+*,6480,5060,6480,1420,1334,4369,3035,17,14,-3,0,0,0,2,0,-2
+missing,1620,1382,1620,238,454,1196,742,4,14,10,0,0,0,0,0,0
+moving,1620,1382,1620,238,370,1136,766,4,0,-4,0,0,0,0,0,0
+noisy,1620,1396,1620,224,510,1137,627,9,0,-9,0,0,0,2,0,-2
+still,1620,900,1620,720,0,900,900,0,0,0,0,0,0,0,0,0

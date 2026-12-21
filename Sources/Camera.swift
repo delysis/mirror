@@ -1170,10 +1170,16 @@ final class PoseDetector {
         var top = 255, low = 0, bright = n/50, dark = n/5
         while top > 0 && bright >= counts[top] { bright -= counts[top]; top -= 1 }
         while low < 255 && dark >= counts[low] { dark -= counts[low]; low += 1 }
-        // Don't blink between two inference paths on a one-code change.
+        // A few patches of lighter background can dominate the 98th
+        // percentile. Meter the upper third as well, while limiting
+        // the extra headroom to frames whose highlights are still dim.
         let margin = wasDim ? 1 : 0
-        guard top < 36 + margin, top-low >= 9 - margin else { return nil }
-        let boost = min(3.5, Double(max(1, 36 - top)) / 4.0)
+        guard top < 72 + margin, top-low >= 9 - margin else {return nil}
+        var upper = 255, remaining = n/3
+        while upper > 0 && remaining >= counts[upper] { remaining -= counts[upper]; upper -= 1 }
+        let level = max(upper, top/2)
+        guard level < 36 + margin else { return nil }
+        let boost = min(3.5, Double(max(1, 36 - level)) / 4.0)
         return CIImage(cvPixelBuffer: frame).applyingFilter("CIExposureAdjust", parameters:["inputEV":boost])
     }
 

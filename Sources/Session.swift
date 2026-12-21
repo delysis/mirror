@@ -1077,9 +1077,14 @@ final class Session:ObservableObject {
         let refined=personal.update(f,fit:fit)
         var tracked=turns.update(f,refined:refined,partial:fit?.partial ?? true,
                                  aspect:personal.referenceAspect,eyes:personal.referenceEyes)
-        if isPhone || f.isGroup {
+        // A bystander entering or leaving cannot decide whether the
+        // current torso can turn past profile. Use the same signed
+        // shoulder and hip measurements on independent tracked views.
+        // A linked pair already has its own shared orientation.
+        let signedTurn=f.isGroup || (f.subjectID != nil && (group || (!dual && !isPhone)))
+        if isPhone || signedTurn {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
-            if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio,group:f.isGroup) {tracked=profile}
+            if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio,group:signedTurn) {tracked=profile}
         }
         let side=group ? nil:phone?.match
         let axes=BodyAxes(f)
@@ -1224,7 +1229,7 @@ final class Session:ObservableObject {
                                      shape:sampling ? nil:personal.shape,spatial:f.spatial,raw:f.joints,source:f,
                                      pairedYaw:shared.map{$0.chest+viewOffset},
                                      pairedHip:shared.map{$0.hips+viewOffset},pairedRoll:shared?.hipRoll,
-                                     liveLandmarks:!pose.bridging && f.personCount==1,group:f.isGroup)
+                                     liveLandmarks:!pose.bridging && f.personCount==1,group:signedTurn)
             }
         } else {motion=Motion();expansion=Excursion()}
         if guides,practice == nil,fixed == nil {

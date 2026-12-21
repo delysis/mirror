@@ -1203,6 +1203,11 @@ struct ProfileTracker {
                 side=previous
             }
         }
+        // An occluder can hide both a shoulder and an elbow. When
+        // visibility and head direction disagree, use the visibility
+        // cue for this sample without latching it for the entire turn.
+        let tentative=group && side==nil && depth==nil && (l==nil || r==nil) &&
+                      abs(near)>0.9 && near*face < -0.42
         if side==nil {
             if let depth {side=depth}
             else if abs(near)>0.9 {side=near}
@@ -1291,6 +1296,7 @@ struct ProfileTracker {
                 yaw=atan2(sin(yaw),cos(yaw))
             } else {yaw=old.yaw+(yaw-old.yaw)*gain(0.11)}
         }
+        if tentative {side=nil}
         if axes,narrowView,side != nil,abs(sin(yaw))>0.82 {confirmed=true}
         var headHeight=old?.headHeight
         if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {

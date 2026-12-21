@@ -12,6 +12,7 @@ extension RenderChecks {
         checkCrowdArms()
         checkDistantMember()
         checkGroupHeading()
+        checkTurnThroughExit()
         checkRearWalk()
         checkHiddenTurn()
         checkSwappedStance()
@@ -394,6 +395,74 @@ extension RenderChecks {
             }
         }
         print("PASS group turns, rear entry and label reversals")
+    }
+
+    // One person keeps turning as the other walks out. Test both roles,
+    // both directions and a second turn well past the ID retention window.
+    // A short full-width relabel between turns must leave the rig facing us.
+    private static func checkTurnThroughExit() {
+        for sign in [-1.0,1.0] {
+            for guest in [true,false] {
+                let session=Session()
+                session.transition(.live)
+                session.plate = .bones
+                defer {session.transition(.off)}
+                var tracker=CrowdTracker(),owner:Int?
+                for frame in 0..<152 {
+                    let t=Double(frame)/25
+                    let tick=frame%76
+                    let turn=min(1,max(0,(34-abs(Double(tick)-38))/23))
+                    let yaw=sign*(frame<76 ? 1:-1)*Double.pi*turn
+                    let x=0.24*sin(t*1.3)
+                    func body(_ center:Double,_ z:Double,_ angle:Double,_ swapped:Bool)->[String:Landmark] {
+                        var points=[String:Landmark]()
+                        func put(_ key:String,_ dx:Double,_ dy:Double,_ depth:Double=0) {
+                            let k=820/(z+dx*sin(angle)+depth*cos(angle))
+                            points[key]=Landmark(x:(640+k*(center+dx*cos(angle)-depth*sin(angle)))/1280,
+                                                y:(360+k*(dy-0.35))/720,confidence:0.9)
+                        }
+                        put("neck",0,0)
+                        put("root",0,0.503)
+                        if cos(angle)>0.12 {put("nose",0,-0.17,-0.12)}
+                        for side in [-1.0,1.0] {
+                            let name=side<0 ? "right_":"left_"
+                            let u=swapped ? -side:side
+                            put(name+"shoulder",0.16*u,0)
+                            put(name+"hip",0.088*u,0.503)
+                            put(name+"knee",0.091*u,0.93)
+                            if cos(angle)>0.12 {put(name+"ear",0.073*side,-0.16)}
+                        }
+                        return points
+                    }
+                    let z=guest ? 4.8:3.3
+                    var charts=[body(x,z,yaw,(74...77).contains(frame))]
+                    if frame<16 {charts.append(body(-0.94,guest ? 2.55:5.4,0,false))}
+                    if frame%2==0 {charts.reverse()}
+                    let poses=tracker.update(charts,width:1280,height:720,time:t)
+                    precondition(poses.count==charts.count)
+                    let i=poses.firstIndex { $0.joints["neck"]!.x>0.43 }!
+                    if frame==0 {
+                        owner=poses[i].id
+                        precondition((i==1)==guest)
+                    }
+                    precondition(poses[i].id==owner)
+                    session.accept(PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,
+                        joints:poses[0].joints,crowd:charts.count>1 ? poses:[],subjectID:poses[0].id))
+                    let view=session.exposure
+                    let rigs=[view.rig].compactMap{$0}+view.others
+                    precondition(rigs.count==charts.count && view.opacity>0.5,"Dropped turning person at \(frame)")
+                    let rig=rigs[i],center=rig.pixel(rig.transforms[0],0,1315)
+                    precondition(abs(center.x-Float(640+820*x/z))<12,"Held a stale rig at \(frame)")
+                    if (34...43).contains(tick) || tick>=73 || tick<=3 {
+                        for bone in [0,130] {
+                            let axis=rig.transforms[bone].orientation(rig.scale).act(CameraPoint(1,0,0))
+                            precondition(axis.x*Float(cos(yaw))>0.70,"Incorrect facing at \(frame) bone \(bone)")
+                        }
+                    }
+                }
+            }
+        }
+        print("PASS chest and pelvis keep turning after a bystander leaves")
     }
 
     // A rear-facing walker goes behind another person. The visible

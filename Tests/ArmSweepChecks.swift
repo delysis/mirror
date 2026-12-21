@@ -114,7 +114,7 @@ func checkArmSweep() {
         }
         CVPixelBufferUnlockBaseAddress(mask,[])
         return PoseFrame(pixelBuffer:camera,time:Double(tick)/30-(side ? 0.012:0),personCount:1,joints:joints,
-                         mask:mask,face:hideFace ? nil:face,head:hideFace ? nil:box,extremities:ends)
+                         mask:mask,face:hideFace ? nil:face,head:hideFace ? nil:box,extremities:ends,subjectID:1)
     }
     var failures=[String]()
     for (arm,paired) in [(0,false),(1,false),(0,true),(1,true)] {

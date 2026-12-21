@@ -239,13 +239,18 @@ import ImageIO
         let w=127,h=73
         let image=ScanChecks.buffer(w,h,kCVPixelFormatType_32BGRA)
         let row=CVPixelBufferGetBytesPerRow(image)
-        for (low,high,lift) in [(0,0,false),(18,26,false),(4,22,true),(4,36,false),(4,37,false),(20,140,false)] {
+        // A lighter background can occupy a quarter of a dark scene.
+        // Keep flat, adequately lit and out-of-range frames untouched.
+        let cases=[(0,0,0,false),(18,26,26,false),(4,22,22,true),(4,36,36,false),
+                   (4,37,37,false),(20,140,140,false),(13,25,47,true),(13,40,47,false),
+                   (13,25,71,true),(13,25,72,false),(13,25,73,false)]
+        for (low,middle,high,lift) in cases {
             precondition(CVPixelBufferLockBaseAddress(image,[])==0)
             let p=CVPixelBufferGetBaseAddress(image)!.assumingMemoryBound(to:UInt8.self)
             for y in 0..<h {
                 for x in 0..<w {
                     let i=y*row+4*x
-                    let value=UInt8(x==1 ? 255:x<w/2 ? low:high)
+                    let value=UInt8(x==1 ? 255:x<w/2 ? low:x<3*w/4 ? middle:high)
                     p[i]=value; p[i+1]=value; p[i+2]=value; p[i+3]=255
                 }
             }
@@ -254,7 +259,7 @@ import ImageIO
             let adjusted=PoseDetector.inferenceImage(image)
             precondition((adjusted != nil)==lift)
             let held=PoseDetector.inferenceImage(image,wasDim:true)
-            precondition((held != nil)==(lift || high==26 || high==36))
+            precondition((held != nil)==(lift || high==26 || high==36 || high==72))
             if let adjusted {precondition(adjusted.extent==CGRect(x:0,y:0,width:w,height:h))}
             precondition(CVPixelBufferLockBaseAddress(image,.readOnly)==0)
             precondition(Data(bytes:CVPixelBufferGetBaseAddress(image)!,count:row*h)==before)
