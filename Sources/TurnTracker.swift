@@ -131,19 +131,20 @@ struct TurnTracker {
             return abs(d)>0.55 ? 0.6*sign:0
         }
 
-        // A label swap can reverse both apparent length contrasts.
-        // In profile the two knee offsets from the pelvis-to-ankle
-        // chords are independent of which leg is called left. Veto
-        // only when both oppose the proposed direction.
-        func kneesOppose(_ direction:Float,root:V2,span:Float)->Bool {
-            func opposes(_ side:String)->Bool {
-                guard let knee=point(side+"knee"),let ankle=point(side+"ankle") else {return false}
-                let leg=ankle-root
-                let offset=simd_dot(knee-root,-perpendicular(leg))
-                return simd_length_squared(leg)>span*span &&
-                       offset*copysign(1,direction) < -0.05*simd_length_squared(leg)
+        // Both projected knees must bend to the same side of the
+        // hip-to-ankle lines. The result survives a left/right swap.
+        func kneeDirection(left:V2,right:V2,span:Float,confidence:Double) -> Float? {
+            func bend(_ prefix:String,_ socket:V2) -> Float {
+                guard let knee=point(prefix+"knee",confidence),
+                      let ankle=point(prefix+"ankle",confidence) else {return 0}
+                let leg=ankle-socket
+                let length2=simd_length_squared(leg)
+                guard length2>span*span else {return 0}
+                return simd_dot(knee-socket,-perpendicular(leg))/length2
             }
-            return opposes("left_") && opposes("right_")
+            let l=bend("left_",left),r=bend("right_",right)
+            guard min(abs(l),abs(r))>0.05,l*r>0 else {return nil}
+            return copysign(1,l)
         }
 
         // If a whole side disappears there are no paired lengths.
@@ -925,6 +926,7 @@ struct ProfileTracker {
         var size, origin, shaft:V2
         var span, yaw, upper:Float
         var side:Float?
+        var shear:Float?
         var headHeight:Float?
         var time, observed:Double
         var perspective:Perspective?
@@ -963,12 +965,18 @@ struct ProfileTracker {
         // A missing shoulder can look like a turn into profile. Estimate
         // signed shoulder and pelvic widths from their visible halves.
         // The atlas places the hip socket 88 / 320 spans off center.
-        // Without the neck, require a recent broad pose and corroboration
-        // from the moving waist before using the old torso offset.
+        // A cold track at the edge may lack both neck and far shoulder.
+        // Locate the center from paired ears and hips, subject to the
+        // same checks on the visible halves as a measured neck.
+        var centerHint=neck
+        if group,neck==nil,(l==nil) != (r==nil),a != nil,b != nil,let hip,
+           let le=data.point("left_ear",0.48),let re=data.point("right_ear",0.48) {
+            centerHint=hip+((le+re)*0.5-hip)*(ratio/(ratio+0.59))
+        }
         var unilateral:(upper:Float,lower:Float)?
         if group,(l==nil) != (r==nil),let endpoint=l ?? r,let socket=a ?? b,
            let waist=(a != nil && b != nil ? hip:root),
-           let center=neck ?? prior.map({waist-$0.shaft}) {
+           let center=centerHint ?? prior.map({waist-$0.shaft}) {
             let down=unit(waist-center),axis = -perpendicular(down)
             let scale=max(1,simd_distance(waist,center)/ratio)
             let lower=simd_dot(socket-waist,axis)*(a != nil ? 1:-1)/scale
@@ -976,7 +984,8 @@ struct ProfileTracker {
             if abs(upper)<1.45,abs(lower)<0.46,abs(lower-0.275*upper)<0.14,
                abs(simd_dot(endpoint-center,down))<0.20*scale,
                abs(simd_dot(socket-waist,down))<0.14*scale {
-                if neck != nil {
+                if centerHint != nil {
+                    shoulder=center
                     hip=waist
                     unilateral=(upper,2*lower)
                 } else if let p=prior,f.time-p.observed<=0.30,
@@ -1162,6 +1171,25 @@ struct ProfileTracker {
         // and allow a new decision as the subject passes through square.
         var side=old?.side
         if group,let old,abs(cos(old.yaw))>0.93 {side=nil}
+        // A narrow torso can pass through square without reaching
+        // the atlas width. In perspective the shoulder and pelvic
+        // lines converge on the farther side. Subtract their slopes
+        // at equal breadth to cancel shared roll. Require two samples
+        // above the noise floor before revising the turn direction.
+        var shear:Float?
+        if axes,!deep,!lock,depth==nil,let old,
+           let lens=f.optics,lens.size==size,lens.inferredAt==nil,
+           let l,let r,let a,let b,
+           abs(upper)>0.56,abs(lower)>0.26,upper*lower>0 {
+            let tilt=simd_dot((l-r)-(a-b)/0.55,unit(shaft))/span
+            let slope=tilt/simd_length(shaft/lens.focal)
+            if abs(tilt)>0.025,(0.18..<1.4).contains(abs(slope)) {
+                shear=slope
+                if f.time-old.time<=0.15,let previous=old.shear,slope*previous>0 {
+                    side=slope
+                }
+            }
+        }
         let partial=unilateral != nil && neck != nil && (l==nil)==(a==nil) && (r==nil)==(b==nil)
         // One obstruction can hide both joints. A brief loss should not
         // redirect a turn. Restart the count if the visible side, type
@@ -1192,7 +1220,7 @@ struct ProfileTracker {
             let total=v.x+v.y
             var direction=perspective.bend
             if abs(total)>0.027,v.x*v.y>0,let root,
-               !narrowView || !data.kneesOppose(total,root:root,span:span) {
+               !narrowView || (data.kneeDirection(left:root,right:root,span:span,confidence:0.28) ?? 0)*total>=0 {
                 direction=total
             }
             if !confirmed,let direction {
@@ -1201,6 +1229,16 @@ struct ProfileTracker {
             } else if let previous=old?.side {
                 // The display can pass through square during correction.
                 side=previous
+            }
+        }
+        // An obstructed shoulder and elbow do not establish which
+        // side is nearer. Use both legs only on a narrowed pelvis,
+        // before the turn is confirmed. Use symmetric anchors.
+        if unilateral != nil,abs(lower)<0.40,depth==nil,!confirmed,let waist=hip {
+            let sockets:(V2,V2)
+            if let a,let b {sockets=(a,b)} else {sockets=(waist,waist)}
+            if let direction=data.kneeDirection(left:sockets.0,right:sockets.1,span:span,confidence:0.42) {
+                side=direction
             }
         }
         // An occluder can hide both a shoulder and an elbow. When
@@ -1292,7 +1330,7 @@ struct ProfileTracker {
                 // A sign repair can be nearly a half turn. Bound both
                 // rotation per second and travel on the first frame back.
                 let limit=Float(min(dt,0.06)*Self.maxTurnRate)
-                yaw=old.yaw+(supported ? clipped(step,-limit,limit):step)
+                yaw=old.yaw+clipped(step,-limit,limit)
                 yaw=atan2(sin(yaw),cos(yaw))
             } else {yaw=old.yaw+(yaw-old.yaw)*gain(0.11)}
         }
@@ -1302,7 +1340,8 @@ struct ProfileTracker {
         if measured,let box=f.head,(0.30...0.83).contains(box.size.y/span) {
             headHeight=box.size.y/span
         }
-        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,upper:upper,side:side,headHeight:headHeight,time:f.time,
+        prior=State(size:size,origin:origin,shaft:shaft,span:span,yaw:yaw,upper:upper,
+                    side:side,shear:shear,headHeight:headHeight,time:f.time,
                     observed:bridge ? (old?.observed ?? f.time):f.time,perspective:perspective,confirmed:confirmed)
         let q=Projection(origin:origin,right: -perpendicular(unit(shaft))*(span/320),down:shaft/503)
         return TrackingFit(projection:q,joints:f.joints,yaw:yaw,partial:!measured,

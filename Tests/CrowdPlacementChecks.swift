@@ -13,6 +13,7 @@ extension RenderChecks {
         checkDistantMember()
         checkGroupHeading()
         checkTurnThroughExit()
+        checkProfileCrossing()
         checkRearWalk()
         checkHiddenTurn()
         checkSwappedStance()
@@ -402,8 +403,15 @@ extension RenderChecks {
     // A short full-width relabel between turns must leave the rig facing us.
     private static func checkTurnThroughExit() {
         for sign in [-1.0,1.0] {
-            for guest in [true,false] {
+            for (guest,silent) in [(true,false),(false,false),(false,true)] {
                 let session=Session()
+                if silent {
+                    // Configure the second view while both sources are off.
+                    // Deliver synthetic Mac poses only, starting alone.
+                    precondition(session.state == .off)
+                    session.togglePhone()
+                    precondition(session.phone?.state == .off)
+                }
                 session.transition(.live)
                 session.plate = .bones
                 defer {session.transition(.off)}
@@ -436,7 +444,7 @@ extension RenderChecks {
                     }
                     let z=guest ? 4.8:3.3
                     var charts=[body(x,z,yaw,(74...77).contains(frame))]
-                    if frame<16 {charts.append(body(-0.94,guest ? 2.55:5.4,0,false))}
+                    if !silent && frame<16 {charts.append(body(-0.94,guest ? 2.55:5.4,0,false))}
                     if frame%2==0 {charts.reverse()}
                     let poses=tracker.update(charts,width:1280,height:720,time:t)
                     precondition(poses.count==charts.count)
@@ -462,7 +470,64 @@ extension RenderChecks {
                 }
             }
         }
-        print("PASS chest and pelvis keep turning after a bystander leaves")
+        print("PASS turns after an exit and with the selected phone unavailable")
+    }
+
+    // A narrow chest never reaches the reference shoulder width, even
+    // straight on. Continue through square without a face or leg cues.
+    private static func checkProfileCrossing() {
+        let optics=CameraOptics(focal:V2(745,745),center:V2(640,360),size:V2(1280,720))!
+        for sign in [-1.0,1.0] {
+            var tracker=ProfileTracker()
+            for i in 0..<90 {
+                let t=Double(i)/18,u=min(1,max(0,(t-1.1)/2.8))
+                let yaw=sign*0.75*Double.pi*(2*u*u*(3-2*u)-1)
+                var joints=[String:Landmark]()
+                for side in [-1.0,1.0] {
+                    let prefix=side>0 ? "left_":"right_"
+                    let confidence=side*sin(yaw)>0.67 ? 0.61:0.96
+                    for (part,width,height) in [("shoulder",160.0,0.0),("hip",93.0,503.0)] {
+                        let x=side*width*0.84
+                        let k=745/(2850+x*sin(yaw))
+                        joints[prefix+part]=Landmark(x:(640+k*x*cos(yaw))/1280,
+                            y:(360+k*(height-180))/720,confidence:confidence)
+                    }
+                }
+                let frame=PoseFrame(pixelBuffer:ScanChecks.base,time:t,personCount:1,joints:joints,optics:optics)
+                guard let fit=tracker.update(frame,tracked:nil,torsoRatio:nil,group:true) else {
+                    preconditionFailure("Lost narrow turn at \(i)")
+                }
+                if i>=78 {
+                    precondition(cos(Double(fit.yaw)-yaw)>0.8,"Stayed on the wrong side after passing square")
+                }
+            }
+
+            // Independent cold start. The door frame hides the outside
+            // shoulder and neck. Ears and hips still straddle the center.
+            tracker.reset()
+            let center=640+sign*585
+            var joints=[String:Landmark]()
+            for side in [-1.0,1.0] {
+                let prefix=side>0 ? "left_":"right_"
+                func put(_ part:String,_ x:Double,_ y:Double) {
+                    joints[prefix+part]=Landmark(x:(center+side*x*0.4)/1280,
+                        y:(280+y*0.4)/720,confidence:0.96)
+                }
+                put("ear",75,-187)
+                put("hip",88,503)
+                if side != sign {
+                    put("shoulder",160,0)
+                    put("elbow",184,264)
+                }
+            }
+            let frame=PoseFrame(pixelBuffer:ScanChecks.base,time:0,personCount:1,joints:joints,optics:optics)
+            guard let fit=tracker.update(frame,tracked:nil,torsoRatio:nil,group:true) else {
+                preconditionFailure("Lost cropped arrival")
+            }
+            precondition(abs(fit.projection.origin.x-Float(center))<5 && abs(fit.yaw)<0.15,
+                         "One shoulder became the center of a profile")
+        }
+        print("PASS narrow turns through square and cropped arrivals")
     }
 
     // A rear-facing walker goes behind another person. The visible

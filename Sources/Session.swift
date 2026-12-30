@@ -1080,8 +1080,9 @@ final class Session:ObservableObject {
         // A bystander entering or leaving cannot decide whether the
         // current torso can turn past profile. Use the same signed
         // shoulder and hip measurements on independent tracked views.
-        // A linked pair already has its own shared orientation.
-        let signedTurn=f.isGroup || (f.subjectID != nil && (group || (!dual && !isPhone)))
+        // A live pair owns its orientation. Selecting a phone that
+        // has not started yet must leave the Mac independently usable.
+        let signedTurn=f.isGroup || (f.subjectID != nil && (group || (!isPhone && phone?.state != .live)))
         if isPhone || signedTurn {
             let ratio=personal.shape?.torsoLength ?? front?.torsoRatio
             if let profile=profileTracker.update(f,tracked:tracked,torsoRatio:ratio,group:signedTurn) {tracked=profile}
