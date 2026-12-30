@@ -6,6 +6,77 @@ import ImageIO
 
 /// Offline integration harness. The inputs are synthetic poses and public stills.
 @main struct RenderChecks {
+    static func checkAtlas(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        let size=V2(720,500)
+        let directions:[(Float,Float,CameraPoint)]=[
+            (0,0,CameraPoint(0,-1,0)), (.pi,0,CameraPoint(0,1,0)),
+            (-.pi/2,0,CameraPoint(1,0,0)), (.pi/2,0,CameraPoint(-1,0,0)),
+            (0,.pi/2,CameraPoint(0,0,1)), (0,-.pi/2,CameraPoint(0,0,-1))]
+        for plate in Plate.allCases {
+            var e=Exposure(plate:plate)
+            let initial=e.setup(size).0!
+            for (yaw,pitch,expected) in directions {
+                e.atlasYaw=yaw
+                e.atlasPitch=pitch
+                e.atlasZoom=1.7
+                e.atlasCenter=0.125
+                e.atlasHorizontal=0.2
+                let rig=e.setup(size).0!
+                precondition(abs(rig.scale-initial.scale*1.7)<0.001)
+                let bone=rig.transforms[130]
+                precondition(simd_distance(CameraPoint(bone.depth.x,bone.depth.y,bone.depth.z),expected)<0.001)
+                let a=bone.camera(CameraPoint(-87,-80,811),rig.scale)
+                let b=bone.camera(CameraPoint(87,-80,811),rig.scale)
+                precondition(abs(simd_distance(a,b)/rig.scale-174)<0.01)
+                if plate == .pelvis {
+                    let p=bone.point(0,e.pelvicLayer.center)
+                    precondition(simd_distance(p,size*V2(0.3,0.625))<0.01)
+                }
+            }
+        }
+        let w=420,h=380
+        var e=Exposure(plate:.pelvis)
+        var dark=e
+        dark.opacity=0
+        let blank=try draw(nil,dark,w,h)
+        var prior=[[UInt32]]()
+        for layer in PelvicLayer.allCases {
+            e.pelvicLayer=layer
+            for (yaw,pitch,_) in directions {
+                e.atlasYaw=yaw
+                e.atlasPitch=pitch
+                let model=e.setup(size).0!
+                let visible=Set(model.transforms.indices.filter {model.transforms[$0].ink.w>0})
+                precondition(visible.contains(130) && !visible.contains(1) && !visible.contains(2))
+                if layer == .floor {precondition(visible == [130,159])}
+                if layer == .bladder {precondition(visible == [130,162])}
+                if layer == .bones {precondition(visible.allSatisfy {$0<=130})}
+                let name=yaw==0 && pitch==0 ? "pelvis-"+layer.rawValue:nil
+                let pixels=try draw(name,e,w,h)
+                precondition(zip(pixels,blank).filter {$0 != $1}.count>3500,"Pelvic view is empty")
+                if name != nil {
+                    for frame in prior {precondition(zip(frame,pixels).filter {$0 != $1}.count>3000)}
+                    prior.append(pixels)
+                }
+            }
+        }
+        // A solo hip measurement enables close-up. Neither extrapolation
+        // from the chest nor the presence of another person should crop.
+        let image=ScanChecks.base
+        let src=V2(Float(CVPixelBufferGetWidth(image)),Float(CVPixelBufferGetHeight(image)))
+        let joint=Landmark(x:0.5,y:0.5,confidence:0.96)
+        let p=Projection(origin:src*0.5-V2(0,245),right:V2(0.5,0),down:V2(0,0.5))
+        let model=Rig(p,map:nil,trim:Trim(),plate:.pelvis,idle:true)
+        e=Exposure(frame:PoseFrame(pixelBuffer:image,time:0,personCount:1,joints:[:]),
+                   rig:model,plate:.pelvis,idle:false)
+        let k=e.framing(size,src).k
+        e.frame=PoseFrame(pixelBuffer:image,time:1,personCount:1,joints:["left_hip":joint])
+        precondition(e.framing(size,src).k>k*1.5)
+        e.others=[model]
+        precondition(e.framing(size,src).k==k)
+        print("PASS rigid orbit for all plates, 30 pelvic renders, solo crop and group framing")
+    }
+
     /// Swap observation order every frame while two independent subjects move.
     /// Compare the final mirrored pixels against renders with each person omitted.
     static func checkCrowd(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
@@ -690,6 +761,7 @@ import ImageIO
         if crowdOnly {return}
         try backChecks(save)
         if ProcessInfo.processInfo.environment["MIRROR_BACK_ONLY"]=="1" {return}
+        try checkAtlas(save)
         try checkLight(save)
         try domeChecks(save)
         try checkReach(save)
@@ -917,6 +989,6 @@ import ImageIO
             precondition(!s.hasFrame && s.state == .off)
             t+=1
         }
-        print("Passed all 10 plates and",t,"camera fixtures")
+        print("Passed all",Plate.allCases.count,"plates and",t,"camera fixtures")
     }
 }

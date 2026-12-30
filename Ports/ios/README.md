@@ -4,7 +4,7 @@ This is the standalone iOS application. The separate [Mirror Sensor](../../Compa
 
 ## Study
 
-Tap the book to open the [camera-free anatomy practice](../../docs/study.md). The list opens the searchable library. Choose a structure, use the layers icon to isolate it, then drag to orbit or pinch to zoom. Use the speaker for optional system narration. Opening Study stops camera capture. Closing it leaves capture off.
+Tap the book to open the [camera-free anatomy practice](../../docs/study.md). The route name switches between Realization++, Tour, Pelvis and Atlas. The map opens your local check-ins. The list opens the searchable library. Choose a structure, use the layers icon to isolate it, then drag to orbit or pinch to zoom. Use the speaker for optional system narration. Opening Study stops camera capture. Closing it leaves capture off.
 
 ## Build
 
@@ -40,7 +40,7 @@ Use Simulator for the atlas and guided practices. Test movement, orientation cha
 
 ## Use
 
-Mirror starts with capture and pulse off. Drag across the atlas to rotate it and vertically to move it. Pinch to zoom and double-tap to reset. The bottom menu selects any of the ten anatomical views. The sparkles menu starts a narrated practice. Drag the slider in the slicing cues to move the plane manually.
+Mirror starts with capture and pulse off. Drag across the atlas to rotate it and vertically to move it. Pinch to zoom and double-tap to reset. The bottom menu selects any of the eleven anatomical views. The orbit menu offers six fixed angles. Pelvis adds five layer choices and opens the book at the hip sockets. The sparkles menu starts a narrated practice. Drag the slider in the slicing cues to move the plane manually.
 
 Tap the camera icon to start the front camera. Tap the viewfinder for the front, side and return scan, or choose **Seated** in settings for a front-only fit. The scope reveals guides. The pause button freezes an incoming frame. Stop ends capture. Sending the app to the background stops capture and pulse, and pauses a running practice.
 
@@ -50,7 +50,7 @@ The iOS UI uses one front camera. It does not expose Mac-style second-camera pai
 
 ## Verification
 
-`./build.sh test` checks the staged shared code on macOS without opening a camera or UI. It tests idle framing across ten views, five window shapes, four rotations and three zooms, then starts, pauses and closes all fourteen practice chapters with voice off.
+`./build.sh test` checks the staged shared code on macOS without opening a camera or UI. It tests idle framing across eleven views, five window shapes, four rotations and three zooms, then starts, pauses and closes all fourteen practice chapters with voice off.
 
 `verify.py` checks the actual archive, Mach-O platform and architecture, minimum OS, framework links, bundle signature, privacy strings, shader entry points, anatomy resources and all 119 narration clips. It rejects unexpected payload files. These checks do not exercise camera capture, Metal presentation, Bluetooth or provisioning on a phone.
 

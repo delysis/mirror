@@ -2,7 +2,7 @@
 
 Start at the heel. Turn the model until you can see where the back of the foot meets the ground. Let the image give you a location. Look away for a moment and notice how that part of your foot rests on its support. Can you still feel both feet when you look up?
 
-Study is a camera-free way to learn the reference anatomy while practicing attention. It opens with an original, 24-stop sequence inspired by the emphasis on inhabiting the body in [Judith Blackstone’s Realization Process](https://realizationprocess.org/). The prompts are written for Mirror. No recording, transcript or personal scan is needed.
+Study is a camera-free way to learn the reference anatomy while practicing attention. On Mac, iPhone and iPad, Study opens [Realization++](inhabit-order.md), an original adaptation of Judith Blackstone’s seated inhabiting practice. Select the route name to switch to **Tour** (24 stops), **Pelvis** (38 targets), or **Atlas** (the full catalog). **Restart** goes to the beginning of the chosen route and keeps your check-ins. When you come from the Pelvis view, Study opens the pelvic route first.
 
 | Platform | Open | Move through the practice |
 |---|---|---|
@@ -13,13 +13,32 @@ Study is a camera-free way to learn the reference anatomy while practicing atten
 
 Leave capture off. Opening the study view also stops an active camera. Closing the view leaves capture off.
 
+## Your practice map
+
+In Realization++, the first stop gives you a landmark in the right heel. Look away and notice the contact under that heel. What changes when you feel yourself *inside* the heel? Then include the other foot and the room. You can stay at any cue, skip a place, or choose a response. The four choices describe your own experience in the area around the highlighted landmark.
+
+| Check-in | What it can mean |
+| --- | --- |
+| Quiet | I can’t quite find a sense of being here. |
+| Fleeting | I settle here for a moment and lose it. |
+| Present | I can stay here with attention. |
+| Steady | This place remains present when the rest of the body and the room come in. |
+
+The map icon opens the inventory. On a wide screen it appears alongside the model. **Path** lists the current route in order. The fraction above it counts places with a check-in. The fraction in the top bar shows your current stop. Tap a figure to jump to a nearby landmark or choose a precise row in the list. Several places can share one dot at this scale.
+
+**Revisit** shows places on this route where you have checked in but haven’t yet reported steadiness across days. **Stable** groups places where you chose Steady on two different local days at least six hours apart, with no different response in between. This is a way of organizing your own reports. You decide what you felt. A change moves the place back to Revisit and keeps the older entries. An empty circle means there is no report. **History** includes recorded places from every route. The two closing whole-body check-ins stay separate from the thumb and toe used to locate them.
+
+Use the clock beside the four responses to read the record for one place by date, undo the latest entry, or erase that place or everything. The guide remembers your position in Realization++ independently. Listening, skipping, and camera use never mark a place. A check-in pauses playback.
+
+Mirror saves the bookmark and your dated responses locally in Application Support under the app identifier in `Practice/Inhabit.json`. They stay on this device, without sync or a server. The app excludes this folder from normal backups. Anyone using the same app in the same device account can open this history. Erasing everything includes the bookmark. The next time you move in Realization++ the bookmark starts again.
+
 ## Three ways to look
 
 1. **Locate** the gold shape in relation to its neighbors. Each tour stop opens from a chosen angle. You’ll see the diaphragm from below and the shoulder blade from behind. Use the six angles or drag to orbit. Your angle stays in place as you move through the three cues at that stop. Left and right belong to the reference body. The front view is mirrored.
 2. **Inhabit** the region. Hide the surrounding bones for a clearer look. Rest attention inside the area if that is comfortable. There is no need to contract a muscle or to feel an individual internal structure.
 3. **Integrate** the area with a larger part of the body. Notice what remains present when your attention takes in the room again. Skip any cue or pause as long as you like.
 
-The 72 tour cues move through the feet, legs, pelvic floor, spine, diaphragm, chest, shoulders, arms, fingers, upper neck, jaw and crown. In the library, search a word or two like *left soleus*, *psoas*, *C1*, *temporomandibular* or *index finger*. On Apple devices use the list icon. Choose **Tour** to start over.
+The 72 tour cues move through the feet, legs, pelvic floor, spine, diaphragm, chest, shoulders, arms, fingers, upper neck, jaw and crown. In the library, search a word or two like *left soleus*, *psoas*, *C1*, *temporomandibular* or *index finger*. On Apple devices use the list icon. Choose **Tour** for the shorter sequence.
 
 ## Details worth comparing
 

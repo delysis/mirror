@@ -8,6 +8,26 @@ import Vision
 /// Supply the actual offscreen Metal result in their place for this test.
 @main enum LayoutChecks {
     static var canvas:String=""
+    /// SwiftUI ImageRenderer cannot draw an MTKView. Use the same orbit,
+    /// layer and pane size as the real surface, including the opposite view.
+    @MainActor static func atlas(_ renderer:Renderer,_ exposure:Exposure,in size:CGSize)->NSImage {
+        let cg=try! render(renderer,exposure,max(1,Int(size.width)),max(1,Int(size.height)))
+        return NSImage(cgImage:cg,size:size)
+    }
+    private static func render(_ renderer:Renderer,_ exposure:Exposure,_ w:Int,_ height:Int)throws->CGImage {
+        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:height,mipmapped:false)
+        d.storageMode = .shared
+        d.usage = [.renderTarget,.shaderRead]
+        let img=renderer.device.makeTexture(descriptor:d)!
+        try renderer.render(exposure,to:img,wait:true)
+        var pixels=[UInt32](repeating:0,count:w*height)
+        pixels.withUnsafeMutableBytes { img.getBytes($0.baseAddress!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,height),mipmapLevel:0) }
+        let data=pixels.withUnsafeBytes{Data($0)}
+        return CGImage(width:w,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
+                         space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                         bitmapInfo:[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                         provider:CGDataProvider(data:data as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+    }
     @MainActor private static func checkSweep(_ out:URL) throws {
         let s=Session()
         var guide=SweepGuide()
@@ -112,7 +132,7 @@ import Vision
         let renderer=try Renderer(resources:out)
         try StudyChecks.check(renderer,resources:out,out:out)
         let s=Session()
-        let tests=[(1040,530,"small"),(1180,788,"default"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
+        let tests=[(1040,530,"small"),(1180,788,"default"),(1040,530,"pelvis"),(1280,844,"live"),(1040,530,"fit"),(1040,530,"pair"),(1100,760,"scan"),(1210,800,"practice"),(1040,600,"guide"),(1240,830,"prayer")]
         for (w,h,tag) in tests {
             let guided=["practice","guide","prayer"].contains(tag)
             let height=h-Int(MirrorInterface.chromeHeight)-(guided ? 17:0)
@@ -128,10 +148,7 @@ import Vision
                 }
                 s.play()
             }
-            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:height,mipmapped:false)
-            d.storageMode = .shared
-            d.usage = [.renderTarget,.shaderRead]
-            let img=renderer.device.makeTexture(descriptor:d)!
+            if tag=="pelvis" {s.plate = .pelvis}
             if tag=="live" || tag=="fit" {
                 let path=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true).appendingPathComponent("laptop720b.jpg")
                 let image=CIImage(contentsOf:path)!
@@ -188,14 +205,7 @@ import Vision
                 s.plate = .radiant
                 s.calibrate()
             }
-            try renderer.render(s.exposure,to:img,wait:true)
-            var pixels=[UInt32](repeating:0,count:w*height)
-            pixels.withUnsafeMutableBytes { img.getBytes($0.baseAddress!,bytesPerRow:w*4,from:MTLRegionMake2D(0,0,w,height),mipmapLevel:0) }
-            let data=pixels.withUnsafeBytes{Data($0)}
-            let image=CGImage(width:w,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
-                             space:CGColorSpace(name:CGColorSpace.sRGB)!,
-                             bitmapInfo:[.byteOrder32Little,CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue)],
-                             provider:CGDataProvider(data:data as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+            let image=try render(renderer,s.exposure,w,height)
             let raw=out.appendingPathComponent("back-"+tag+".png")
             let dest=CGImageDestinationCreateWithURL(raw as CFURL,"public.png" as CFString,1,nil)!
             CGImageDestinationAddImage(dest,image,nil)

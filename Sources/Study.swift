@@ -9,6 +9,11 @@ struct StudyTarget: Identifiable {
     let focus: SIMD4<Float>
     let cues: [String]
     let initial: StudyOrbit
+    var stage: String? = nil
+    // The last two cues use a hand and foot to point to the entire body.
+    // Keep them distinct from reports about the thumb and toe themselves.
+    var key: String { stage == "Whole" ? "whole-" + id : id }
+    var title: String { stage == "Whole" ? "Whole body · " + name : name }
     static let tourCount = 24
 
     static func read(_ url: URL, indexCount: Int) throws -> [Self] {
@@ -51,7 +56,57 @@ struct StudyOrbit {
     var overview = false
 }
 
+enum StudyMode: String, CaseIterable {
+    case guided = "Realization++", tour = "Tour", pelvis = "Pelvis", library = "Atlas"
+}
+
+/// Resolve all references at load time, using exactly the geometry shown by
+/// the atlas. The extended practice has its own order, words and viewpoints.
+struct StudyPath {
+    let guided, tour, pelvis, atlas: [StudyTarget]
+
+    init(_ targets: [StudyTarget], route: URL) throws {
+        atlas = targets
+        tour = Array(targets.prefix(StudyTarget.tourCount))
+        let lookup = Dictionary(uniqueKeysWithValues:targets.map { ($0.id,$0) })
+        let lines = try String(contentsOf:route, encoding:.utf8).split(separator:"\n")
+        let bad = MirrorError("Invalid practice route.")
+        guard lines.first == "id\tstage\tlocate\tinhabit\tintegrate\tview", lines.count > 1 else { throw bad }
+        var seen = Set<String>()
+        let stops: [StudyTarget] = try lines.dropFirst().map { row in
+            let fields = row.split(separator:"\t", omittingEmptySubsequences:false).map(String.init)
+            guard fields.count == 6, fields.allSatisfy({ !$0.isEmpty }),
+                  let t = lookup[fields[0]], seen.insert(t.id).inserted,
+                  let angle = StudyOrbit.angles.first(where:{ $0.0 == fields[5] }) else { throw bad }
+            return StudyTarget(id:t.id,region:t.region,kind:t.kind,name:t.name,ranges:t.ranges,
+                               focus:t.focus,cues:Array(fields[2...4]),
+                               initial:StudyOrbit(yaw:angle.1,pitch:angle.2),stage:fields[1])
+        }
+        guided = stops
+        let hips = stops.filter { $0.stage == "Pelvis" }
+        let featured = Set(hips.map(\.id))
+        pelvis = hips + targets.filter { $0.region == "Pelvis" && !featured.contains($0.id) }
+        guard !pelvis.isEmpty else { throw bad }
+    }
+
+    subscript(_ mode: StudyMode) -> [StudyTarget] {
+        switch mode {
+        case .guided: guided
+        case .tour: tour
+        case .pelvis: pelvis
+        case .library: atlas
+        }
+    }
+
+    func resume(_ bookmark: StudyJournal.Bookmark?) -> (Int, Int) {
+        guard let bookmark, (0...2).contains(bookmark.cue),
+              let index = guided.firstIndex(where:{ $0.id == bookmark.id }) else { return (0,0) }
+        return (index,bookmark.cue)
+    }
+}
+
 final class StudyScene {
+    let path: StudyPath
     let targets: [StudyTarget]
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
@@ -66,6 +121,7 @@ final class StudyScene {
         indices = i
         skeleton = s
         targets = try StudyTarget.read(resources.appendingPathComponent("Focus.tsv"), indexCount:i.length/4)
+        path = try StudyPath(targets,route:resources.appendingPathComponent("Inhabit.tsv"))
         let library = try gpu.makeLibrary(URL: resources.appendingPathComponent("Mirror.metallib"))
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name:"studyProject")
@@ -109,13 +165,27 @@ final class StudyScene {
     }
 }
 
-#if os(macOS)
-private typealias StudyRepresentable = NSViewRepresentable
+#if MIRROR_LAYOUT_TEST
+// ImageRenderer cannot host an MTKView. The layout test draws the same mesh
+// offscreen, at the size proposed by SwiftUI.
+struct StudySurface: View {
+    let scene: StudyScene
+    let target: StudyTarget
+    let orbit: StudyOrbit
+    var body: some View {
+        GeometryReader { g in
+            Image(decorative:StudyChecks.preview(scene,target,orbit,g.size),scale:1).resizable()
+        }
+    }
+}
 #else
-private typealias StudyRepresentable = UIViewRepresentable
+#if os(macOS)
+typealias StudyRepresentable = NSViewRepresentable
+#else
+typealias StudyRepresentable = UIViewRepresentable
 #endif
 
-private struct StudySurface: StudyRepresentable {
+struct StudySurface: StudyRepresentable {
     let scene: StudyScene
     let target: StudyTarget
     let orbit: StudyOrbit
@@ -160,12 +230,14 @@ private struct StudySurface: StudyRepresentable {
     #endif
 }
 
-private let studyInk = Color(red:0.028,green:0.063,blue:0.081)
-private let studyCream = Color(red:0.968,green:0.946,blue:0.867)
-private let studyMint = Color(red:0.434,green:0.865,blue:0.797)
-private let studyGold = Color(red:1,green:0.79,blue:0.394)
+#endif
 
-private struct StudyButton: View {
+let studyInk = Color(red:0.028,green:0.063,blue:0.081)
+let studyCream = Color(red:0.968,green:0.946,blue:0.867)
+let studyMint = Color(red:0.434,green:0.865,blue:0.797)
+let studyGold = Color(red:1,green:0.79,blue:0.394)
+
+struct StudyButton: View {
     let symbol, title: String
     let selected: Bool
     let action: () -> Void
@@ -185,6 +257,7 @@ private struct StudyButton: View {
 private struct StudyLibrary: View {
     let targets: [StudyTarget]
     let selected: String
+    let journal: StudyJournal
     let select: (Int,Bool) -> Void
     @State private var search = ""
     @State private var region = ""
@@ -230,6 +303,7 @@ private struct StudyLibrary: View {
                                     Text("\(t.region)  ·  \(t.kind)").font(.caption).foregroundStyle(studyMint)
                                 }
                                 Spacer()
+                                if journal.last(t.key) != nil { StudyMark(journal:journal,id:t.key) }
                                 if selected == t.id { Image(systemName:"checkmark").foregroundStyle(studyGold) }
                             }.padding(.vertical,7).contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -250,12 +324,19 @@ struct StudyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     let renderer: Renderer
+    var startInPelvis = false
     @State private var scene: StudyScene?
     @State private var failure: String?
     @State private var targetIndex = 0
     @State private var step = 0
-    @State private var tour = true
+    @State private var mode = StudyMode.guided
     @State private var library = false
+    @State private var history = false
+    @State private var choosing = false
+    @State private var showMap: Bool?
+    @State private var journal = StudyJournal()
+    @State private var store: StudyStore?
+    @State private var unavailable = false
     @State private var playing = false
     @State private var voice = false
     @State private var reader = AVSpeechSynthesizer()
@@ -265,35 +346,34 @@ struct StudyView: View {
     private let stages = ["Locate","Inhabit","Integrate"]
     private let angles = StudyOrbit.angles
 
-    private func reset() {
-        if let scene { orbit = scene.targets[targetIndex].initial }
-        step = 0
-    }
-    private func go(_ index: Int, _ guided: Bool) {
+    private var position: String { "\(mode.rawValue)-\(targetIndex)-\(step)" }
+    private func pause() {
         playing = false
-        library = false
-        tour = guided
-        targetIndex = index
-        reset()
+        reader.stopSpeaking(at:.immediate)
     }
+
+    private func go(_ to: StudyMode, _ index: Int, _ cue: Int = 0) {
+        guard let scene, scene.path[to].indices.contains(index) else { return }
+        pause()
+        library = false
+        mode = to
+        targetIndex = index
+        step = cue
+        orbit = scene.path[to][index].initial
+    }
+
     private func advance(_ delta: Int) {
-        guard let scene else { return }
-        let count = tour ? StudyTarget.tourCount : scene.targets.count
-        let next = (targetIndex * 3) + step + delta
-        if next < 0 { return }
-        if next >= count * 3 {
-            playing = false
-            reader.stopSpeaking(at:.immediate)
-            return
-        }
-        if targetIndex != next/3 { orbit = scene.targets[next/3].initial }
+        guard let stops = scene?.path[mode] else { return }
+        let next = targetIndex * 3 + step + delta
+        guard (0..<(stops.count * 3)).contains(next) else { pause(); return }
+        if targetIndex != next/3 { orbit = stops[next/3].initial }
         targetIndex = next/3
         step = next%3
     }
 
     private func speak() {
         reader.stopSpeaking(at:.immediate)
-        guard voice, !library, let target = scene?.targets[targetIndex] else { return }
+        guard voice, !library, !choosing, !history, let target = scene?.path[mode][targetIndex] else { return }
         let prefix = step == 0 ? target.name + ". " : ""
         let line = AVSpeechUtterance(string:prefix+target.cues[step])
         line.voice = AVSpeechSynthesisVoice(language:"en-US")
@@ -301,10 +381,46 @@ struct StudyView: View {
         reader.speak(line)
     }
 
+    private func update(_ edit: (inout StudyJournal) -> Void) {
+        var updated = journal
+        edit(&updated)
+        guard updated != journal else { return }
+        do {
+            guard let store else { throw MirrorError("History unavailable.") }
+            try store.save(updated)
+            journal = updated
+        } catch {
+            pause()
+            store = nil
+            unavailable = true
+        }
+    }
+
+    private func load() {
+        guard scene == nil else { return }
+        do {
+            guard let dir = Bundle.main.resourceURL else { throw MirrorError("Study resources unavailable.") }
+            let loaded = try StudyScene(renderer,resources:dir)
+            do {
+                let local = try StudyStore.local()
+                journal = try local.load()
+                store = local
+            } catch {
+                // Never replace unreadable data with an empty journal.
+                unavailable = true
+            }
+            let (index,cue) = loaded.path.resume(journal.bookmark)
+            if startInPelvis { mode = .pelvis }
+            else { targetIndex = index; step = cue }
+            orbit = loaded.path[mode][targetIndex].initial
+            scene = loaded
+        } catch { failure = error.localizedDescription }
+    }
+
     var body: some View {
         Group {
             if let scene {
-                content(scene, scene.targets[targetIndex])
+                content(scene,scene.path[mode][targetIndex])
             } else if let failure {
                 VStack {
                     Text(failure)
@@ -315,23 +431,20 @@ struct StudyView: View {
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(studyInk.ignoresSafeArea()).foregroundStyle(studyCream)
         .preferredColorScheme(.dark).tint(studyMint)
-        .onAppear {
-            do {
-                guard let dir = Bundle.main.resourceURL else { throw MirrorError("Study resources unavailable.") }
-                if scene == nil {
-                    let loaded = try StudyScene(renderer, resources:dir)
-                    orbit = loaded.targets[targetIndex].initial
-                    scene = loaded
-                }
-            } catch { failure = error.localizedDescription }
+        .onAppear { load() }
+        .onDisappear { pause() }
+        .onChange(of:phase) { _,state in if state != .active { pause() } }
+        .onChange(of:position) { _,_ in
+            if mode == .guided, let site = scene?.path.guided[targetIndex], store != nil {
+                update { $0.bookmark = .init(id:site.id,cue:step) }
+            }
+            speak()
         }
-        .onDisappear { playing = false; reader.stopSpeaking(at:.immediate) }
-        .onChange(of:phase) { _,state in
-            if state != .active { playing = false; reader.stopSpeaking(at:.immediate) }
-        }
-        .onChange(of:targetIndex*3+step) { _,_ in speak() }
         .onChange(of:voice) { _,_ in speak() }
-        .task(id:playing ? targetIndex*3+step : -1) {
+        .alert("History unavailable",isPresented:$unavailable) {
+            Button("OK") {}
+        } message: { Text("Your previous entries are unchanged. You can continue without recording.") }
+        .task(id:playing ? position : "") {
             guard playing else { return }
             do {
                 try await Task.sleep(for:.seconds(step == 0 ? 12 : 18))
@@ -345,64 +458,121 @@ struct StudyView: View {
         #endif
     }
 
+    private func header(_ scene: StudyScene, _ t: StudyTarget, wide: Bool, mapped: Bool, narrow: Bool) -> some View {
+        HStack(spacing:0) {
+            StudyButton("list.bullet","Anatomy library") {
+                pause()
+                library = true
+            }.popover(isPresented:$library) {
+                StudyLibrary(targets:scene.targets,selected:t.id,journal:journal) { i,guided in
+                    if !wide { showMap = false }
+                    go(guided ? .tour : .library,i)
+                }
+                #if os(macOS)
+                    .frame(width:348,height:410)
+                #else
+                    .frame(idealWidth:340,idealHeight:515)
+                    .presentationDetents([.medium,.large])
+                #endif
+            }
+            Button {
+                pause()
+                choosing = true
+            } label: {
+                HStack(spacing:5) {
+                    Text(mode.rawValue).lineLimit(1).minimumScaleFactor(0.68)
+                    Image(systemName:"chevron.down").font(.caption2)
+                }.font(.subheadline.weight(.medium)).frame(minHeight:38)
+                    .padding(.horizontal,narrow ? 0:6).foregroundStyle(studyGold)
+            }.buttonStyle(.plain).accessibilityLabel("Practice, \(mode.rawValue)")
+            .popover(isPresented:$choosing) {
+                VStack(alignment:.leading,spacing:2) {
+                    ForEach(StudyMode.allCases,id:\.self) { choice in
+                        Button {
+                            choosing = false
+                            if !wide { showMap = false }
+                            let (i,cue) = scene.path.resume(journal.bookmark)
+                            if choice == .guided { go(.guided,i,cue) }
+                            else { go(choice,0) }
+                        } label: {
+                            HStack {
+                                Text(choice.rawValue)
+                                Spacer()
+                                if mode == choice { Image(systemName:"checkmark").foregroundStyle(studyMint) }
+                            }.frame(height:40).contentShape(Rectangle())
+                        }
+                    }
+                    Divider()
+                    Button {
+                        choosing = false
+                        go(mode,0)
+                        if !wide { showMap = false }
+                    } label: {
+                        Label("Restart",systemImage:"arrow.counterclockwise").frame(height:40)
+                    }
+                }.buttonStyle(.plain).frame(width:176).padding(.horizontal,18).padding(.vertical,8)
+                    .foregroundStyle(studyCream).background(studyInk).preferredColorScheme(.dark)
+                    .presentationCompactAdaptation(.popover)
+            }
+            if !narrow {
+                Text("\(targetIndex+1) / \(scene.path[mode].count)").font(.caption.monospacedDigit())
+                    .foregroundStyle(studyCream.opacity(0.78)).padding(.leading,9)
+            }
+            Spacer(minLength:1)
+            StudyButton("map","Practice map",selected:mapped) {
+                if !mapped { pause() }
+                showMap = !mapped
+            }
+            StudyButton("square.3.layers.3d","Isolate structure",selected:orbit.isolated) { orbit.isolated.toggle() }
+            StudyButton(voice ? "speaker.wave.2.fill":"speaker.slash","Narration",selected:voice) { voice.toggle() }
+            StudyButton("xmark","Close") { dismiss() }
+        }.padding(.horizontal,narrow ? 2 : 12)
+    }
+
     private func content(_ scene: StudyScene, _ t: StudyTarget) -> some View {
         GeometryReader { proxy in
-            let narrow = proxy.size.width < 680
-            let short = proxy.size.height < 440
+            let wide = proxy.size.width >= 840 && proxy.size.height >= 500
+            let mapped = showMap ?? wide
+            let narrow = proxy.size.width < 600
+            let compact = proxy.size.height < 570 || proxy.size.width - (mapped && wide ? 265 : 0) < 620
             VStack(spacing:0) {
-                HStack(spacing:2) {
-                    StudyButton("list.bullet","Anatomy library") {
-                        playing = false
-                        reader.stopSpeaking(at:.immediate)
-                        library = true
-                    }.popover(isPresented:$library) {
-                        StudyLibrary(targets:scene.targets,selected:t.id,select:go)
-                        #if os(macOS)
-                            .frame(width:348,height:410)
-                        #else
-                            .frame(idealWidth:340,idealHeight:515)
-                            .presentationDetents([.medium,.large])
-                        #endif
-                    }
-                    Button {
-                        go(0,true)
-                    } label: {
-                        HStack(spacing:6) {
-                            Text("Tour")
-                            if tour { Text("\(targetIndex+1) / 24").monospacedDigit() }
-                        }.font(.subheadline.weight(.medium)).foregroundStyle(tour ? studyGold:studyMint)
-                            .padding(.horizontal,8).frame(height:38)
-                    }.buttonStyle(.plain).accessibilityLabel("Restart tour")
-                    Spacer(minLength:0)
-                    StudyButton("square.3.layers.3d","Isolate structure",selected:orbit.isolated) { orbit.isolated.toggle() }
-                    StudyButton(voice ? "speaker.wave.2.fill":"speaker.slash","Narration",selected:voice) { voice.toggle() }
-                    StudyButton("xmark","Close") { dismiss() }
-                }.padding(.horizontal,narrow ? 3 : 12)
+                header(scene,t,wide:wide,mapped:mapped,narrow:narrow)
                 Divider()
-                if short {
-                    HStack(spacing:0) {
-                        stage(scene,t,compact:true)
-                        prompt(t,compact:true).frame(width:proxy.size.width * 0.44)
+                HStack(spacing:0) {
+                    if mapped {
+                        StudyMap(scene:scene, mode:mode, selected:t, journal:journal) { choice,index in
+                            if !wide { showMap = false }
+                            go(choice,index)
+                        }.frame(width:wide ? 265 : nil)
+                        if wide { Divider() }
                     }
-                } else {
-                    stage(scene,t,compact:narrow)
-                    Divider()
-                    prompt(t,compact:narrow)
+                    if !mapped || wide {
+                        if proxy.size.height < 435 {
+                            stage(scene,t,compact:true)
+                            prompt(t,compact:true).frame(width:proxy.size.width * 0.48)
+                        } else {
+                            VStack(spacing:0) {
+                                stage(scene,t,compact:compact,locatorVisible:!mapped)
+                                Divider()
+                                prompt(t,compact:compact)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    private func stage(_ scene: StudyScene,_ t: StudyTarget,compact: Bool) -> some View {
+    private func stage(_ scene: StudyScene,_ t: StudyTarget,compact: Bool,locatorVisible:Bool = true) -> some View {
         VStack(spacing:0) {
-            Text("\(t.region)   /   \(t.kind)".uppercased()).font(.caption.monospaced()).tracking(2)
+            Text("\(t.stage ?? t.region)   /   \(t.kind)".uppercased()).font(.caption.monospaced()).tracking(2)
                 .foregroundStyle(studyMint).padding(.top,compact ? 6:16)
             Text(t.name).font(.system(size:compact ? 20:29,weight:.medium,design:.serif))
                 .multilineTextAlignment(.center).lineLimit(compact ? 3 : 2).minimumScaleFactor(0.7)
                 .padding(.horizontal,10).padding(.vertical,3)
             GeometryReader { g in
                 let locator = min(g.size.height*0.72, g.size.width * (compact ? 0.35 : 0.37))
-                let side = max(0,locator*0.25)
+                let side = locatorVisible ? max(0,locator*0.25) : 0
                 let delta = Float(0.008)
                 let phaseZoom: Float = [0.76,1.0,0.46][step]
                 let live = StudyOrbit(yaw:orbit.yaw+delta*Float(drag.width),
@@ -413,13 +583,15 @@ struct StudyView: View {
                         .frame(width:max(1,g.size.width-side*2),height:max(1,g.size.height))
                         .padding(.leading,side*2)
                         .accessibilityLabel("\(t.name), magnified")
-                    StudySurface(scene:scene,target:t,orbit:StudyOrbit(overview:true))
-                        .frame(width:side*2,height:locator)
-                        .overlay {
-                            Circle().stroke(studyGold,lineWidth:1.8).frame(width:14,height:14)
-                                .offset(x:-CGFloat(t.focus.x)*locator*0.47/900,
-                                        y:CGFloat(775-t.focus.z)*locator*0.47/900)
-                        }.accessibilityLabel("Location on the body, front view")
+                    if locatorVisible {
+                        StudySurface(scene:scene,target:t,orbit:StudyOrbit(overview:true))
+                            .frame(width:side*2,height:locator)
+                            .overlay {
+                                Circle().stroke(studyGold,lineWidth:1.8).frame(width:14,height:14)
+                                    .offset(x:-CGFloat(t.focus.x)*locator*0.47/900,
+                                            y:CGFloat(775-t.focus.z)*locator*0.47/900)
+                            }.accessibilityLabel("Location on the body, front view")
+                    }
                     if t.kind == "Joint" {
                         Image(systemName:"scope").font(.system(size:26,weight:.light)).foregroundStyle(studyMint)
                             .position(x:g.size.width/2+side,y:g.size.height/2).accessibilityHidden(true)
@@ -467,8 +639,8 @@ struct StudyView: View {
         orbit.zoom = 1
     }
     private func prompt(_ t: StudyTarget,compact: Bool) -> some View {
-        let atEnd = step == 2 && targetIndex+1 == (tour ? StudyTarget.tourCount : scene?.targets.count)
-        return VStack(spacing:6) {
+        let atEnd = step == 2 && targetIndex+1 == scene?.path[mode].count
+        return VStack(spacing:compact ? 1 : 5) {
             HStack(spacing:14) {
                 ForEach(stages.indices,id:\.self) { i in
                     Button(stages[i]) { step = i }.buttonStyle(.plain)
@@ -483,21 +655,52 @@ struct StudyView: View {
             Text(t.cues[step])
                 .font(.system(size:compact ? 18:22,design:.serif)).lineSpacing(3)
                 .minimumScaleFactor(0.75).multilineTextAlignment(.center)
-                .frame(maxWidth:710,minHeight:compact ? 88:68)
+                .frame(maxWidth:710,minHeight:compact ? 68:76)
                 .padding(.horizontal,compact ? 13:24)
+            StudyCheckIn(target:t,journal:journal,compact:compact,writable:store != nil,record:{ feeling in
+                pause()
+                update { $0.record(feeling,at:t.key) }
+            },history:{
+                pause()
+                history = true
+            })
+            .popover(isPresented:$history) {
+                StudyHistory(target:t,journal:journal,writable:store != nil,undo:{ update { $0.undo(at:t.key) } },
+                             forget:{ update { $0.forget(t.key) } },erase:{ update { $0 = StudyJournal() } })
+                #if os(macOS)
+                    .frame(width:365,height:414)
+                #else
+                    .frame(idealWidth:360,idealHeight:520)
+                    .presentationDetents([.medium,.large])
+                #endif
+            }
             HStack(spacing:26) {
                 StudyButton("backward.end.fill","Previous cue") { advance(-1) }
                     .keyboardShortcut(.leftArrow,modifiers:[]).disabled(targetIndex == 0 && step == 0)
                 StudyButton(playing ? "pause.fill":atEnd ? "arrow.counterclockwise":"play.fill",
                             playing ? "Pause":"Play",selected:true) {
-                    if atEnd && !playing { go(0,tour) }
+                    if atEnd && !playing { go(mode,0) }
                     playing.toggle()
                     if playing { speak() } else { reader.stopSpeaking(at:.immediate) }
                 }.keyboardShortcut(.space,modifiers:[])
                 StudyButton("forward.end.fill","Next cue") { advance(1) }
                     .keyboardShortcut(.rightArrow,modifiers:[]).disabled(atEnd)
             }
-        }.padding(.vertical,compact ? 6:12).frame(maxWidth:.infinity)
+        }.padding(.vertical,compact ? 2:8).frame(maxWidth:.infinity)
             .background(studyCream.opacity(0.035))
     }
 }
+
+#if MIRROR_LAYOUT_TEST
+extension StudyView {
+    init(renderer:Renderer,preview:StudyScene,store:StudyStore,journal:StudyJournal,mode:StudyMode,index:Int) {
+        self.renderer = renderer
+        _scene = State(initialValue:preview)
+        _mode = State(initialValue:mode)
+        _targetIndex = State(initialValue:index)
+        _journal = State(initialValue:journal)
+        _store = State(initialValue:store)
+        _orbit = State(initialValue:preview.path[mode][index].initial)
+    }
+}
+#endif

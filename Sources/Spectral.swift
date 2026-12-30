@@ -2,12 +2,32 @@ import Foundation
 import simd
 
 extension Rig {
-    mutating func materials(_ p:Plate) {
+    mutating func materials(_ p:Plate,pelvicLayer:PelvicLayer = .whole) {
         let ivory=V4(0.99,0.93,0.82,1),coral=V4(1,0.32,0.20,1)
         let teal=V4(0.29,0.86,0.82,1),gold=V4(1,0.72,0.29,1)
         let lamp=p == .radiant, anatomy=p == .whole || lamp
         func dye(_ ids:[Int],_ color:V4,_ alpha:Float) {
             for i in ids where transforms[i].active {transforms[i].ink=V4(color.x,color.y,color.z,alpha)}
+        }
+        if p == .pelvis {
+            // A layer can change without a new frame. Keep the fitted bones
+            // and only replace the material assignments on the display copy.
+            for i in transforms.indices {transforms[i].ink = .zero}
+            switch pelvicLayer {
+            case .whole, .bones, .muscle:
+                let bones:Float = pelvicLayer == .bones ? 1:pelvicLayer == .whole ? 0.85:0.24
+                dye([16,17,125,126,127,128,129,130],ivory,bones)
+                if pelvicLayer != .bones {
+                    dye([149,150],V4(1,0.45,0.33,1),pelvicLayer == .muscle ? 0.98:0.48)
+                    dye([159],gold,0.93)
+                }
+                if pelvicLayer == .whole {dye([162],teal,0.76)}
+            case .floor, .bladder:
+                dye([130],ivory,0.25)
+                if pelvicLayer == .floor {dye([159],gold,1)}
+                else {dye([162],teal,1)}
+            }
+            return
         }
         if p == .back {
             let orange=V4(1,0.465,0.245,1)

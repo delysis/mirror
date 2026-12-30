@@ -2,6 +2,14 @@
 
 Apple silicon  ·  macOS 14 or later  ·  Metal
 
+## With the camera off
+
+Drag across the atlas to turn it, or vertically to tilt it. At a width of at least 1.6 times the canvas height, Mirror starts with front and back together. Both views follow the same controls. The split icon toggles the second view. Select an angle to jump to it, pinch to zoom, and switch the orbit icon to the hand to drag a detail into the center. Press **R** to reset the view.
+
+Press **Y** to frame the pelvis. Compare **Whole**, **Bones** and **Muscle** without changing the angle. **Floor** opens from below. **Bladder** uses a closer crop. In a live single-person view Mirror can center on a tracked hip. A group keeps the full frame.
+
+Choose **Study** or press **I**. From Pelvis this opens 38 local targets, beginning with both sockets. From other views it resumes [Realization++](study.md#your-practice-map). Choose the current route name to change paths or restart. Camera Tech remains available separately under **Practice**.
+
 ## The mirror
 
 Camera starts the live mirror. Your left stays on the left. Start looking
@@ -335,6 +343,8 @@ https://doi.org/10.1016/j.gmod.2011.05.003
 ## Controls
 
 ```text
+I       Study and practice map
+Y       Pelvis
 T       Camera Tech
 N       Narration during practice
 L       Heart direction and depth
@@ -405,7 +415,7 @@ mesh inventory and optional Rust rebuild from the original surface data.
 The first command checks the score audio and uses synthetic frames,
 saved landmark coordinates and a mock camera session. Python 3 prepares the camera lifecycle test.
 The second adds three checksum-verified public MediaPipe images and
-derived crops, exercises Vision and Metal, and renders all ten views and
+derived crops, exercises Vision and Metal, and renders all eleven views and
 the SwiftUI layouts to build/tests. The camera stays off for both suites.
 Articulation.swift checks the masked laptop crop and the side-looking
 lunge, including jaw, ear, nose, cervical alignment, hip and thigh.

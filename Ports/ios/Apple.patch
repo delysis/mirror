@@ -174,36 +174,7 @@
  import MetalKit
  import SwiftUI
 
-@@ -48,6 +50,9 @@
-     var look:Look = .glass
-     var guides = false
-     var idle = true
-+    var atlasYaw:Float = 0
-+    var atlasZoom:Float = 1
-+    var atlasCenter:Float = 0
-     var opacity: Float = 0.92
-     var light: Float = 0.83
-     var density: Float = 2
-@@ -163,7 +168,8 @@
-         let height: Float = plate == .back ? 1010 : plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
-         var k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
-         let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
--        var origin=size*0.5 - V2(0,(1315-center)*k)
-+        k *= atlasZoom
-+        var origin=size*0.5 - V2(0,(1315-center)*k-atlasCenter*size.y)
-         if plate == .radiant && illumination.cameraTech {
-             // Frame the camera-free score once, with room for both outer
-             // rays. Keep the feet anchored, even on very wide displays.
-@@ -176,7 +182,7 @@
-             }
-         }
-         let p=Projection(origin:origin,right:V2(k,0),down:V2(0,k))
--        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
-+        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true,yaw:atlasYaw),size)
-     }
- }
-
-@@ -309,7 +315,11 @@
+@@ -309,7 +311,11 @@
          d.usage=[.renderTarget,.shaderRead]
          let targets=Self.passes.compactMap{ _ in device.makeTexture(descriptor:d)}
          d.pixelFormat = .depth32Float
@@ -215,7 +186,7 @@
          d.usage = [.renderTarget]
          let small=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r16Float,width:(width+3)/4,height:(height+3)/4,mipmapped:true)
          small.storageMode = .private
-@@ -480,6 +490,7 @@
+@@ -480,6 +486,7 @@
      }
  }
 
@@ -223,7 +194,7 @@
  struct MirrorSurface: NSViewRepresentable {
      let renderer:Renderer
      let exposure:Exposure
-@@ -521,6 +532,7 @@
+@@ -521,6 +528,7 @@
      }
  }
 

@@ -64,6 +64,13 @@ struct Exposure {
     var showLevel=false
     var showRock=false
     var others:[Rig]=[]
+    var pelvicLayer:PelvicLayer = .whole
+    // Camera-independent view controls. Offsets are fractions of this pane.
+    var atlasYaw:Float = 0
+    var atlasPitch:Float = 0
+    var atlasZoom:Float = 1
+    var atlasCenter:Float = 0
+    var atlasHorizontal:Float = 0
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -75,12 +82,12 @@ struct Exposure {
         }
         func fit(_ obs:V2?,_ at:V2) {if let obs {line(obs,at,1)}}
         let last=plate == .head ? 7:24
-        for i in 0..<last where b[106+i].active {
+        for i in (plate == .pelvis ? 19:0)..<last where b[106+i].active {
             let joint=Rig.discs[i],next=Rig.discs[i+1],m=b[106+i]
             line(rig.pixel(m,joint.x,joint.z,y:joint.y),rig.pixel(m,next.x,next.z,y:next.y),0)
         }
         if let f=frame {
-            if let face=f.face,b[1].active,plate.showsLimbs || plate == .head {
+            if plate != .pelvis,let face=f.face,b[1].active,plate.showsLimbs || plate == .head {
                 fit(face.leftEye,rig.pixel(b[1],29.76,1517.74,y:-161.16))
                 fit(face.rightEye,rig.pixel(b[1],-31.08,1517.74,y:-161.16))
                 fit(face.anchors?.nose,rig.pixel(b[1],-0.66,1487.74,y:-200.16))
@@ -116,7 +123,7 @@ struct Exposure {
                 for i in 0...1 {
                     let name=i==0 ? "right_":"left_"
                     let side:Float=i==0 ? -1:1
-                    fit(map.joint(name+"shoulder"),rig.guides[i])
+                    if plate != .pelvis {fit(map.joint(name+"shoulder"),rig.guides[i])}
                     if plate == .back {
                         let collar=b[26+i],blade=b[28+i]
                         let sc=Rig.sternoclavicular[i],ac=Rig.acromioclavicular[i]
@@ -127,6 +134,7 @@ struct Exposure {
                         line(medial,medial,2);line(tip,tip,2)
                     }
                     fit(map.joint(name+"hip"),rig.pixel(b[130],87*side,811,y:-80))
+                    if plate == .pelvis {continue}
                     if b[16+i].active {fit(map.joint(name+"knee"),rig.pixel(b[16+i],73*side,374,y:-82))}
                     if b[18+i].active {fit(map.joint(name+"ankle"),rig.pixel(b[18+i],74*side,-3,y:-74))}
                 }
@@ -147,6 +155,15 @@ struct Exposure {
         if !others.isEmpty || frame?.crowd.isEmpty==false {
             return Framing(view:size,source:src,focus:nil,headroom:scanning ? 0:headroom(size))
         }
+        // Do not zoom into a pelvis extrapolated from shoulders alone.
+        if !scanning,plate == .pelvis,let rig,let frame,rig.transforms[130].active {
+            let map=PoseMap(frameSize:src,joints:frame.joints)
+            if map.joint("left_hip") != nil || map.joint("right_hip") != nil {
+                let center=rig.transforms[130].camera(CameraPoint(0,-77,pelvicLayer.center),rig.scale)
+                let span=pelvicLayer.height*rig.scale*rig.lensGain(center.z)
+                return Framing(view:size,source:src,focus:rig.projected(center),portrait:max(36,span*0.81))
+            }
+        }
         if !scanning,plate == .head,let rig,rig.transforms[1].active {
             // Include the depth component, so nodding cannot shrink the
             // inferred skull and make the close-up zoom in on an open jaw.
@@ -162,13 +179,24 @@ struct Exposure {
     }
 
     func setup(_ size: V2) -> (Rig?, V2) {
-        if let f = frame {return (rig,V2(Float(f.width),Float(f.height)))}
+        if let f=frame {
+            var model=rig
+            if plate == .pelvis && pelvicLayer != .whole {model?.materials(.pelvis,pelvicLayer:pelvicLayer)}
+            return (model,V2(Float(f.width),Float(f.height)))
+        }
         if !idle {return (nil,size)}
-        let full=plate.showsLimbs && (plate != .radiant || illumination.guided)
-        let height: Float = plate == .back ? 1010 : plate == .head ? 332 : plate == .heart ? 489 : plate == .radiant && !full ? 1040 : full ? 1850 : 810
-        var k=min(size.y/height,size.x/(plate == .head ? 260:full ? 810:490))
-        let center: Float = plate == .back ? 1176 : plate == .head ? 1501 : plate == .heart ? 1209 : plate == .radiant && !full ? 1180 : full ? 774 : 1090
-        var origin=size*0.5 - V2(0,(1315-center)*k)
+        let height:Float,width:Float,center:Float
+        switch plate {
+        case .pelvis: (height,width,center)=(pelvicLayer.height,pelvicLayer.height,pelvicLayer.center)
+        case .back: (height,width,center)=(1010,490,1176)
+        case .head: (height,width,center)=(332,260,1501)
+        case .heart: (height,width,center)=(489,490,1209)
+        case .radiant where !illumination.guided: (height,width,center)=(1040,490,1180)
+        case .whole,.muscle,.radiant,.bones: (height,width,center)=(1850,810,774)
+        case .torso,.breath,.viscera: (height,width,center)=(810,490,1090)
+        }
+        var k=min(size.y/height,size.x/width)*atlasZoom
+        var origin=size*(V2(0.5,0.5)+V2(-atlasHorizontal,atlasCenter)) - V2(0,(1315-center)*k)
         if plate == .radiant && illumination.cameraTech {
             // Frame the camera-free score once, with room for both outer
             // rays. Keep the feet anchored, even on very wide displays.
@@ -181,7 +209,17 @@ struct Exposure {
             }
         }
         let p=Projection(origin:origin,right:V2(k,0),down:V2(0,k))
-        return (Rig(p,map:nil,trim:Trim(),plate:plate,idle:true),size)
+        // Use one rigid frame, including depth and normals, for every surface
+        // in the atlas. Tilt around the selected area's center, not the feet.
+        let pivot=p.at(0,center)
+        let basis=atlasPitch == 0 ? Bone.trunk(p,yaw:atlasYaw) :
+            Bone.basis(Bone.rotation(0,atlasYaw,atlasPitch),CameraPoint(repeating:k),
+                       pivot:CameraPoint(0,-77,center),target:CameraPoint(pivot.x,pivot.y,0),scale:k)
+        var atlas=Rig(scale:k)
+        atlas.transforms=Array(repeating:basis,count:Rig.count)
+        atlas.guides=[basis.point(-160,1315),basis.point(160,1315),basis.point(0,1315),basis.point(0,812)]
+        atlas.materials(plate,pelvicLayer:pelvicLayer)
+        return (atlas,size)
     }
 }
 
@@ -363,7 +401,12 @@ final class Renderer {
         // The composite can encounter any participant in any of its five
         // layers. Keep the whole frame's transforms alive in one buffer.
         var rigs=[rig]
-        if e.frame != nil {rigs.append(contentsOf:e.others.prefix(4).map { Optional($0) })}
+        if e.frame != nil {
+            for var guest in e.others.prefix(4) {
+                if e.plate == .pelvis && e.pelvicLayer != .whole {guest.materials(.pelvis,pelvicLayer:e.pelvicLayer)}
+                rigs.append(guest)
+            }
+        }
         let bones=rigs.flatMap { $0?.transforms ?? Array(repeating:Bone(),count:Rig.count) }
         guard let emission,let constants=bones.withUnsafeBytes({device.makeBuffer(bytes:$0.baseAddress!,length:$0.count,options:.storageModeShared)}) else {throw MirrorError("Pose buffer unavailable.")}
         let light=e.illumination
@@ -396,7 +439,7 @@ final class Renderer {
             let lens=CrownLens(rig,layout,light)
             var u=Uniforms(dims:V4(size.x,size.y,src.x,src.y),fit:V4(layout.offset.x,layout.offset.y,layout.k,slice != nil ? -1:radiant ? light.pulse:0),
                            controls:V4(e.opacity,e.light,0,e.density),shoulders:.zero,midline:.zero,
-                           modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones ? 1:0,e.plate == .radiant ? 1:0),
+                           modes:V4(Float(e.look.rawValue),rig?.scale ?? 1,e.spectrum && e.plate != .bones && !(e.plate == .pelvis && e.pelvicLayer == .bones) ? 1:0,e.plate == .radiant ? 1:0),
                            leftArm:rig?.arms[0] ?? .zero,rightArm:rig?.arms[1] ?? .zero,
                            lamp:lamp,beam:ray,
                            field:V4(light.opposite,light.lens,light.surround,CrownLens.halfAngle),

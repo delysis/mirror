@@ -543,11 +543,139 @@ private struct StandingBar:View {
     }
 }
 
+/// A view onto the reference mesh. It never changes registration or scan state.
+private struct AtlasCamera {
+    var angle=StudyOrbit()
+    var offset=V2.zero
+    var panning=false
+
+    func translated(_ delta:CGSize, in size:CGSize)->Self {
+        var copy=self
+        let w=max(1,Float(size.width)),h=max(1,Float(size.height))
+        if panning {
+            let pan=offset+V2(Float(delta.width)/w,Float(delta.height)/h)
+            let bound=0.48*angle.zoom
+            copy.offset=V2(clipped(pan.x,-bound,bound),clipped(pan.y,-bound,bound))
+        } else {
+            let k=Float.pi/min(w,h)
+            copy.angle.yaw=(angle.yaw+k*Float(delta.width)).remainder(dividingBy:2 * .pi)
+            copy.angle.pitch=clipped(angle.pitch+k*Float(delta.height),-.pi/2,.pi/2)
+        }
+        return copy
+    }
+
+    func zoomed(_ factor:Float)->Self {
+        var copy=self
+        copy.angle.zoom=clipped(angle.zoom*factor,0.5,6)
+        copy.offset *= copy.angle.zoom/angle.zoom
+        return copy
+    }
+
+    func apply(to e:inout Exposure,opposite:Bool) {
+        // The tracker uses subject yaw. Study uses the viewer's azimuth.
+        e.atlasYaw=(opposite ? .pi:0)-angle.yaw
+        e.atlasPitch=opposite ? -angle.pitch:angle.pitch
+        e.atlasZoom=angle.zoom
+        e.atlasHorizontal=offset.x
+        e.atlasCenter=offset.y
+    }
+}
+
+private struct AtlasPane:View {
+    let renderer:Renderer
+    @ObservedObject var s:Session
+    @Binding var camera:AtlasCamera
+    @Binding var split:Bool?
+    let layer:PelvicLayer
+    let quiet:Bool
+    @GestureState private var drag=CGSize.zero
+    @GestureState private var zoom:CGFloat=1
+
+    private func view(_ pose:AtlasCamera,_ opposite:Bool)->Exposure {
+        var exposure=s.exposure
+        exposure.pelvicLayer=layer
+        pose.apply(to:&exposure,opposite:opposite)
+        return exposure
+    }
+
+    @ViewBuilder private func image(_ exposure:Exposure,in size:CGSize)->some View {
+        #if MIRROR_LAYOUT_TEST
+        Image(nsImage:LayoutChecks.atlas(renderer,exposure,in:size)).resizable()
+        #else
+        MirrorSurface(renderer:renderer,exposure:exposure) {s.error=$0}
+        #endif
+    }
+
+    private func controls(_ paired:Bool)->some View {
+        HStack(spacing:4) {
+            Tool("square.split.2x1","Opposite views",active:paired) {split = !paired}
+            Tool(camera.panning ? "hand.raised.fill":"rotate.3d",
+                 camera.panning ? "Drag to pan • Switch to orbit":"Drag to orbit • Switch to pan",
+                 active:camera.panning) {camera.panning.toggle()}
+            Divider().frame(height:16).padding(.horizontal,4)
+            ForEach(StudyOrbit.angles.indices,id:\.self) { i in
+                let (name,yaw,pitch)=StudyOrbit.angles[i]
+                let selected=abs((camera.angle.yaw-yaw).remainder(dividingBy:2 * .pi))<0.01 &&
+                    abs(camera.angle.pitch-pitch)<0.01
+                Button {
+                    camera.angle.yaw=yaw
+                    camera.angle.pitch=pitch
+                } label: {
+                    Text(name).font(.system(size:12,weight:.medium))
+                        .padding(.horizontal,8).frame(height:28)
+                }.buttonStyle(ToolStyle(active:selected))
+                .help("View from \(name.lowercased()) • Left and right belong to the body")
+            }
+            Divider().frame(height:16).padding(.horizontal,4)
+            Tool("minus.magnifyingglass","Zoom out • −") {camera=camera.zoomed(1/1.25)}
+                .disabled(camera.angle.zoom<=0.5)
+            Tool("plus.magnifyingglass","Zoom in • +") {camera=camera.zoomed(1.25)}
+                .disabled(camera.angle.zoom>=6)
+        }.padding(4).background(midnight,in:RoundedRectangle(cornerRadius:12))
+        .overlay {RoundedRectangle(cornerRadius:12).stroke(seam)}
+    }
+
+    var body:some View {
+        GeometryReader { g in
+            let paired=split ?? (g.size.width>=g.size.height*1.6)
+            let size=CGSize(width:g.size.width/(paired ? 2:1),height:max(1,g.size.height-(quiet ? 0:48)))
+            let pose=camera.translated(drag,in:size).zoomed(Float(zoom))
+            VStack(spacing:0) {
+                HStack(spacing:0) {
+                    image(view(pose,false),in:size).frame(width:size.width,height:size.height)
+                    if paired {
+                        image(view(pose,true),in:size).frame(width:size.width,height:size.height)
+                    }
+                }
+                .overlay {if paired {seam.frame(width:1)}}
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:2)
+                    .updating($drag) { value,d,_ in d=value.translation }
+                    .onEnded {camera=camera.translated($0.translation,in:size)})
+                .simultaneousGesture(MagnifyGesture()
+                    .updating($zoom) { value,z,_ in z=value.magnification }
+                    .onEnded {camera=camera.zoomed(Float($0.magnification))})
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel(s.plate.detailed)
+                .accessibilityHint(camera.panning ? "Drag to move the body. Pinch to zoom." :
+                    "Drag to rotate the body. Pinch to zoom.")
+                if !quiet {controls(paired).frame(height:48)}
+            }
+        }.clipped()
+    }
+}
+
 private struct CameraPane:View {
     let renderer:Renderer
     @ObservedObject var stream:Session
     @ObservedObject var controls:Session
     let quiet:Bool
+    let pelvicLayer:PelvicLayer
+    private var exposure:Exposure {
+        var e=stream.exposure(using:controls)
+        e.pelvicLayer=pelvicLayer
+        return e
+    }
     private var isPhone:Bool {stream !== controls}
     private var retry:Bool {isPhone && controls.room==nil && !stream.running && controls.state == .live}
     @ViewBuilder private var image:some View {
@@ -557,7 +685,7 @@ private struct CameraPane:View {
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         } else {Color.black}
         #else
-        MirrorSurface(renderer:renderer,exposure:stream.exposure(using:controls)) { message in
+        MirrorSurface(renderer:renderer,exposure:exposure) { message in
             stream.stop()
             controls.error=message
         }
@@ -660,6 +788,34 @@ struct MirrorInterface:View {
     @State private var glow=false
     @State private var sensors=false
     @State private var studying=false
+    @State private var atlas=AtlasCamera()
+    @State private var split:Bool?
+    @State private var pelvicLayer:PelvicLayer = .whole
+    private var exploring:Bool {!s.running && s.practice==nil}
+    private func resetAtlas() {
+        atlas=AtlasCamera()
+        if s.plate == .pelvis && pelvicLayer == .floor {atlas.angle.pitch = -.pi/2}
+    }
+    private var pelvicLayers:some View {
+        HStack(spacing:2) {
+            ForEach(PelvicLayer.allCases,id:\.self) { layer in
+                Button {
+                    // Keep the view fixed across layers at the same scale.
+                    let reframe=pelvicLayer.height != layer.height
+                    pelvicLayer=layer
+                    s.visible=true
+                    if reframe {resetAtlas()}
+                } label: {
+                    Text(layer.rawValue).font(.system(size:12,weight:.medium))
+                        .padding(.horizontal,10).frame(height:28)
+                }
+                .buttonStyle(ToolStyle(active:pelvicLayer==layer,tint:brass))
+                .help(layer == .floor ? "Pelvic floor":"Pelvis • "+layer.rawValue)
+            }
+        }
+        .padding(4).background(midnight.opacity(0.92),in:RoundedRectangle(cornerRadius:12))
+        .overlay {RoundedRectangle(cornerRadius:12).stroke(seam)}
+    }
     private var practiceTools:some View {
         HStack(spacing:2) {
             RadianceDial(s:s)
@@ -689,12 +845,20 @@ struct MirrorInterface:View {
             }.help(s.statusHelp)
             Tool("info.circle","Anatomy and narration credits") {source.toggle()}
                 .popover(isPresented:$source,arrowEdge:.bottom) {credits}
-            Tool("book.closed","Study • Anatomy and guided attention • I") {
+            Button {
                 if let p=s.practice,!p.paused {s.play()}
                 if s.running {s.stop()}
                 studying=true
-            }.keyboardShortcut("i",modifiers:[])
-             .sheet(isPresented:$studying) { StudyView(renderer:renderer).frame(minWidth:695,idealWidth:900,minHeight:465,idealHeight:625) }
+            } label: {
+                HStack(spacing:5) {
+                    Image(systemName:"book.closed")
+                    if exploring { Text("Study").font(.system(size:12,weight:.medium)) }
+                }.padding(.horizontal,7).frame(minWidth:30,minHeight:24)
+            }.buttonStyle(ToolStyle(active:studying))
+             .help("Study • Realization++, anatomy and practice history • I")
+             .accessibilityLabel("Study")
+             .keyboardShortcut("i",modifiers:[])
+             .sheet(isPresented:$studying) { StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis).frame(minWidth:695,idealWidth:900,minHeight:465,idealHeight:625) }
             Spacer(minLength:12)
             if s.state == .denied {
                 Tool("gearshape","Camera privacy settings"){s.cameraSettings()}
@@ -807,37 +971,44 @@ struct MirrorInterface:View {
     }
 
     private var footer:some View {
-        HStack(spacing:5) {
+        HStack(spacing:3) {
             ForEach(Array(Plate.allCases.enumerated()),id:\.offset) { i,plate in
+                let shortcut=plate == .pelvis ? "y":String((i+1)%10)
                 Button {s.plate=plate;s.visible=true} label: {
                     HStack(spacing:5) {
                         if plate == .radiant {Image(systemName:"sun.max.fill").foregroundStyle(Color(red:1,green:0.77,blue:0.39))}
                         Text(plate.rawValue)
                     }.font(.system(size:12.5,weight:.medium))
-                        .lineLimit(1).fixedSize().padding(.horizontal,7).frame(height:32)
+                        .lineLimit(1).fixedSize().padding(.horizontal,5).frame(height:32)
                 }
                 .buttonStyle(ToolStyle(active:plate==s.plate))
-                .help("\(plate.detailed) • \((i+1)%10)")
-                .keyboardShortcut(KeyEquivalent(Character(String((i+1)%10))),modifiers:[])
+                .help("\(plate.detailed) • \(shortcut.uppercased())")
+                .keyboardShortcut(KeyEquivalent(Character(shortcut)),modifiers:[])
             }
             Spacer(minLength:8)
-            Button {
-                s.look=Look(rawValue:(s.look.rawValue+1)%Look.allCases.count) ?? .glass
-            } label: {
-                Label(s.look.label,systemImage:s.look.symbol)
-                    .font(.system(size:12,weight:.medium)).frame(width:76,height:32)
-            }.buttonStyle(ToolStyle(active:true)).disabled(!s.hasFrame)
-                .help("Glass, Room, Cast • B").keyboardShortcut("b",modifiers:[])
+            if !exploring {
+                Button {
+                    s.look=Look(rawValue:(s.look.rawValue+1)%Look.allCases.count) ?? .glass
+                } label: {
+                    Label(s.look.label,systemImage:s.look.symbol)
+                        .font(.system(size:12,weight:.medium)).frame(width:76,height:32)
+                }.buttonStyle(ToolStyle(active:true)).disabled(!s.hasFrame)
+                    .help("Glass, Room, Cast • B").keyboardShortcut("b",modifiers:[])
+            }
             Tool("circle.hexagongrid.fill","Spectrum • S",active:s.spectrum){s.spectrum.toggle()}
                 .keyboardShortcut("s",modifiers:[])
-            Tool(s.focus == nil ? "plus.magnifyingglass":"minus.magnifyingglass","Close-up • Z",active:s.focus != nil){s.magnify()}
-                .keyboardShortcut("z",modifiers:[]).disabled(!s.hasFrame || s.plate == .head || s.progress != nil)
+            if !exploring {
+                Tool(s.focus == nil ? "plus.magnifyingglass":"minus.magnifyingglass","Close-up • Z",active:s.focus != nil){s.magnify()}
+                    .keyboardShortcut("z",modifiers:[]).disabled(!s.hasFrame || s.plate == .head || s.plate == .pelvis || s.progress != nil)
+            }
             Tool(s.visible ? "eye":"eye.slash","Toggle anatomy • V",active:!s.visible){s.visible.toggle()}
                 .keyboardShortcut("v",modifiers:[])
             Slider(value:$s.opacity,in:0...1,onEditingChanged:{if $0 {s.visible=true}})
                 .frame(minWidth:72,idealWidth:102,maxWidth:150)
                 .accessibilityLabel("Anatomy opacity").help("Anatomy opacity").tint(patina).controlSize(.small)
-            Tool("arrow.counterclockwise","Reset registration • R"){s.reset()}
+            Tool("arrow.counterclockwise",exploring ? "Reset view • R":"Reset registration • R") {
+                if exploring {resetAtlas()} else {s.reset()}
+            }
                 .keyboardShortcut("r",modifiers:[]).padding(.leading,6)
             Tool("viewfinder","Hide controls • H",active:quiet){quiet=true}
                 .keyboardShortcut("h",modifiers:[])
@@ -846,11 +1017,18 @@ struct MirrorInterface:View {
     }
 
     private var surface:some View {
-        HStack(spacing:0) {
-            CameraPane(renderer:renderer,stream:s,controls:s,quiet:quiet)
-            if let phone=s.phone,s.running {
-                seam.frame(width:1)
-                CameraPane(renderer:renderer,stream:phone,controls:s,quiet:quiet)
+        VStack(spacing:0) {
+            if s.plate == .pelvis && !quiet {pelvicLayers.frame(height:46)}
+            if exploring {
+                AtlasPane(renderer:renderer,s:s,camera:$atlas,split:$split,layer:pelvicLayer,quiet:quiet)
+            } else {
+                HStack(spacing:0) {
+                    CameraPane(renderer:renderer,stream:s,controls:s,quiet:quiet,pelvicLayer:pelvicLayer)
+                    if let phone=s.phone,s.running {
+                        seam.frame(width:1)
+                        CameraPane(renderer:renderer,stream:phone,controls:s,quiet:quiet,pelvicLayer:pelvicLayer)
+                    }
+                }
             }
         }
         .onTapGesture(count:2){quiet.toggle()}
@@ -895,10 +1073,15 @@ struct MirrorInterface:View {
             return .handled
         }
         .onKeyPress(keys: ["+", "=", "-"]) { key in
+            if exploring {
+                atlas=atlas.zoomed(key.characters=="-" ? 1/1.25:1.25)
+                return .handled
+            }
             guard s.hasFrame else {return .ignored}
             s.sizeFactor=min(1.32,max(0.78,s.sizeFactor+(key.characters=="-" ? -0.025:0.025)))
             return .handled
         }
+        .onChange(of:s.plate) {_,_ in resetAtlas()}
         .onChange(of:s.state) {_,value in if value != .live && value != .starting {quiet=false}}
         .alert("Display",isPresented:Binding(get:{s.error != nil},set:{if !$0 {s.error=nil}})) {
             Button("OK"){s.error=nil}

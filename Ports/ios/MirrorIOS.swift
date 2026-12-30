@@ -93,6 +93,8 @@ private struct MirrorRoot: View {
     @State private var renderer: Renderer?
     @State private var settings = false
     @State private var studying = false
+    @State private var pelvicLayer = PelvicLayer.whole
+    @State private var pitch: Float = 0
     @State private var yaw: Float = 0
     @State private var zoom: Float = 1
     @State private var center: Float = 0
@@ -105,6 +107,14 @@ private struct MirrorRoot: View {
         VStack(spacing:0) {
             bar.padding(.horizontal,8).padding(.vertical,4)
             Divider()
+            if s.plate == .pelvis {
+                Picker("Pelvis",selection:$pelvicLayer) {
+                    ForEach(PelvicLayer.allCases,id:\.self) { layer in Text(layer.rawValue).tag(layer) }
+                }.pickerStyle(.segmented).padding(.horizontal,8).padding(.top,5)
+                    .onChange(of:pelvicLayer) { before,after in
+                        if before.height != after.height { resetAtlas() }
+                    }
+            }
             GeometryReader { proxy in
                 ZStack(alignment:.bottom) {
                     Color.black
@@ -137,7 +147,7 @@ private struct MirrorRoot: View {
         .tint(mint)
         .background(ink.ignoresSafeArea())
         .fullScreenCover(isPresented:$studying) {
-            if let renderer { StudyView(renderer:renderer) }
+            if let renderer { StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis) }
         }
         .sheet(isPresented:$settings) { Preferences(s:s) }
         .onAppear { load() }
@@ -169,14 +179,21 @@ private struct MirrorRoot: View {
         }
     }
 
-    private func resetAtlas() { zoom = 1; center = 0; yaw = 0 }
+    private func resetAtlas() {
+        zoom = 1
+        center = 0
+        yaw = 0
+        pitch = s.plate == .pelvis && pelvicLayer == .floor ? -.pi/2 : 0
+    }
     private func resetView() {
         if s.hasFrame { s.reset() }
         else { resetAtlas() }
     }
     private func exposure(_ size: CGSize) -> Exposure {
         var value = s.exposure
-        if value.idle {
+        value.pelvicLayer = pelvicLayer
+        if value.idle && s.practice == nil {
+            value.atlasPitch = pitch
             value.atlasYaw = yaw + Float(delta.width / max(1,size.width)) * .pi
             value.atlasZoom = bounded(zoom * Float(magnification),0.65,3.5)
             value.atlasCenter = bounded(center + Float(delta.height / max(1,size.height)),-1.4,1.4)
@@ -268,6 +285,18 @@ private struct MirrorRoot: View {
                 tool("Magnify",s.focus == nil ? "plus.magnifyingglass" : "minus.magnifyingglass",
                      active:s.focus != nil) { s.magnify() }.disabled(!s.hasFrame)
             } else {
+                Menu {
+                    ForEach(StudyOrbit.angles.indices,id:\.self) { i in
+                        let (name,azimuth,elevation) = StudyOrbit.angles[i]
+                        Button(name) {
+                            yaw = -azimuth
+                            pitch = elevation
+                            center = 0
+                        }
+                    }
+                } label: {
+                    Image(systemName:"rotate.3d").frame(width:40,height:44)
+                }.accessibilityLabel("Viewing angle")
                 tool("Reset","arrow.counterclockwise") { resetAtlas() }
             }
         }.frame(maxWidth:.infinity)

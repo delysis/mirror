@@ -7,6 +7,7 @@ enum Plate: String, CaseIterable, Identifiable {
     case torso = "Torso", heart = "Heart", breath = "Breath", viscera = "Viscera"
     case back = "Back", bones = "Bones", whole = "Whole"
     case head = "Head", muscle = "Muscle", radiant = "Radiance"
+    case pelvis = "Pelvis"
     var id: Self { self }
     var detailed: String {
         switch self {
@@ -20,9 +21,29 @@ enum Plate: String, CaseIterable, Identifiable {
         case .head: "Head, jaw and upper neck • tracking close-up"
         case .muscle: "Musculature and its skeletal attachments"
         case .radiant: "The luminous heart • translucent whole body"
+        case .pelvis: "Pelvic ring, hip muscles, pelvic floor and bladder"
         }
     }
-    var showsLimbs: Bool {self == .whole || self == .bones || self == .muscle || self == .radiant}
+    var showsLimbs: Bool {self == .whole || self == .bones || self == .muscle || self == .radiant || self == .pelvis}
+}
+
+enum PelvicLayer:String, CaseIterable {
+    case whole = "Whole", bones = "Bones", muscle = "Muscle", floor = "Floor", bladder = "Bladder"
+
+    var center:Float {
+        switch self {
+        case .floor: 796
+        case .bladder: 810
+        default: 841
+        }
+    }
+    var height:Float {
+        switch self {
+        case .floor: 192
+        case .bladder: 176
+        default: 404
+        }
+    }
 }
 
 typealias V2 = SIMD2<Float>

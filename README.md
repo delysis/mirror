@@ -19,7 +19,11 @@ The new ports use a single camera. The Windows, Linux and Android previews use a
 
 ## Study anatomy without a camera
 
-Press **I** on Mac, tap the book on iPhone or iPad, choose **Study** on Android, or press **E** on Windows. Follow a [24-stop guided practice](docs/study.md) or search 1,136 atlas targets, including 101 joint neighborhoods. Try the left knee, look at it from below, then isolate the meeting surfaces. Drag to orbit or choose one of six angles.
+On Mac, drag the body to turn or tilt it. A wide window shows the opposite view alongside it. Use the split icon for one view, the hand to pan, **+** or **−** to zoom, and **R** to reset. **Y** opens **Pelvis**. Compare bones and muscle from the same angle or look up at the pelvic floor.
+
+Press **I** on Mac or tap the book on iPhone or iPad. [Realization++](docs/inhabit-order.md) guides you through 56 anatomical landmarks. Mark what you notice, then use the [practice map](docs/study.md#your-practice-map) to revisit a place. From Pelvis the book opens the 38 pelvic structures first.
+
+All platforms include the [24-stop tour](docs/study.md) and 1,136 searchable atlas targets, including 101 joint neighborhoods. Choose **Study** on Android or press **E** on Windows. Try the left knee, look from below, then isolate the meeting surfaces.
 
 ## Run on macOS
 
