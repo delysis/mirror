@@ -58,14 +58,15 @@ private let brass=Color(red:1,green:0.78,blue:0.40)
 
 private struct GuideStrip:View {
     let reading:GuideReading
+    let mirrored:Bool
 
     // Internal positive yaw points toward +x in the camera buffer. Draw
-    // arrows in the same reflected coordinates as the anatomy.
+    // arrows in the same coordinates as the anatomy.
     private func angle(_ value:Float?)->String {
         guard let value,value.isFinite else {return "—"}
         let degrees=Int((atan2(sin(value),cos(value))*180/Float.pi).rounded())
         if degrees==0 {return "0°"}
-        return (degrees>0 ? "←":"→")+String(abs(degrees))+"°"
+        return ((degrees>0)==mirrored ? "←":"→")+String(abs(degrees))+"°"
     }
     private func cell(_ name:String,_ value:String)->some View {
         HStack(spacing:6) {
@@ -92,7 +93,7 @@ private struct GuideStrip:View {
         .fixedSize().padding(.horizontal,13).padding(.vertical,9)
         .background(midnight.opacity(0.88),in:RoundedRectangle(cornerRadius:10))
         .overlay {RoundedRectangle(cornerRadius:10).stroke(seam)}
-        .help("Scale from each camera’s starting pose • Link means both views project one 3D pose • R to reset • Arrows follow the mirror")
+        .help("Scale from each camera’s starting pose • Link means both views project one 3D pose • R to reset • Arrows follow the displayed view")
         .padding(14)
     }
 }
@@ -606,12 +607,28 @@ private struct AtlasPane:View {
         #endif
     }
 
+    private func pane(_ pose:AtlasCamera,_ opposite:Bool,_ size:CGSize)->some View {
+        let top = quiet || s.plate == .pelvis ? 0 : MirrorInterface.titleBarHeight
+        var e=view(pose,opposite)
+        e.atlasTopInset=Float(top/size.height)
+        return image(e,in:size).frame(width:size.width,height:size.height).viewFrame(e.facing,top:top)
+    }
+
+    private func displacement(_ value:DragGesture.Value,in size:CGSize)->CGSize {
+        var delta=value.translation
+        if !camera.panning {
+            // The starting pane determines handedness for the entire drag.
+            let opposite=value.startLocation.x>size.width
+            let yaw=camera.angle.yaw + (opposite ? .pi:0)
+            if !ViewFacing(yaw:yaw,pitch:camera.angle.pitch).mirrored {delta.width.negate()}
+        }
+        return delta
+    }
+
     private func controls(_ paired:Bool)->some View {
         HStack(spacing:4) {
             Tool("square.split.2x1","Opposite views",active:paired) {split = !paired}
-            Tool(camera.panning ? "hand.raised.fill":"rotate.3d",
-                 camera.panning ? "Drag to pan • Switch to orbit":"Drag to orbit • Switch to pan",
-                 active:camera.panning) {camera.panning.toggle()}
+            DragMode(panning:$camera.panning)
             Divider().frame(height:16).padding(.horizontal,4)
             ForEach(StudyOrbit.angles.indices,id:\.self) { i in
                 let (name,yaw,pitch)=StudyOrbit.angles[i]
@@ -642,21 +659,22 @@ private struct AtlasPane:View {
             let pose=camera.translated(drag,in:size).zoomed(Float(zoom))
             VStack(spacing:0) {
                 HStack(spacing:0) {
-                    image(view(pose,false),in:size).frame(width:size.width,height:size.height)
+                    pane(pose,false,size)
                     if paired {
-                        image(view(pose,true),in:size).frame(width:size.width,height:size.height)
+                        pane(pose,true,size)
                     }
                 }
                 .overlay {if paired {seam.frame(width:1)}}
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance:2)
-                    .updating($drag) { value,d,_ in d=value.translation }
-                    .onEnded {camera=camera.translated($0.translation,in:size)})
+                    .updating($drag) { value,d,_ in d=displacement(value,in:size) }
+                    .onEnded {camera=camera.translated(displacement($0,in:size),in:size)})
                 .simultaneousGesture(MagnifyGesture()
                     .updating($zoom) { value,z,_ in z=value.magnification }
                     .onEnded {camera=camera.zoomed(Float($0.magnification))})
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel(s.plate.detailed)
+                .accessibilityValue(paired ? pose.angle.orientation.rawValue + ", " + ViewFacing(yaw:pose.angle.yaw + .pi,pitch:-pose.angle.pitch).rawValue : pose.angle.orientation.rawValue)
                 .accessibilityHint(camera.panning ? "Drag to move the body. Pinch to zoom." :
                     "Drag to rotate the body. Pinch to zoom.")
                 if !quiet {controls(paired).frame(height:48)}
@@ -678,7 +696,7 @@ private struct CameraPane:View {
     }
     private var isPhone:Bool {stream !== controls}
     private var retry:Bool {isPhone && controls.room==nil && !stream.running && controls.state == .live}
-    @ViewBuilder private var image:some View {
+    @ViewBuilder private func image(_ exposure:Exposure)->some View {
         #if MIRROR_LAYOUT_TEST
         if let img=NSImage(contentsOfFile:LayoutChecks.canvas) {
             Image(nsImage:img).resizable().scaledToFit()
@@ -705,17 +723,20 @@ private struct CameraPane:View {
     }
     var body:some View {
         GeometryReader { g in
-            image
+            let e=exposure
+            let top = quiet || stream.plate == .pelvis ? 0 : MirrorInterface.titleBarHeight
+            image(e)
                 .frame(width:g.size.width,height:g.size.height)
+                .viewFrame(e.facing,trailing:!quiet && controls.dual,top:top)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance:2).onChanged {
                     stream.drag(start:$0.startLocation,translation:$0.translation,in:g.size)
                 }.onEnded {_ in stream.endDrag()})
                 .overlay(alignment:.topLeading) {
-                    if !quiet && controls.dual {badge}
+                    if !quiet && controls.dual {badge.padding(.top,top)}
                 }
                 .overlay(alignment:.bottomLeading) {
-                    if !quiet,let reading=stream.guideReading {GuideStrip(reading:reading)}
+                    if !quiet,let reading=stream.guideReading {GuideStrip(reading:reading,mirrored:e.facing.mirrored)}
                 }
                 .overlay {
                     if retry {
@@ -779,7 +800,7 @@ struct SensorPanel:View {
 struct MirrorInterface:View {
     // Stay within the native drag region even on systems with a shorter bar.
     static let titleBarHeight=NSWindow.frameRect(forContentRect:.zero,styleMask:.titled).height
-    static let chromeHeight=titleBarHeight+62+2
+    static let chromeHeight:CGFloat=62+1
     let renderer:Renderer
     @ObservedObject var s:Session
     @State private var tuning=false
@@ -794,6 +815,7 @@ struct MirrorInterface:View {
     private var exploring:Bool {!s.running && s.practice==nil}
     private func resetAtlas() {
         atlas=AtlasCamera()
+        if s.plate == .back {atlas.angle.yaw = .pi}
         if s.plate == .pelvis && pelvicLayer == .floor {atlas.angle.pitch = -.pi/2}
     }
     private var pelvicLayers:some View {
@@ -941,7 +963,9 @@ struct MirrorInterface:View {
         }
         .controlSize(.small)
         .padding(.leading,88).padding(.trailing,12)
-        .frame(height:Self.titleBarHeight).background(midnight)
+        .frame(height:Self.titleBarHeight)
+        .shadow(color:.black.opacity(0.6),radius:2,y:1)
+        .background { GlassHeader() }
     }
 
     private var credits:some View {
@@ -1031,7 +1055,7 @@ struct MirrorInterface:View {
 
     private var surface:some View {
         VStack(spacing:0) {
-            if s.plate == .pelvis && !quiet {pelvicLayers.frame(height:46)}
+            if s.plate == .pelvis && !quiet {pelvicLayers.frame(height:46).padding(.top,Self.titleBarHeight)}
             if exploring {
                 AtlasPane(renderer:renderer,s:s,camera:$atlas,split:$split,layer:pelvicLayer,quiet:quiet)
             } else {
@@ -1063,8 +1087,7 @@ struct MirrorInterface:View {
     }
     var body:some View {
         VStack(spacing:0) {
-            if !quiet {header;seam.frame(height:1)}
-            surface
+            surface.overlay(alignment:.top) { if !quiet {header} }
             if let p=s.practice {ScoreBar(s:s,p:p)}
             else if !quiet {
                 if s.stance && s.running {seam.frame(height:1);StandingBar(s:s)}
@@ -1094,6 +1117,7 @@ struct MirrorInterface:View {
             s.sizeFactor=min(1.32,max(0.78,s.sizeFactor+(key.characters=="-" ? -0.025:0.025)))
             return .handled
         }
+        .onAppear { resetAtlas() }
         .onChange(of:s.plate) {_,_ in resetAtlas()}
         .onChange(of:s.state) {_,value in if value != .live && value != .starting {quiet=false}}
         .alert("Display",isPresented:Binding(get:{s.error != nil},set:{if !$0 {s.error=nil}})) {

@@ -28,7 +28,7 @@ With the camera off on Mac, press **M** or select **Map**. On iPhone and iPad, t
 
 Choose **Bones** or **Muscles**, then select a surface to start **Locate**, **Inhabit** and **Integrate** for that particular structure. The practice pauses there. Use the back arrow to return to the same map, or the book to return to your place in the route. The map keeps separate entries for the two sides. **Joints** shows small neighborhoods where bones meet. A check-in at the knee is separate from one at the kneecap. **All** combines the physical surfaces. It leaves the joint neighborhoods on their own layer.
 
-Drag to turn, pinch to zoom or use the magnifiers. The hand tool switches dragging to panning. To look beneath a surface, choose the crossed-out eye and select the surface to hide it. Repeat to go deeper, or use the curved arrow to restore a layer. The checkmark shows just the structures you have marked on the current layer. Search by name for a small or hidden part.
+The close-up opens at the angle you selected on the map. Use **Spin** to rotate the body or **Pan** to move it. Pinch or use the magnifiers to zoom. The mint frame marks a mirrored front view. The unframed rear view keeps your left side on the left, even when the panes swap. To look beneath a surface, choose the crossed-out eye and select the surface to hide it. Repeat to go deeper, or use the curved arrow to restore a layer. The checkmark shows just the structures you have marked on the current layer. Search by name for a small or hidden part.
 
 The colors summarize how often you could stay in each place. Each place uses the last response on each of up to seven recent local days when you checked in there. Present and Steady count toward the fraction. A day you skipped has no effect. Hover on Mac to see the fraction or open the clock for the dates and responses.
 
@@ -52,7 +52,7 @@ Mirror saves the bookmark and your dated responses locally in Application Suppor
 
 ## Three ways to look
 
-1. **Locate** the gold shape in relation to its neighbors. Each tour stop opens from a chosen angle. You’ll see the diaphragm from below and the shoulder blade from behind. Use the six angles or drag to orbit. Your angle stays in place as you move through the three cues at that stop. Left and right belong to the reference body. The front view is mirrored.
+1. **Locate** the gold shape in relation to its neighbors. Each tour stop opens from a chosen angle. You’ll see the diaphragm from below and the shoulder blade from behind. Use the six angles or drag to orbit. Your angle stays in place as you move through the three cues at that stop. Left and right belong to the reference body. The front view has a mirror frame. Rear views are direct. Use **Pan** to move a close-up and **Spin** to turn it.
 2. **Inhabit** the region. Hide the surrounding bones for a clearer look. Rest attention inside the area if that is comfortable. There is no need to contract a muscle or to feel an individual internal structure.
 3. **Integrate** the area with a larger part of the body. Notice what remains present when your attention takes in the room again. Skip any cue or pause as long as you like.
 

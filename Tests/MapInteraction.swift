@@ -123,10 +123,13 @@ struct MapControlProbe: NSViewRepresentable {
             let before = PracticeConsistency(previous).band
             precondition(driver.state.colors[i] == before.rgb)
             click(window,try point(ids,i,in:pane))
-            let detail: StudyTarget = try wait(name) {
+            let closeup: StudySurface = try wait(name) {
                 views(window.contentView!).compactMap { ($0 as? MTKView)?.delegate as? StudySurface.Driver }
-                    .first { !$0.state.orbit.overview }?.state.target
+                    .first { !$0.state.orbit.overview }?.state
             }
+            let detail = closeup.target
+            precondition(closeup.orbit.yaw == camera.yaw && closeup.orbit.pitch == camera.pitch)
+            precondition(closeup.orbit.orientation == camera.orientation)
             precondition(detail.key == target.key && detail.cues == practice.cues)
             try press("Next cue",in:window)
             try press("Record Present",in:window)
@@ -158,15 +161,29 @@ struct MapControlProbe: NSViewRepresentable {
         precondition(frame.pick(p,pose:oldPose,size:rounded,wait:true) == i)
         let resized = CGSize(width:size.width,height:size.height-2)
         precondition(frame.pick(p,pose:oldPose,size:resized,wait:true) == nil)
-        let events: [NSEvent.EventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp]
-        for (j,type) in events.enumerated() {
-            let point = CGPoint(x:start.x + CGFloat(min(2,j)*23),y:start.y)
-            let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
-                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
-                context:nil,eventNumber:j,clickCount:1,pressure:j == 3 ? 0:1)!
-            window.sendEvent(event)
-            RunLoop.main.run(until:Date().addingTimeInterval(0.03))
+        func drag(_ from: CGPoint) {
+            let events: [NSEvent.EventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp]
+            for (j,type) in events.enumerated() {
+                let point = CGPoint(x:from.x + CGFloat(min(2,j)*23),y:from.y)
+                let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,eventNumber:j,clickCount:1,pressure:j == 3 ? 0:1)!
+                window.sendEvent(event)
+                RunLoop.main.run(until:Date().addingTimeInterval(0.03))
+            }
         }
+        let (rear,rearIDs,_) = try map(.bones,back:true)
+        let rearStart = try point(rearIDs,i,in:rear)
+        precondition(rear.convert(rearStart,from:nil).x > rear.bounds.midX)
+        try press("Pan",in:window)
+        drag(rearStart)
+        let (_,_,forward) = try map(.bones)
+        let (_,_,reverse) = try map(.bones,back:true)
+        let pan = forward.state.pose.pan
+        precondition(pan == reverse.state.pose.pan && pan.x > 0 && forward.state.pose.yaw == 0)
+        try press("Reset view and reveal hidden anatomy",in:window)
+        try press("Spin",in:window)
+        drag(start)
         let (_,_,turned) = try map(.bones)
         precondition(abs(turned.state.pose.yaw) > 0.25)
         precondition(frame.pick(p,pose:oldPose,size:size,wait:true) == nil)

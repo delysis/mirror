@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "mirror"
-version = "0.21.61"
+version = "0.21.68"
 dependencies = [
  "fontdue",
  "glam",

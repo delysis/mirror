@@ -27,6 +27,7 @@ struct Viewer {
     zoom: f32,
     yaw: f32,
     pan: Vec2,
+    pan_mode: bool,
     practice: Practice,
     focus: Focus,
     time: f32,
@@ -42,11 +43,12 @@ impl Viewer {
     fn new(root: PathBuf) -> Self {
         Self {
             root,
-            plate: 0,
+            plate: 6,
             opacity: 0.91,
             zoom: 1.,
             yaw: 0.,
             pan: Vec2::ZERO,
+            pan_mode: false,
             practice: Practice::default(),
             focus: Focus::default(),
             time: 0.,
@@ -63,7 +65,11 @@ impl Viewer {
         self.zoom = 1.;
         self.yaw = 0.;
         self.pan = Vec2::ZERO;
-        self.fit = Fit::default();
+        if self.camera.is_some() {
+            self.fit.reset_tracking();
+        } else {
+            self.fit = Fit::default();
+        }
         self.focus.reset_angle();
         self.focus.whole = false;
     }
@@ -194,11 +200,12 @@ impl Viewer {
                 self.paused = !self.paused;
                 self.practice.pause(self.paused);
                 if !self.paused {
-                    self.fit = Fit::default()
+                    self.fit.reset_tracking()
                 }
             }
             Action::Zoom(by) => self.zoom = (self.zoom + by).clamp(0.45, 3.),
             Action::Opacity(by) => self.opacity = (self.opacity + by).clamp(0.05, 1.),
+            Action::Pan(on) => self.pan_mode = on,
             Action::Reset => self.align(),
         };
         Ok(())
@@ -224,10 +231,11 @@ impl Viewer {
         }
         if let Some(frame) = camera.grab()? {
             let p = self.model.as_mut().ok_or("No model")?.infer(&frame)?;
-            self.fit.update(p, self.age);
+            let size = Vec2::new(frame.w as f32, frame.h as f32);
+            self.fit.update(p, size, self.age);
             self.age = 0.;
             render.upload(gl, &frame);
-            self.frame = Some(Vec2::new(frame.w as f32, frame.h as f32));
+            self.frame = Some(size);
         }
         self.status = if self.fit.active() {
             "Live"
@@ -236,6 +244,16 @@ impl Viewer {
         };
         Ok(())
     }
+    fn drag(&mut self, button: u8, delta: Vec2, density: f32) {
+        if button != 1 || self.pan_mode || self.camera.is_some() {
+            self.pan += delta * density;
+        } else if self.focus.open {
+            self.focus.orbit(delta * 0.009);
+        } else {
+            self.yaw += delta.x * 0.009;
+        }
+    }
+
     fn pose(&self, atlas: &Atlas, size: Vec2, dpi: f32) -> Option<[glam::Mat4; rig::GROUPS]> {
         if self.focus.open {
             return self
@@ -253,8 +271,13 @@ impl Viewer {
                 self.pan,
             )
         } else {
+            let bottom = ui::footer(self.practice.cue().is_some());
             Some(rig::static_pose(
-                size, self.plate, self.zoom, self.yaw, self.pan,
+                size - Vec2::Y * (bottom * dpi),
+                self.plate,
+                self.zoom,
+                self.yaw,
+                self.pan,
             ))
         }
     }
@@ -381,7 +404,7 @@ fn validate(root: &Path, atlas: &Atlas) -> Result<(), String> {
             0.9,
         )
     });
-    pose.update(p, 1. / 30.);
+    pose.update(p, Vec2::splat(800.), 1. / 30.);
     let world = rig::live_pose(
         &atlas.groups,
         &pose,
@@ -563,15 +586,7 @@ fn run() -> Result<(), String> {
                         SDL_EVENT_MOUSE_BUTTON_UP => drag = 0,
                         SDL_EVENT_MOUSE_MOTION if drag != 0 => {
                             let v = Vec2::new(e.motion.xrel, e.motion.yrel);
-                            if drag == 1 && state.camera.is_none() {
-                                if state.focus.open {
-                                    state.focus.orbit(v * 0.009);
-                                } else {
-                                    state.yaw += v.x * 0.009;
-                                }
-                            } else {
-                                state.pan += v * px
-                            }
+                            state.drag(drag, v, px);
                         }
                         SDL_EVENT_MOUSE_WHEEL
                             if state.focus.open
@@ -666,7 +681,7 @@ fn run() -> Result<(), String> {
         scene.draw(
             &gl,
             size,
-            state.frame,
+            state.frame.map(|size| (size, state.fit.facing())),
             rig.as_ref(),
             state.plate,
             state.opacity,
@@ -696,6 +711,12 @@ fn run() -> Result<(), String> {
             size.y as i32,
             scale,
             state.plate,
+            state.pan_mode,
+            if state.camera.is_some() {
+                state.fit.facing()
+            } else {
+                rig::Facing::at(rig::atlas_yaw(state.plate, state.yaw))
+            },
             state.camera.is_some(),
             state.paused,
             state.opacity,
@@ -816,6 +837,13 @@ mod tests {
                 let center = viewer.focus.current().unwrap().center;
                 let transform = viewer.focus.transform(size, dpi, 1., viewer.pan).unwrap();
                 assert!(transform.transform_vector3(near).z < 0.);
+                let facing = match i {
+                    1 | 3 => rig::Facing::Profile,
+                    2 => rig::Facing::Back,
+                    _ => rig::Facing::Mirror,
+                };
+                assert_eq!(viewer.focus.facing(), facing);
+                assert_eq!(transform.determinant() < 0., facing == rig::Facing::Mirror);
                 assert!(
                     transform
                         .transform_point3(center)
@@ -886,31 +914,151 @@ mod tests {
         assert!((viewer.opacity - 0.76).abs() < 1e-5);
     }
     #[test]
+    fn whole_fits_from_crown_to_toes_and_pans_independently_of_orbit() {
+        let mut viewer = Viewer::new(".".into());
+        assert_eq!(viewer.plate, 6);
+        let offline = Atlas {
+            groups: vec![],
+            mesh: vec![],
+            split: 0,
+        };
+        for plate in [4, 5, 6, 8, 9] {
+            viewer.act(Action::Plate(plate)).unwrap();
+            for (w, h, dpi) in [(850., 420., 1.), (1180., 780., 2.), (850., 2400., 1.25)] {
+                let t = viewer.pose(&offline, Vec2::new(w, h) * dpi, dpi).unwrap()[0];
+                // Conservative bounds for the mesh at all yaw angles.
+                for x in [-362., 362.] {
+                    for z in [-73., 1639.] {
+                        let p = t.transform_point3(Vec3::new(x, -80., z)) / dpi;
+                        assert!(p.x > 4. && p.x < w - 4. && p.y > 4. && p.y < h - 57.);
+                    }
+                }
+            }
+        }
+        let delta = Vec2::new(80., -41.);
+        viewer.act(Action::Pan(true)).unwrap();
+        viewer.drag(1, delta, 2.);
+        assert_eq!(viewer.pan, delta * 2.);
+        assert_eq!(viewer.yaw, 0.);
+        viewer.act(Action::Pan(false)).unwrap();
+        viewer.drag(1, delta, 2.);
+        assert_ne!(viewer.yaw, 0.);
+        assert_eq!(viewer.pan, delta * 2.);
+        viewer.drag(3, -delta, 2.);
+        assert_eq!(viewer.pan, Vec2::ZERO);
+    }
+
+    #[test]
+    fn live_switch_requires_consistent_anatomical_sides() {
+        use rig::Facing::{Back, Mirror};
+        let frame = Vec2::new(960., 540.);
+        let mut front = [Vec3::ZERO; 17];
+        for (i, x, y) in [
+            (5, 470., 80.),
+            (6, 230., 80.),
+            (11, 410., 460.),
+            (12, 290., 460.),
+        ] {
+            front[i] = Vec3::new(x, y, 0.9);
+        }
+        let mut rear = front;
+        rear.swap(5, 6);
+        rear.swap(11, 12);
+        let mut fit = Fit::default();
+        let dt = 1. / 30.;
+        fit.update(rear, frame, dt);
+        assert_eq!(fit.facing(), Back);
+        assert_eq!(fit.get(5).unwrap().x, 230.);
+        fit.reset_tracking();
+        assert_eq!(fit.facing(), Back);
+        let mut mixed = front;
+        mixed.swap(11, 12);
+        let mut weak = front;
+        weak[5].z = 0.2;
+        let mut profile = front;
+        profile[5].x = 240.;
+        for uncertain in [mixed, weak, profile] {
+            for _ in 0..4 {
+                fit.update(uncertain, frame, dt);
+            }
+            assert_eq!(fit.facing(), Back);
+        }
+        for gap in [dt, dt, 0.9, dt] {
+            fit.update(front, frame, gap);
+            assert_eq!(fit.facing(), Back);
+        }
+        fit.update(front, frame, dt);
+        assert_eq!(fit.facing(), Mirror);
+        assert_eq!(fit.get(5).unwrap().x, 490.);
+        for _ in 0..3 {
+            fit.update(rear, frame, dt);
+        }
+        assert_eq!(fit.facing(), Back);
+        assert_eq!(fit.get(5).unwrap().x, 230.);
+    }
+
+    #[test]
     fn mirrored_fit_survives_short_gap_and_forgets_long_one() {
         let mut f = Fit::default();
         let mut p = [Vec3::ZERO; 17];
-        p[5] = Vec3::new(100., 120., 0.9);
-        p[6] = Vec3::new(424., 120., 0.9);
-        f.update(p, 1. / 30.);
+        p[5] = Vec3::new(424., 120., 0.9);
+        p[6] = Vec3::new(100., 120., 0.9);
+        f.update(p, Vec2::splat(524.), 1. / 30.);
         assert!((f.scale - 1.).abs() < 1e-6);
         assert!(f.get(6).unwrap().x > f.get(5).unwrap().x);
         f.seen = 0.10;
-        f.update([Vec3::ZERO; 17], 0.1);
+        f.update([Vec3::ZERO; 17], Vec2::splat(524.), 0.1);
         assert!(f.active() && f.get(5).is_some());
         f.seen = 0.45;
         assert!(!f.active());
-        f.update(p, 0.05);
+        f.update(p, Vec2::splat(524.), 0.05);
         assert!(f.active());
         assert!(f.get(7).is_none());
     }
     #[test]
+    fn orbit_and_badge_follow_the_actual_view() {
+        use rig::Facing::{Back, Mirror, Profile};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let mut viewer = Viewer::new(root.clone());
+        viewer.focus = Focus::load(&root, usize::MAX).unwrap();
+        let size = Vec2::new(1180., 780.);
+        for (degrees, facing, from_back) in [
+            (-360., Mirror, Back),
+            (-91., Back, Mirror),
+            (-90., Profile, Profile),
+            (-89., Mirror, Back),
+            (0., Mirror, Back),
+            (89., Mirror, Back),
+            (90., Profile, Profile),
+            (91., Back, Mirror),
+            (180., Back, Mirror),
+            (270., Profile, Profile),
+            (540., Back, Mirror),
+        ] {
+            let yaw = f32::to_radians(degrees);
+            for (plate, expected) in [(0, facing), (4, from_back)] {
+                let t = rig::static_pose(size, plate, 1., yaw, Vec2::ZERO)[0];
+                assert_eq!(rig::Facing::at(rig::atlas_yaw(plate, yaw)), expected);
+                assert_eq!(t.determinant() < 0., expected == Mirror);
+                assert!(t.transform_vector3(Vec3::X).x <= 0.001);
+            }
+            viewer.focus.open = true;
+            viewer.focus.preset(0);
+            viewer.focus.orbit(Vec2::new(yaw, 0.25));
+            let t = viewer.focus.transform(size, 1., 1., Vec2::ZERO).unwrap();
+            assert_eq!(viewer.focus.facing(), facing);
+            assert_eq!(t.determinant() < 0., facing == Mirror);
+            assert!(t.transform_vector3(Vec3::X).x <= 0.001);
+        }
+    }
+
+    #[test]
     fn toggles_and_mirror() {
         for plate in 0..10 {
             let t = rig::static_pose(Vec2::new(1920., 1080.), plate, 1., 0., Vec2::ZERO)[0];
-            // Back rotates the atlas a half turn about the vertical axis.
-            let sign = if plate == 4 { 1. } else { -1. };
-            assert!(t.transform_vector3(Vec3::X).x * sign > 0.);
-            assert!(t.transform_vector3(Vec3::Y).z * sign < 0.);
+            // Subject left stays on screen left, while depth reverses on Back.
+            assert!(t.transform_vector3(Vec3::X).x < 0.);
+            assert_eq!(t.transform_vector3(Vec3::Y).z < 0., plate == 4);
             assert!(t.transform_vector3(Vec3::Z).y < 0.);
             assert!(rig::layer(plate, 1).is_some() || rig::layer(plate, 0).is_some());
         }

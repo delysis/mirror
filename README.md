@@ -19,7 +19,7 @@ The new ports use a single camera. The Windows, Linux and Android previews use a
 
 ## Study anatomy without a camera
 
-On Mac, drag the body to turn or tilt it. A wide window shows the opposite view alongside it. Use the split icon for one view, the hand to pan, **+** or **−** to zoom, and **R** to reset. **Y** opens **Pelvis**. Compare bones and muscle from the same angle or look up at the pelvic floor.
+On Mac, the atlas opens from head to toe. A wide window pairs the mint-framed front mirror with a direct back view. Use the split icon for one view, **Spin** to turn or tilt the body, **Pan** to move it, **+** or **−** to zoom, and **R** to reset. **Y** opens **Pelvis**. Compare bones and muscle from the same angle or look up at the pelvic floor.
 
 Press **I** on Mac or tap the book on iPhone or iPad. [Realization++](docs/inhabit-order.md) guides you through 56 anatomical landmarks. With capture off, choose **Map** or press **M** on Mac. The [3D practice map](docs/study.md#your-practice-map) colors each structure by consistency across your check-ins. Select a bone or muscle to practice there without moving your bookmark. From Pelvis the book opens the 38 pelvic structures first.
 

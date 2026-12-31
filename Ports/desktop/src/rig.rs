@@ -77,10 +77,44 @@ impl Atlas {
 pub fn crop(window: Vec2, frame: Vec2) -> f32 {
     (window / frame).max_element()
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facing {
+    Mirror,
+    Profile,
+    Back,
+}
+
+impl Facing {
+    pub fn at(yaw: f32) -> Self {
+        // A quarter turn in f32 can land on either side of zero.
+        match yaw.cos() {
+            c if c > 1e-5 => Self::Mirror,
+            c if c < -1e-5 => Self::Back,
+            _ => Self::Profile,
+        }
+    }
+}
+
+pub fn atlas_yaw(plate: usize, yaw: f32) -> f32 {
+    // The Back plate starts facing away but can orbit freely.
+    if plate == 4 {
+        yaw + std::f32::consts::PI
+    } else {
+        yaw
+    }
+}
+
 pub(crate) fn orient(yaw: f32) -> Mat4 {
-    // Atlas +X is the subject's left. In the mirrored presentation +X travels left.
+    // Atlas +X is anatomical left. Reflect only the front hemisphere in
+    // screen space so looking over the subject's shoulder preserves sides.
+    let x = if Facing::at(yaw) == Facing::Mirror {
+        -Vec3::X
+    } else {
+        Vec3::X
+    };
     Mat4::from_cols(
-        (-Vec3::X).extend(0.),
+        x.extend(0.),
         Vec3::Z.extend(0.),
         (-Vec3::Y).extend(0.),
         glam::Vec4::W,
@@ -88,22 +122,18 @@ pub(crate) fn orient(yaw: f32) -> Mat4 {
 }
 pub fn static_pose(window: Vec2, plate: usize, zoom: f32, yaw: f32, pan: Vec2) -> [Mat4; GROUPS] {
     let (center, height) = match plate {
-        6 | 5 | 8 => (780., 2150.),
+        // Mesh extent is -73 through 1639 mm. Reserve room around both
+        // ends, even on a short window with a practice cue showing.
+        4..=6 | 8 | 9 => (783., 1900.),
         7 => (1480., 444.),
         1 => (1220., 556.),
         3 => (1060., 835.),
         _ => (1195., 1140.),
     };
-    // Start the Back atlas facing away. Live poses always follow the camera.
-    let yaw = if plate == 4 {
-        yaw + std::f32::consts::PI
-    } else {
-        yaw
-    };
-    let scale = window.y / height * zoom;
+    let scale = (window.y / height).min(window.x / 800.) * zoom;
     let transform = Mat4::from_translation((window * 0.5 + pan).extend(0.))
         * Mat4::from_scale(Vec3::splat(scale))
-        * orient(yaw)
+        * orient(atlas_yaw(plate, yaw))
         * Mat4::from_translation(Vec3::new(0., 80., -center));
     [transform; GROUPS]
 }
@@ -136,7 +166,11 @@ pub fn live_pose(
     let base = Mat4::from_translation(center.extend(0.))
         * Mat4::from_rotation_z(lean)
         * Mat4::from_scale(Vec3::splat(scale))
-        * orient(0.)
+        * orient(if fit.facing() == Facing::Back {
+            std::f32::consts::PI
+        } else {
+            0.
+        })
         * Mat4::from_translation(-anchor);
     let mut rig = [base; GROUPS];
     // Rotate each bone about its parent's actual attachment. Choose the depth
@@ -171,7 +205,9 @@ pub fn live_pose(
     }
     // Tilt the skull around the neck. The shoulder separation continues to
     // set scale even if the face is occluded.
-    if let (Some(l), Some(r)) = (map(1), map(2)) {
+    if fit.facing() == Facing::Mirror
+        && let (Some(l), Some(r)) = (map(1), map(2))
+    {
         let pivot = base.transform_point3(groups[1].pivot);
         let delta = ((r.y - l.y).atan2(r.x - l.x) - lean).clamp(-0.65, 0.65);
         rig[1] = Mat4::from_translation(pivot)

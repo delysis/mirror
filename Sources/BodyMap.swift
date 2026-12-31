@@ -25,12 +25,11 @@ struct MapPose: Equatable {
     var layer = MapLayer.bones
     var hidden: [Int] = []
 
+    var orientation: ViewFacing { ViewFacing(yaw:yaw,pitch:pitch) }
+
     func facing(back: Bool) -> Self {
         var pose = self
-        if back {
-            pose.yaw += .pi
-            pose.pan.x = -pose.pan.x
-        }
+        if back { pose.yaw += .pi }
         return pose
     }
 
@@ -43,9 +42,9 @@ struct MapPose: Equatable {
     mutating func move(_ delta: CGSize, in size: CGSize, panning: Bool, back: Bool) {
         let shift = SIMD2<Float>(Float(delta.width),Float(delta.height))
         if panning {
-            pan += shift * SIMD2<Float>(back ? -1 : 1,1) / Float(max(1,min(size.width,size.height)))
+            pan += shift / Float(max(1,min(size.width,size.height)))
         } else {
-            yaw = (yaw + 0.008 * shift.x).truncatingRemainder(dividingBy:2 * .pi)
+            yaw = (yaw - facing(back:back).orientation.sign * 0.008 * shift.x).truncatingRemainder(dividingBy:2 * .pi)
             pitch = min(.pi/2,max(-.pi/2,pitch + 0.008 * shift.y))
         }
     }
@@ -227,6 +226,7 @@ private struct MapPane: View {
         GeometryReader { g in
             MapSurface(scene:scene,pose:pose,colors:colors,highlight:hover,frame:hit)
                 .frame(width:g.size.width,height:g.size.height)
+                .viewFrame(pose.orientation)
                 .contentShape(Rectangle())
                 .onTapGesture { point in
                     if let index = hit.pick(point,pose:pose,size:g.size,wait:true) {
@@ -261,11 +261,10 @@ struct BodyMap: View {
     @GestureState private var draggingBack = false
     @GestureState private var magnification: CGFloat = 1
     @GestureState private var anchor = UnitPoint.center
-    @GestureState private var pinchingBack = false
 
-    private func offset(_ point: UnitPoint, _ size: CGSize, _ back: Bool) -> SIMD2<Float> {
+    private func offset(_ point: UnitPoint, _ size: CGSize) -> SIMD2<Float> {
         let origin = SIMD2<Float>(Float((point.x-0.5)*size.width),Float((point.y-0.5)*size.height))
-        return origin * SIMD2<Float>(back ? -1 : 1,1) / Float(max(1,min(size.width,size.height)))
+        return origin / Float(max(1,min(size.width,size.height)))
     }
 
     private var layerCount: Int { reports.marked[settings.pose.layer] ?? 0 }
@@ -276,7 +275,12 @@ struct BodyMap: View {
             let pose = livePose(back:back,size:size)
             MapPane(scene:scene,pose:pose,colors:reports.colors,back:back,hover:$hover) { index in
                 hover = nil
-                if let target = settings.pick(index,from:scene.path) { practice(target) }
+                if var target = settings.pick(index,from:scene.path) {
+                    // Keep the angle of the surface that was actually picked.
+                    // Only the local visit changes, never the guided route.
+                    target.initial = StudyOrbit(yaw:pose.yaw,pitch:pose.pitch)
+                    practice(target)
+                }
             }
             .simultaneousGesture(DragGesture(minimumDistance:6)
                 .updating($drag) { v,d,_ in d = v.translation }
@@ -288,10 +292,9 @@ struct BodyMap: View {
             .simultaneousGesture(MagnifyGesture()
                 .updating($magnification) { v,z,_ in z = v.magnification }
                 .updating($anchor) { v,p,_ in p = v.startAnchor }
-                .updating($pinchingBack) { _,value,_ in value = back }
                 .onChanged { _ in hover = nil }
                 .onEnded { v in
-                    settings.pose.magnify(Float(v.magnification),around:offset(v.startAnchor,size,back))
+                    settings.pose.magnify(Float(v.magnification),around:offset(v.startAnchor,size))
                 })
         }
     }
@@ -299,7 +302,7 @@ struct BodyMap: View {
     private func livePose(back: Bool, size: CGSize) -> MapPose {
         var pose = settings.pose
         pose.move(drag,in:size,panning:settings.panning,back:draggingBack)
-        pose.magnify(Float(magnification),around:offset(anchor,size,pinchingBack))
+        pose.magnify(Float(magnification),around:offset(anchor,size))
         if filtering { pose.hidden += reports.unmarked }
         return pose.facing(back:back)
     }
@@ -355,7 +358,7 @@ struct BodyMap: View {
         HStack(spacing:0) {
             StudyButton("minus.magnifyingglass","Zoom out") { settings.pose.magnify(1/1.4) }
             StudyButton("plus.magnifyingglass","Zoom in") { settings.pose.magnify(1.4) }
-            StudyButton("hand.draw","Pan instead of orbit",selected:settings.panning) { settings.panning.toggle() }
+            DragMode(panning:$settings.panning,compact:!wide)
             StudyButton("arrow.triangle.2.circlepath","Turn around") {
                 settings.pose = settings.pose.facing(back:true)
             }

@@ -8,7 +8,7 @@ Tap **Study** for the guided tour of 24 locations. Study stops capture if the ca
 
 **Library** searches 1,136 targets, including bones, muscles and 101 joint neighborhoods. Filter by region or search words together, such as `right psoas`. Tap a match to open that location with its own three prompts. Arrows then continue through the library. The joint marker identifies the approximate center on the reference body. It makes no claim about a person's measured joint position.
 
-Each location opens at its own teaching angle. Choose **Front**, **Left**, **Back**, **Right**, **Above** or **Below** along the angle row, or drag to orbit freely. Your angle carries through all three prompts for that location. Pinch to zoom, pan with two fingers and double tap to recenter in **Front**. **Solo** hides neighboring structures. Close with **×**.
+Each location opens at its own teaching angle. Choose **Front**, **Left**, **Back**, **Right**, **Above** or **Below** along the angle row. Choose **Spin** to orbit or **Pan** to move the view with one finger. Your angle carries through all three prompts for that location. Pinch to zoom, pan with two fingers and double tap to recenter in **Front**. **Solo** hides neighboring structures. Close with **×**.
 
 The study index comes from `Resources/Focus.tsv`. Selection draws the referenced index runs from `mesh.bin` in gold over a muted neighborhood, with separate depth for the selection. A spherical falloff limits joint highlights to the ends of the participating bones. Orbit, scale and the joint marker share a pivot in atlas millimetres.
 
@@ -28,15 +28,16 @@ The build downloads the official Kotlin 2.2.21 compiler, two pinned LiteRT archi
 
 ## Use
 
-- Drag to rotate the atlas. Pinch to zoom, move two fingers to pan, double tap to reset, or use the reset arrow. Swipe across the lower row for the other views. The opacity slider changes the blend. **Scan** isolates a moving anatomical slice.
-- **Start** requests camera access. Face the front camera with both shoulders visible. If the device only has a rear camera, the app uses that camera without mirroring. **Stop** and leaving the foreground both end capture. Frames are kept in memory. The APK requests only camera access.
+- The atlas opens in **Whole** with room above the head and below the feet. **Spin** and **Pan** change the one-finger drag. Pinch to zoom, move two fingers to pan, double tap to reset, or use the reset arrow. Swipe across the lower row for the other views. The opacity slider changes the blend. **Scan** isolates a moving anatomical slice.
+- The mint **Mirror** frame marks a reflected view. **Back** shows the body from behind with the anatomical left on your left. In the atlas and Study the frame clears at profile and stays off through the rear half of the orbit.
+- **Start** requests camera access. Keep both shoulders and hips visible when turning. The front camera switches to a direct view when the app recognizes your back. If the device only has a rear camera, that camera always shows a direct view. **Stop** and leaving the foreground both end capture. Frames are kept in memory. The APK requests only camera access.
 - **Practice** opens the chapter menu. The arrows move among cues in a chapter. The player stops at its end. **Planes** drives the depth, height, lateral and rotating slices from cue timing. **Opening** lights the column and the broad crown fan. The glow is animated and independent of measured heart rate.
 
 ## Scope
 
 The atlas has 1,423,273 vertices in 175 groups and 2,839,850 triangles. The viewer uses the full geometry. The live Android fit runs [MoveNet SinglePose Lightning](https://www.kaggle.com/models/google/movenet/tfLite/singlepose-lightning-tflite-float16/1) through [LiteRT](https://ai.google.dev/edge/litert/android/java) on the device. Input and output use the [17-keypoint model format](https://www.tensorflow.org/hub/tutorials/movenet). Both components are distributed under Apache 2.0. The app's info button includes credits and licenses.
 
-Tracking uses a **single frontal image**. The fitted atlas follows shoulders, the hip midpoint, eyes, elbows, wrists, knees and ankles. Wrist and ankle transforms carry the fingers and toes. The app holds detections briefly through gaps, then falls back to reference limb positions or fades the overlay if it loses the shoulders. This first port has no independent finger or jaw capture, segmentation, second camera, cross-view 3D solution, personalized Sweep, pulse sensor or HRV. Deep bends, profile turns, overlapping people and camera occlusion can produce poor alignment. The viewer shows illustrative anatomy.
+Tracking uses a **single camera**. The fitted atlas follows shoulders, the hip midpoint, eyes, elbows, wrists, knees and ankles. Wrist and ankle transforms carry the fingers and toes. Shoulder and hip labels must agree for three consecutive frames to switch sides during a turn. Ambiguous frames keep the last orientation. Cropped hips or reversed joint labels can delay or misidentify a turn. The app holds detections briefly through gaps, then falls back to reference limb positions or fades the overlay if it loses the shoulders. This first port has no independent finger or jaw capture, segmentation, second camera, cross-view 3D solution, personalized Sweep, pulse sensor or HRV. Deep bends, profile turns, overlapping people and camera occlusion can produce poor alignment. The viewer shows illustrative anatomy.
 
 ## Checks
 
@@ -49,4 +50,4 @@ python3 tests/model.py
 python3 tests/graphics.py /path/to/libGLESv2 /path/to/libEGL
 ```
 
-The second test links the packaged shaders and draws the full atlas in an offscreen buffer. It compares camera and atlas transforms, checks the cut plane, and exercises the crown effect and eight YUV display orientations using a synthetic chart. It draws each target from six angles and rejects empty or repeated views. It also checks neighboring anatomy, isolation and the center marker. These host tests leave on-device UI, camera permissions, performance, thermal behavior, audio playback and live pose accuracy to device testing.
+The second test links the packaged shaders and draws the full atlas in an offscreen buffer. It checks anatomical left and right from both hemispheres, compares camera and atlas transforms, checks the cut plane, and exercises the crown effect and eight YUV display orientations using a synthetic chart. It draws each target from six angles and rejects empty or repeated views. It also checks neighboring anatomy, isolation and the center marker. These host tests leave on-device UI, camera permissions, performance, thermal behavior, audio playback and live pose accuracy to device testing.

@@ -219,6 +219,10 @@ impl Focus {
         }
     }
 
+    pub fn facing(&self) -> rig::Facing {
+        rig::Facing::at(self.yaw)
+    }
+
     pub fn orbit(&mut self, delta: Vec2) {
         self.angle = None;
         self.yaw += delta.x;

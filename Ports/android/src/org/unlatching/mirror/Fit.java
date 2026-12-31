@@ -49,6 +49,8 @@ final class Fit {
     private final long[] last=new long[17];
     private float scale;
     private long lastFit, prevFrame;
+    private int turnFrames;
+    boolean rear,mirrored;
     float opacity;
     Fit() {
         Arrays.fill(group,body);
@@ -81,13 +83,31 @@ final class Fit {
     }
     /** Time is the monotonic sensor timestamp in milliseconds. */
     void update(Geometry cam,float[][] points,long ms) {
+        int side=cam.torsoSign(points);
+        if(ms-prevFrame>800)turnFrames=0;
+        if(side!=0 && (side<0)!=rear){
+            // Hold the last fit while confirming a turn. Never interpolate landmarks
+            // between the two opposite preview coordinate systems.
+            if(prevFrame!=0 && ++turnFrames<3){hold(ms);return;}
+            rear=side<0;
+            Arrays.fill(seen,null);
+            lastFit=0;opacity=0;
+        }
+        turnFrames=0;
+        mirrored=cam.frontCamera && !rear;
+        if(side==0 && lastFit!=0 && points[5][2]>=.25f && points[6][2]>=.25f){
+            // A missing hip plus reversed shoulder labels must not invert the skeleton.
+            float dx=(points[5][1]-points[6][1])*(mirrored?-1:1);
+            float dy=points[5][0]-points[6][0];
+            if(dx*body.row[0]+dy*body.row[3]<0){hold(ms);return;}
+        }
         float dt=prevFrame==0?100:bound(ms-prevFrame,1,120);
         prevFrame=ms;
         for(int i=0;i<17;i++){
             float[] q=points[i];
             if(seen[i]!=null && ms-last[i]>200)seen[i]=null;
             if(!(q[2]>=0.25f))continue;
-            float x=cam.x(q[1]), y=cam.y(q[0]);
+            float x=cam.x(q[1],mirrored), y=cam.y(q[0]);
             if(!(x>=0 && x<cam.width && y>=0 && y<cam.height))continue;
             Point p=new Point(x,y);
             if(seen[i]!=null){
@@ -99,10 +119,10 @@ final class Fit {
         }
         Point l=seen[5],r=seen[6];
         if(l==null || r==null || l.distance(r)<0.055f*cam.span){
-            opacity=lastFit==0?0:bound(1-(ms-lastFit)/300f,0,1);
+            hold(ms);
             return;
         }
-        int sign=cam.mirrored?1:-1;
+        int sign=mirrored || rear?1:-1;
         float separation=l.distance(r);
         Point shoulder=l.blend(r,0.5f);
         float measured=separation/324f;
@@ -145,5 +165,9 @@ final class Fit {
             chain(i,8,10,t*162,1315,t*212,1040,t*252,810,sign);
             chain(i,14,16,t*87,811,t*73,374,t*74,-3,sign);
         }
+    }
+    private void hold(long ms) {
+        prevFrame=ms;
+        opacity=lastFit==0?0:bound(1-(ms-lastFit)/300f,0,1);
     }
 }

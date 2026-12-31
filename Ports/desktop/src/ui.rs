@@ -1,7 +1,7 @@
 //! Final GL pass. Layout and hit regions share the same logical rectangles.
 //! Two typefaces share a persistent coverage atlas, including the practice text.
 mod study;
-use crate::focus::Focus;
+use crate::{focus::Focus, rig::Facing};
 use fontdue::{Font, FontSettings};
 use glam::{Vec2, vec2};
 use glow::HasContext;
@@ -17,6 +17,7 @@ pub enum Action {
     Camera,
     Pause,
     Reset,
+    Pan(bool),
     Zoom(f32),
     Opacity(f32),
     Explore,
@@ -36,7 +37,14 @@ pub enum Action {
     Voice,
 }
 
+const TOOLBAR_HEIGHT: f32 = 46.;
+const FOOTER: f32 = 53.;
+pub fn footer(practice: bool) -> f32 {
+    FOOTER + if practice { 70. } else { 0. }
+}
+
 type Color = [u8; 4];
+const TOOLBAR: Color = [10, 17, 22, 146];
 const BAR: Color = [10, 17, 22, 255];
 const LINE: Color = [37, 45, 49, 255];
 const DIM: Color = [194, 191, 175, 255];
@@ -238,6 +246,7 @@ const _: () = assert!(size_of::<Vertex>() == 32);
 #[derive(Default)]
 struct Frame {
     scale: f32,
+    pan_mode: bool,
     verts: Vec<Vertex>,
     hits: Vec<(Rect, Action)>,
     slider: Option<(Rect, f32)>,
@@ -298,6 +307,49 @@ impl Frame {
             pen.x += g.advance * k;
         }
     }
+    fn orientation(&mut self, font: &Face, facing: Facing, min: Vec2, max: Vec2) {
+        let (label, ink) = match facing {
+            Facing::Mirror => {
+                let a = min + Vec2::splat(4.);
+                let b = max - Vec2::splat(4.);
+                let corners = [a, vec2(b.x, a.y), b, vec2(a.x, b.y)];
+                for i in 0..4 {
+                    let p = corners[i];
+                    let q = corners[(i + 1) % 4];
+                    let tip = (q - p).normalize_or_zero() * 16.;
+                    self.stroke(p, q, 1.25, [115, 228, 207, 130]);
+                    self.stroke(p, p + tip, 2., MINT);
+                    self.stroke(q, q - tip, 2., MINT);
+                }
+                ("Mirror", MINT)
+            }
+            Facing::Back => ("Back", CREAM),
+            Facing::Profile => ("Profile", CREAM),
+        };
+        let width = font.width(label, 13.) + 22.;
+        let badge = Rect::new(
+            min.x + 14. + width * 0.5,
+            min.y.max(TOOLBAR_HEIGHT) + 27.,
+            width,
+            26.,
+        );
+        self.rect(badge, 13., [10, 17, 22, 224]);
+        self.text(font, label, badge.center, 13., ink);
+    }
+
+    fn navigation(&mut self, font: &Face, right: f32, top: f32) {
+        let center = vec2(right - 73., top + 31.);
+        self.rect(
+            Rect::new(center.x, center.y, 118., 34.),
+            10.,
+            [10, 17, 22, 224],
+        );
+        for (label, pan, dx) in [("Spin", false, -28.), ("Pan", true, 28.)] {
+            let button = Rect::new(center.x + dx, center.y, 55., 29.);
+            self.pill(font, label, button, self.pan_mode == pan, Action::Pan(pan));
+        }
+    }
+
     fn sun(&mut self, p: Vec2, ink: Color) {
         self.disk(p, 4., ink);
         for n in 0..8 {
@@ -417,6 +469,7 @@ impl Frame {
         w: f32,
         h: f32,
         plate: usize,
+        facing: Facing,
         camera: bool,
         paused: bool,
         opacity: f32,
@@ -428,13 +481,13 @@ impl Frame {
         self.verts.clear();
         self.hits.clear();
         self.slider = None;
-        let top = 46.;
-        let bottom = 53.;
+        let top = TOOLBAR_HEIGHT;
+        let bottom = FOOTER;
         let foot = h - bottom * 0.5;
         let head = top * 0.5;
         let rule = 1. / self.scale;
-        self.rect(Rect::new(w * 0.5, head, w, top), 0., BAR);
-        self.rect(Rect::new(w * 0.5, top, w, rule), 0., LINE);
+        // Keep the middle of the top edge clear, even at minimum width.
+        self.rect(Rect::new(w - 198., head, 382., 36.), 10., TOOLBAR);
         self.rect(Rect::new(w * 0.5, foot, w, bottom), 0., BAR);
         self.rect(Rect::new(w * 0.5, h - bottom, w, rule), 0., LINE);
 
@@ -498,29 +551,28 @@ impl Frame {
         let text_width = label_widths.iter().sum::<f32>() + 25.;
         let tools_on_top = w < text_width + 10. * 20. + 342.;
         let tool_x = if tools_on_top {
-            practice.center.x - 54. - 321.
+            w * 0.5 - 339.
         } else {
             w - 318.
         };
-        self.tools(tool_x, if tools_on_top { head } else { foot }, opacity);
-        let divider = if tools_on_top {
-            tool_x + 312.
+        let divider = tool_x - 8.;
+        let room = if tools_on_top { divider - 39. } else { 160. };
+        let status = control.shortened(&status.trim().to_uppercase(), 11.5, room);
+        let left_width = if tools_on_top {
+            tool_x + 300.
         } else {
-            tool_x - 12.
+            control.width(&status, 11.5) + 40.
         };
         self.rect(
-            Rect::new(divider, if tools_on_top { head } else { foot }, rule, 20.),
-            0.,
-            LINE,
+            Rect::new(8. + left_width * 0.5, head, left_width, 36.),
+            10.,
+            TOOLBAR,
         );
+        let tools_y = if tools_on_top { head } else { foot };
+        self.tools(tool_x, tools_y, opacity);
+        self.rect(Rect::new(divider, tools_y, rule, 20.), 0., LINE);
 
-        let left_limit = if tools_on_top {
-            tool_x
-        } else {
-            practice.center.x - 54.
-        };
-        let status = control.shortened(&status.trim().to_uppercase(), 11.5, left_limit - 148.);
-        let explore = Rect::new(left_limit - 56., head, 96., 32.);
+        let explore = Rect::new(practice.center.x - 110., head, 96., 32.);
         self.hits.push((explore, Action::Explore));
         self.rect(explore, 8., SELECTED);
         self.disk(explore.center - vec2(30., 0.), 6., MINT);
@@ -570,6 +622,11 @@ impl Frame {
             );
             x += span;
         }
+        let stage_end = h - footer(cue.is_some());
+        if !camera {
+            self.navigation(control, w, top);
+        }
+        self.orientation(control, facing, Vec2::ZERO, vec2(w, stage_end));
         if let Some(text) = cue {
             let y = h - bottom - 35.;
             self.rect(Rect::new(w * 0.5, y, w, 70.), 0., [10, 17, 22, 246]);
@@ -769,6 +826,8 @@ impl Ui {
         height: i32,
         scale: f32,
         plate: usize,
+        pan_mode: bool,
+        facing: Facing,
         camera: bool,
         paused: bool,
         opacity: f32,
@@ -786,6 +845,7 @@ impl Ui {
         }
         let s = scale;
         self.frame.scale = s;
+        self.frame.pan_mode = pan_mode;
         if focus.open {
             self.frame.study(
                 &self.controls,
@@ -802,6 +862,7 @@ impl Ui {
                 width as f32 / s,
                 height as f32 / s,
                 plate,
+                facing,
                 camera,
                 paused,
                 opacity,
@@ -872,13 +933,15 @@ mod tests {
             for dpi in [1., 1.25, 1.5, 2.] {
                 frame.scale = dpi;
                 for practice in [Some(cue), Some("Rest."), None] {
+                    let camera = practice.is_some();
                     frame.paint(
                         &controls,
                         &prose,
                         w,
                         520.,
                         9,
-                        true,
+                        Facing::Mirror,
+                        camera,
                         false,
                         0.81,
                         "Profile",
@@ -886,7 +949,16 @@ mod tests {
                         "WWWWWWWWWWWWWW",
                         practice == Some(cue),
                     );
+                    for pan in [true, false] {
+                        assert_eq!(
+                            frame.hits.iter().any(|(_, a)| *a == Action::Pan(pan)),
+                            !camera
+                        );
+                    }
                     for (i, &(r, action)) in frame.hits.iter().enumerate() {
+                        if r.center.y <= TOOLBAR_HEIGHT {
+                            assert!((r.center.x - w * 0.5).abs() > r.size.x * 0.5 + 24.);
+                        }
                         assert_eq!(frame.hit(r.center.x * dpi, r.center.y * dpi), Some(action));
                         for (other, _) in &frame.hits[i + 1..] {
                             let gap = (r.center - other.center).abs() - (r.size + other.size) * 0.5;

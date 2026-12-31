@@ -68,8 +68,16 @@ gl.glClear(0x4100)
 gl.glEnable(0x0B71)
 gl.glUseProgram(body)
 uniform(body,b'viewport',w,h)
-uniform(body,b'scale',.345)
-uniform(body,b'spin',1,0,790)
+bounds=list(struct.iter_unpack('>6f',apk.read('assets/bounds.bin')))
+feet=min(b[4] for b in bounds)
+crown=max(b[5] for b in bounds)
+center=(crown+feet)/2
+radius=max(math.hypot(x,y+90) for b in bounds for x in b[:2] for y in b[2:4])
+uniform(body,b'scale',.9*min(h/(crown-feet),w/(2*radius)))
+def spin(yaw,center):
+    cosine=math.cos(yaw)
+    uniform(body,b'spin',cosine,math.sin(yaw),center,-1 if cosine>1e-5 else 1)
+spin(0,center)
 uniform(body,b'offset',w/2,h/2)
 uniform(body,b'paint',1,.84,.73,1)
 uniform(body,b'halfWidth',0)
@@ -89,6 +97,9 @@ gl.glReadPixels(0,0,w,h,0x1908,0x1401,pixels)
 assert gl.glGetError()==0
 visible=sum(x>0 for x in pixels.raw[::4])
 assert visible>0.12*w*h and visible<0.8*w*h,visible
+rows_hit=[k//w for k,r in enumerate(pixels.raw[::4]) if r]
+assert min(rows_hit)>=.049*h and max(rows_hit)<.951*h
+assert min(rows_hit)<.07*h and max(rows_hit)>.93*h
 print('PASS atlas coverage',visible,'of',w*h)
 # The camera path should reproduce atlas projection under an equivalent
 # calibration. A thin section should then reveal a much smaller slice.
@@ -106,8 +117,16 @@ def draw_body():
     return sum(x>0 for x in read()[::4])
 flag(body,b'tracked',1)
 uniform(body,b'rowX',-1,0,0)
-uniform(body,b'rowY',0,-1,790)
+uniform(body,b'rowY',0,-1,center)
 assert draw_body()==visible
+spin(math.pi,center)
+flag(body,b'tracked',0)
+draw_body()
+rear=read()
+flag(body,b'tracked',1)
+draw_body()
+assert rear==read()
+spin(0,center)
 uniform(body,b'plane',0,0,1,1230)
 uniform(body,b'halfWidth',46)
 slice_pixels=draw_body()
@@ -157,7 +176,25 @@ print('PASS light opens beyond the crown')
 # Camera-free Study renders the actual selected index ranges. Verify the six
 # axes on every entry, including the joints, vessels and tiny auditory ossicles.
 rows=list(csv.DictReader(apk.read('assets/Focus.tsv').decode('utf8').splitlines(),delimiter='\t'))
-bounds=list(struct.iter_unpack('>6f',apk.read('assets/bounds.bin')))
+gl.glBindVertexArray(vao)
+gl.glEnable(0x0B71)
+gl.glUseProgram(body)
+flag(body,b'tracked',0)
+uniform(body,b'halfWidth',0)
+uniform(body,b'elevation',1,0)
+# A mirrored front and a true rear both put the subject's left arm on screen left.
+for close in (False,True):
+    uniform(body,b'focus',0,-90,1183,500 if close else 0)
+    for angle in (0,45,135,180,-135,-45):
+        spin(math.radians(angle),1183)
+        for side,sense in [('Left',-1),('Right',1)]:
+            arm=next(r for r in rows if r['name']==side+' humerus')
+            start,num=map(int,arm['ranges'].split(':'))
+            gl.glClear(0x4100)
+            gl.glDrawElements(4,num,0x1405,c.c_void_p(start*4))
+            xs=[k%w for k,r in enumerate(read()[::4]) if r]
+            assert xs and sense*(sum(xs)/len(xs)-w/2)>20,(close,angle,side)
+print('PASS atlas and Study laterality from both hemispheres')
 groups=list(struct.iter_unpack('>2I',apk.read('assets/groups.bin')))
 marker=program('frame.vert','marker.frag')
 gl.glBlendFunc(0x302,0x303)
@@ -175,7 +212,7 @@ def detail(item,yaw,pitch,context=False):
     uniform(body,b'scale',min(w,h)/(2.38*radius))
     uniform(body,b'focus',*xyz,3.1*radius)
     uniform(body,b'jointRadius',radius if item['kind']=='Joint' else 0)
-    uniform(body,b'spin',math.cos(yaw),math.sin(yaw),0)
+    spin(yaw,0)
     uniform(body,b'elevation',math.cos(pitch),math.sin(pitch))
     if context:
         flag(body,b'contextPass',1)

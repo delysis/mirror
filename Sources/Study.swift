@@ -8,7 +8,7 @@ struct StudyTarget: Identifiable {
     let ranges: [Range<Int>]
     let focus: SIMD4<Float>
     let cues: [String]
-    let initial: StudyOrbit
+    var initial: StudyOrbit
     var stage: String? = nil
     // The last two cues use a hand and foot to point to the entire body.
     // Keep them distinct from reports about the thumb and toe themselves.
@@ -54,6 +54,21 @@ struct StudyOrbit {
     var zoom: Float = 1
     var isolated = false
     var overview = false
+    var pan = CGSize.zero
+    var orientation: ViewFacing { ViewFacing(yaw:yaw,pitch:pitch) }
+
+    func moved(_ drag: CGSize, in size: CGSize, panning: Bool, zoom factor: Float = 1) -> Self {
+        var result = self
+        if panning {
+            result.pan.width += drag.width / size.width
+            result.pan.height += drag.height / size.height
+        } else {
+            result.yaw -= orientation.sign * 0.008 * Float(drag.width)
+            result.pitch = min(.pi/2,max(-.pi/2,pitch + 0.008 * Float(drag.height)))
+        }
+        result.zoom = min(3.5,max(0.25,zoom*factor))
+        return result
+    }
 }
 
 enum StudyEntry: String, Identifiable {
@@ -153,10 +168,11 @@ final class StudyScene {
         encoder.setVertexBuffer(vertices, offset:0, index:0)
         let size = pose.overview ? min(height * 0.94, width * 1.88) : min(width,height) * 0.91 * pose.zoom
         let focus = pose.overview ? SIMD4<Float>(0,-90,775,900) : target.focus
-        let angles = SIMD4<Float>(pose.yaw, pose.pitch, size/width, size/height)
+        let angles = SIMD4<Float>(pose.yaw, pose.pitch, pose.orientation.sign*size/width, size/height)
         func paint(_ ranges: [Range<Int>], highlighted: Bool) {
             var params = (focus, angles, SIMD4<Float>(highlighted ? 1 : 0,
-                target.kind == "Joint" && !pose.overview ? 1 : 0, pose.overview ? 1 : 0, max(3,2/pose.zoom)))
+                target.kind == "Joint" && !pose.overview ? 1 : 0, pose.overview ? 1 : 0, max(3,2/pose.zoom)),
+                SIMD2<Float>(2*Float(pose.pan.width),-2*Float(pose.pan.height)))
             let length = MemoryLayout.size(ofValue:params)
             encoder.setVertexBytes(&params, length:length, index:1)
             encoder.setFragmentBytes(&params, length:length, index:1)
@@ -244,6 +260,82 @@ let studyCream = Color(red:0.968,green:0.946,blue:0.867)
 let studyMint = Color(red:0.434,green:0.865,blue:0.797)
 let studyGold = Color(red:1,green:0.79,blue:0.394)
 
+/// The rim belongs to the viewport. It never intercepts a touch or a pick.
+extension View {
+    func viewFrame(_ facing: ViewFacing, miniature: Bool = false, trailing: Bool = false, top: CGFloat = 0) -> some View {
+        overlay(alignment:trailing ? .topTrailing:.topLeading) {
+            ZStack(alignment:trailing ? .topTrailing:.topLeading) {
+                if facing.mirrored {
+                    let rim = RoundedRectangle(cornerRadius:miniature ? 8:16,style:.continuous)
+                    rim.strokeBorder(LinearGradient(colors:[studyMint,studyMint.opacity(0.42),
+                        studyMint.opacity(0.28),studyMint.opacity(0.7)],
+                        startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:miniature ? 1:1.5)
+                        .padding(miniature ? 2:5)
+                }
+                if !miniature {
+                    HStack(spacing:6) {
+                        if facing.mirrored {
+                            RoundedRectangle(cornerRadius:3).strokeBorder(lineWidth:1.3)
+                                .frame(width:11,height:15)
+                                .overlay {
+                                    Path { p in
+                                        p.move(to:CGPoint(x:3,y:8)); p.addLine(to:CGPoint(x:7,y:4))
+                                        p.move(to:CGPoint(x:4,y:11)); p.addLine(to:CGPoint(x:8,y:7))
+                                    }.stroke(style:StrokeStyle(lineWidth:1.1,lineCap:.round))
+                                }
+                        }
+                        Text(facing.rawValue).font(.system(size:12,weight:.semibold))
+                    }
+                    .foregroundStyle(facing.mirrored ? studyMint:studyCream)
+                    .padding(.horizontal,10).frame(height:26)
+                    .background(studyInk.opacity(0.88),in:Capsule())
+                    .overlay { Capsule().strokeBorder((facing.mirrored ? studyMint:studyCream).opacity(0.24)) }
+                    .padding(13).padding(.top,top)
+                }
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .accessibilityValue(facing.rawValue)
+    }
+}
+
+struct GlassHeader: View {
+    var body: some View {
+        LinearGradient(colors:[studyInk.opacity(0.74),studyInk.opacity(0.46),studyInk.opacity(0.18)],
+                       startPoint:.top,endPoint:.bottom)
+            .allowsHitTesting(false)
+    }
+}
+
+struct DragMode: View {
+    @Binding var panning: Bool
+    var compact = false
+    private func choice(_ pan: Bool) -> some View {
+        let active = pan == panning
+        let label = pan ? "Pan":"Spin"
+        return Button { panning = pan } label: {
+            HStack(spacing:4) {
+                if !compact { Image(systemName:pan ? "arrow.up.and.down.and.arrow.left.and.right":"rotate.3d") }
+                Text(label)
+            }
+            .font(.system(size:12,weight:.semibold))
+            .foregroundStyle(active ? studyMint:studyCream.opacity(0.85))
+            .frame(minWidth:compact ? 40:60,minHeight:compact ? 34:28)
+            .background(active ? studyMint.opacity(0.16):.clear,in:RoundedRectangle(cornerRadius:7))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected:[])
+        .help(pan ? "Drag to move the view" : "Drag to rotate the body")
+        #if MIRROR_MAP_TEST
+        .background(MapControlProbe(label))
+        #endif
+    }
+    var body: some View {
+        HStack(spacing:2) { choice(false); choice(true) }.fixedSize()
+            .padding(2).background(studyInk,in:RoundedRectangle(cornerRadius:9))
+            .overlay { RoundedRectangle(cornerRadius:9).strokeBorder(studyMint.opacity(0.2)) }
+    }
+}
+
 struct StudyButton: View {
     let symbol, title: String
     let selected: Bool
@@ -255,7 +347,7 @@ struct StudyButton: View {
         Button(action:action) {
             Image(systemName:symbol).font(.system(size:16,weight:.medium))
                 .foregroundStyle(selected ? studyGold : studyMint)
-                .frame(width:44,height:44).contentShape(Rectangle())
+                .frame(minWidth:30,idealWidth:44,maxWidth:44).frame(height:44).contentShape(Rectangle())
                 .background(selected ? studyGold.opacity(0.11) : .clear, in:RoundedRectangle(cornerRadius:12))
         }.buttonStyle(.plain).help(title).accessibilityLabel(title)
         #if MIRROR_MAP_TEST
@@ -362,6 +454,7 @@ struct StudyView: View {
     @State private var voice = false
     @State private var reader = AVSpeechSynthesizer()
     @State private var orbit = StudyOrbit()
+    @State private var panning = false
     @GestureState private var drag = CGSize.zero
     @GestureState private var magnify: CGFloat = 1
     private let stages = ["Locate","Inhabit","Integrate"]
@@ -671,43 +764,46 @@ struct StudyView: View {
             GeometryReader { g in
                 let locator = min(g.size.height*0.72, g.size.width * (compact ? 0.35 : 0.37))
                 let side = max(0,locator*0.25)
-                let delta = Float(0.008)
                 let phaseZoom: Float = [0.76,1.0,0.46][step]
-                let live = StudyOrbit(yaw:orbit.yaw+delta*Float(drag.width),
-                        pitch:min(1.56,max(-1.56,orbit.pitch+delta*Float(drag.height))),
-                        zoom:min(3.5,max(0.25,phaseZoom*orbit.zoom*Float(magnify))),isolated:orbit.isolated)
+                let canvas = CGSize(width:max(1,g.size.width-side*2),height:max(1,g.size.height))
+                let live = orbit.moved(drag,in:canvas,panning:panning,zoom:phaseZoom*Float(magnify))
+                let rear = live.orientation == .back
+                let overview = StudyOrbit(yaw:rear ? .pi : 0,overview:true)
                 ZStack(alignment:.leading) {
                     StudySurface(scene:scene,target:t,orbit:live)
                         .frame(width:max(1,g.size.width-side*2),height:max(1,g.size.height))
+                        .viewFrame(live.orientation)
                         .padding(.leading,side*2)
                         .accessibilityLabel("\(t.name), magnified")
-                    StudySurface(scene:scene,target:t,orbit:StudyOrbit(overview:true))
+                    StudySurface(scene:scene,target:t,orbit:overview)
                         .frame(width:side*2,height:locator)
                         .overlay {
                             Circle().stroke(studyGold,lineWidth:1.8).frame(width:14,height:14)
                                 .offset(x:-CGFloat(t.focus.x)*locator*0.47/900,
                                         y:CGFloat(775-t.focus.z)*locator*0.47/900)
-                        }.accessibilityLabel("Location on the body, front view")
+                        }.viewFrame(overview.orientation, miniature:true)
+                        .accessibilityLabel(rear ? "Location on the body, back view" : "Location on the body, mirrored front view")
                     if t.kind == "Joint" {
                         Image(systemName:"scope").font(.system(size:26,weight:.light)).foregroundStyle(studyMint)
-                            .position(x:g.size.width/2+side,y:g.size.height/2).accessibilityHidden(true)
+                            .position(x:g.size.width/2+side+live.pan.width*canvas.width,
+                                      y:g.size.height/2+live.pan.height*canvas.height).accessibilityHidden(true)
                     }
                 }.frame(width:g.size.width,height:g.size.height)
                 .contentShape(Rectangle())
                 .gesture(DragGesture().updating($drag) { v,d,_ in d = v.translation }.onEnded { v in
-                    orbit.yaw += delta*Float(v.translation.width)
-                    orbit.pitch = max(-1.56,min(1.56,orbit.pitch+delta*Float(v.translation.height)))
+                    orbit = orbit.moved(v.translation,in:canvas,panning:panning)
                 })
                 .simultaneousGesture(MagnifyGesture().updating($magnify) { v,z,_ in z = v.magnification }
                     .onEnded { v in orbit.zoom = max(0.35,min(3.5,orbit.zoom*Float(v.magnification))) })
                 .onTapGesture(count:2) { orbit = t.initial }
             }
             HStack(spacing:0) {
+                DragMode(panning:$panning,compact:compact)
                 StudyButton("minus.magnifyingglass","Zoom out") { orbit.zoom = max(0.35,orbit.zoom/1.3) }
                 ViewThatFits(in:.horizontal) {
                     HStack(spacing:0) {
                         ForEach(angles.indices,id:\.self) { i in
-                            let active = abs(orbit.yaw-angles[i].1)<0.01 && abs(orbit.pitch-angles[i].2)<0.01
+                            let active = abs((orbit.yaw-angles[i].1).remainder(dividingBy:2 * .pi))<0.01 && abs(orbit.pitch-angles[i].2)<0.01
                             Button(angles[i].0) { switchAngle(i) }
                                 .buttonStyle(.plain).font(.subheadline.weight(.medium))
                                 .padding(.horizontal,compact ? 6:12).frame(height:38)
@@ -720,7 +816,7 @@ struct StudyView: View {
                             Button(angles[i].0) { switchAngle(i) }
                         }
                     } label: {
-                        Label(angles.first { abs(orbit.yaw-$0.1)<0.01 && abs(orbit.pitch-$0.2)<0.01 }?.0 ?? "Orbit",
+                        Label(angles.first { abs((orbit.yaw-$0.1).remainder(dividingBy:2 * .pi))<0.01 && abs(orbit.pitch-$0.2)<0.01 }?.0 ?? "Orbit",
                               systemImage:"rotate.3d").frame(minHeight:40)
                     }.fixedSize()
                 }
@@ -732,6 +828,7 @@ struct StudyView: View {
     private func switchAngle(_ index: Int) {
         orbit.yaw = angles[index].1
         orbit.pitch = angles[index].2
+        orbit.pan = .zero
         orbit.zoom = 1
     }
     private func prompt(_ t: StudyTarget,compact: Bool) -> some View {

@@ -4,7 +4,11 @@ Apple silicon  ·  macOS 14 or later  ·  Metal
 
 ## With the camera off
 
-Drag across the atlas to turn it, or vertically to tilt it. At a width of at least 1.6 times the canvas height, Mirror starts with front and back together. Both views follow the same controls. The split icon toggles the second view. Select an angle to jump to it, pinch to zoom, and switch the orbit icon to the hand to drag a detail into the center. Press **R** to reset the view.
+Radiance opens with the whole body in frame. At a width of at least 1.6 times the canvas height, Mirror shows the front and back together. The split icon toggles the second view.
+
+The mint frame and **Mirror** badge mark a reflected front view. **Back** shows the body as you would see it standing behind someone. The body's left hand stays on your left in both views. At profile the reflection ends. The badges follow the viewing angle as you turn or swap the views.
+
+Choose **Spin** to turn or tilt the body, or **Pan** to drag a detail into the center. Drag in either pane to move both. Pinch or use **+** and **−** to zoom. Press **R** to reset. The **Back** anatomy layer starts at the rear and highlights posterior structures. The **Back** angle lets you see any layer from behind.
 
 Press **Y** to frame the pelvis. Compare **Whole**, **Bones** and **Muscle** without changing the angle. **Floor** opens from below. **Bladder** uses a closer crop. In a live single-person view Mirror can center on a tracked hip. A group keeps the full frame.
 
@@ -14,7 +18,7 @@ Choose **Study** or press **I**. From Pelvis this opens 38 local targets, beginn
 
 ## The mirror
 
-Camera starts the live mirror. Your left stays on the left. Start looking
+Camera starts with a frontal mirror. The camera image, anatomy, and guides turn together when the tracked torso turns away. The last orientation holds through brief tracking gaps. A group shares the primary subject’s orientation. Start looking
 straight ahead, then turn your head and shoulders separately. In Radiance
 the heart lights the other layers. Try opening your mouth in Head, rolling
 one shoulder in Bones, and spreading your fingers in Whole.
@@ -47,7 +51,7 @@ For [Mirror Sensor](sensors.md) with optional LiDAR, press **J**.
 For Continuity Camera, lock the iPhone and set it on its side, with the rear cameras facing you.
 Leave Wi-Fi and Bluetooth enabled on both devices. Press **U** or click
 the iPhone icon to add the second view. **C** starts the pair. The Mac
-appears on the left and the iPhone on the right. Both views are mirrored.
+appears on the left and the iPhone on the right. Each camera follows its own viewing angle. A side camera can show a direct view while the front camera shows a reflection.
 If the phone disconnects, use Retry on the right. **U** returns to one
 camera. **C** stops both. The camera choice resets when the app closes.
 

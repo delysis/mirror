@@ -8,20 +8,42 @@ import ImageIO
 @main struct RenderChecks {
     static func checkAtlas(_ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
         let size=V2(720,500)
-        let directions:[(Float,Float,CameraPoint)]=[
-            (0,0,CameraPoint(0,-1,0)), (.pi,0,CameraPoint(0,1,0)),
-            (-.pi/2,0,CameraPoint(1,0,0)), (.pi/2,0,CameraPoint(-1,0,0)),
-            (0,.pi/2,CameraPoint(0,0,1)), (0,-.pi/2,CameraPoint(0,0,-1))]
+        let directions:[(Float,Float,CameraPoint,ViewFacing)]=[
+            (0,0,CameraPoint(0,-1,0),.mirror), (.pi,0,CameraPoint(0,1,0),.back),
+            (-.pi/2,0,CameraPoint(1,0,0),.side), (.pi/2,0,CameraPoint(-1,0,0),.side),
+            (0,.pi/2,CameraPoint(0,0,1),.above), (0,-.pi/2,CameraPoint(0,0,-1),.below)]
+        // Orbit can wrap through profile in either direction. A stale live
+        // orientation must never override the angle of an independent pane.
+        for degrees in stride(from:-540,through:540,by:5) {
+            let yaw=Float(degrees)*Float.pi/180
+            let angle=abs(degrees)%360
+            let direct=angle>=90 && angle<=270
+            let pane=Exposure(atlasYaw:yaw,liveFacing:direct ? .mirror:.back)
+            precondition(pane.facing.mirrored == !direct)
+        }
+        // An almost side-on camera can wobble across profile repeatedly.
+        // Reflection should resume only after a clear turn toward the camera.
+        for sign in [Float(-1),Float(1)] {
+            var feed=ViewFacing.mirror
+            for degrees in [90,88,92,87,93,140,180,95,89] {
+                feed.follow(yaw:sign*Float(degrees)*Float.pi/180)
+                precondition(!feed.mirrored)
+                if degrees>=140 {precondition(feed == .back)}
+            }
+            feed.follow(yaw:0)
+            precondition(feed == .mirror)
+        }
         for plate in Plate.allCases {
             var e=Exposure(plate:plate)
             let initial=e.setup(size).0!
-            for (yaw,pitch,expected) in directions {
+            for (yaw,pitch,expected,facing) in directions {
                 e.atlasYaw=yaw
                 e.atlasPitch=pitch
                 e.atlasZoom=1.7
                 e.atlasCenter=0.125
                 e.atlasHorizontal=0.2
                 let rig=e.setup(size).0!
+                precondition(e.facing==facing)
                 precondition(abs(rig.scale-initial.scale*1.7)<0.001)
                 let bone=rig.transforms[130]
                 precondition(simd_distance(CameraPoint(bone.depth.x,bone.depth.y,bone.depth.z),expected)<0.001)
@@ -29,8 +51,9 @@ import ImageIO
                 let b=bone.camera(CameraPoint(87,-80,811),rig.scale)
                 precondition(abs(simd_distance(a,b)/rig.scale-174)<0.01)
                 if plate == .pelvis {
-                    let p=bone.point(0,e.pelvicLayer.center)
-                    precondition(simd_distance(p,size*V2(0.3,0.625))<0.01)
+                    var p=bone.point(0,e.pelvicLayer.center)
+                    if facing == .mirror {p.x=size.x-p.x}
+                    precondition(simd_distance(p,size*V2(0.7,0.625))<0.01)
                 }
             }
         }
@@ -39,10 +62,37 @@ import ImageIO
         var dark=e
         dark.opacity=0
         let blank=try draw(nil,dark,w,h)
+        // The default light view must fit the same head and feet as Whole.
+        // Pan right to catch a second flip in the final Metal pass. Disable
+        // bloom so that only actual anatomy can light the area below each ankle.
+        let viewport=V2(Float(w),Float(h))
+        for yaw in [Float(0),Float.pi] {
+            let light=Exposure(plate:.radiant,power:0,atlasYaw:yaw,atlasHorizontal:0.2)
+            let whole=Exposure(plate:.whole,atlasYaw:yaw,atlasHorizontal:0.2)
+            let model=light.setup(viewport).0!,reference=whole.setup(viewport).0!
+            precondition(model.scale==reference.scale)
+            let crown=model.transforms[1].point(0,1632)
+            precondition(crown.y>0 && simd_distance(crown,reference.transforms[1].point(0,1632))<0.01)
+            let pixels=try draw(nil,light,w,h)
+            for i in 0...1 {
+                let side:Float=i==0 ? -74:74
+                var ankle=model.transforms[20+i].point(side,-3,y:-74)
+                precondition(simd_distance(ankle,reference.transforms[20+i].point(side,-3,y:-74))<0.01)
+                if yaw==0 {ankle.x=viewport.x-ankle.x}
+                precondition(i==0 ? ankle.x>0.7*viewport.x:ankle.x<0.7*viewport.x)
+                let x=Int(ankle.x),y=Int(ankle.y)
+                precondition(x>=12 && x+12<w && y>0 && y+16<h)
+                var lit=0
+                for v in (y+2)...(y+16) {
+                    for u in (x-12)...(x+12) where pixels[v*w+u] != blank[v*w+u] {lit+=1}
+                }
+                precondition(lit>20,"Missing foot in panned Radiance view")
+            }
+        }
         var prior=[[UInt32]]()
         for layer in PelvicLayer.allCases {
             e.pelvicLayer=layer
-            for (yaw,pitch,_) in directions {
+            for (yaw,pitch,_,_) in directions {
                 e.atlasYaw=yaw
                 e.atlasPitch=pitch
                 let model=e.setup(size).0!
@@ -74,7 +124,48 @@ import ImageIO
         precondition(e.framing(size,src).k>k*1.5)
         e.others=[model]
         precondition(e.framing(size,src).k==k)
-        print("PASS rigid orbit for all plates, 30 pelvic renders, solo crop and group framing")
+        print("PASS orbit and pan, full-body Radiance, 30 pelvic renders, solo crop and group framing")
+    }
+
+    /// Use one asymmetric camera image and one set of marker coordinates for
+    /// both views. The camera composite and the separate guide pass must agree.
+    static func checkLiveFacing(_ front:Exposure,_ plain:[UInt32],
+                                _ draw:(String?,Exposure,Int,Int)throws->[UInt32]) throws {
+        precondition(!front.idle && front.facing == .mirror && !front.guides && front.opacity==0)
+        let frame=front.frame!,w=frame.width,h=frame.height
+        precondition(plain.count==w*h)
+        var rear=front
+        rear.liveFacing = .back
+        let direct=try draw(nil,rear,w,h)
+        let buffer=frame.pixelBuffer
+        precondition(CVPixelBufferLockBaseAddress(buffer,.readOnly)==0)
+        let source=CVPixelBufferGetBaseAddress(buffer)!
+        var errors=0
+        for y in stride(from:0,to:h,by:11) {
+            for x in stride(from:0,to:w,by:13) {
+                let original=source.loadUnaligned(fromByteOffset:y*CVPixelBufferGetBytesPerRow(buffer)+4*x,as:UInt32.self)
+                if plain[y*w+(w-1-x)]&0xffffff != original&0xffffff {errors+=1}
+                if direct[y*w+x]&0xffffff != original&0xffffff {errors+=1}
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer,.readOnly)
+        precondition(errors<3,"Live image disagrees with sensor orientation")
+
+        var mirror=front
+        mirror.guides=true
+        rear.guides=true
+        let a=try draw(nil,mirror,w,h),b=try draw(nil,rear,w,h)
+        var ink=0,unmatched=0
+        for y in 0..<h {
+            for x in 0..<w {
+                let i=y*w+x,j=y*w+(w-1-x)
+                let first=a[i] != plain[i],second=b[j] != direct[j]
+                if first || second {ink+=1}
+                if first != second {unmatched+=1}
+            }
+        }
+        precondition(ink>500 && unmatched*100<ink*3,"Guides separated from the camera image")
+        print("PASS frontal reflection and direct rear camera, guide pixels",ink,"unmatched",unmatched)
     }
 
     /// Swap observation order every frame while two independent subjects move.
@@ -525,7 +616,7 @@ import ImageIO
         let basis=Projection(origin:V2(560,890),right:V2(2.5,0),down:V2(0,2.5))
         func portrait(_ yaw:Float)->Exposure {
             let model=Rig(basis,map:nil,trim:Trim(),plate:.back,idle:true,yaw:yaw)
-            return Exposure(frame:frame,rig:model,plate:.back,look:.cast,idle:false)
+            return Exposure(frame:frame,rig:model,plate:.back,look:.cast,idle:false,liveFacing:ViewFacing(yaw:yaw))
         }
         let front=portrait(0)
         var plain=front
@@ -790,6 +881,7 @@ import ImageIO
         let s=Session()
         for p in Plate.allCases {
             s.plate=p
+            if p == .back {precondition(s.exposure.facing == .back)}
             try save(p.rawValue,s.exposure,780,850)
         }
         do {
@@ -881,8 +973,8 @@ import ImageIO
                 try save(name+"-"+look.label,s.exposure,w,h)
             }
             s.look = .glass
-            // The wearer’s left shoulder has larger camera x and always
-            // appears on the left of the mirrored image.
+            // These front-facing fixtures have the wearer's left shoulder
+            // at larger x in the original camera coordinates.
             let marks=s.exposure.rig!.guides
             precondition(marks[1].x>marks[0].x)
             if name=="chest" || name=="lunge" {
@@ -918,23 +1010,7 @@ import ImageIO
             s.guides=false
             s.visible=false
             let plain=try save(name+"-plain",s.exposure,w,h)
-            if name=="desk" {
-                // Compare the displayed camera pixels with their true source
-                // reflected horizontally. No user-facing switch can disable this.
-                let buffer=f.pixelBuffer
-                CVPixelBufferLockBaseAddress(buffer,.readOnly)
-                let source=CVPixelBufferGetBaseAddress(buffer)!
-                var errors=0
-                for y in stride(from:0,to:h,by:11) {
-                    for x in stride(from:0,to:w,by:13) {
-                        let original=source.loadUnaligned(fromByteOffset:y*CVPixelBufferGetBytesPerRow(buffer)+4*(w-1-x),as:UInt32.self)
-                        if plain[y*w+x]&0xffffff != original&0xffffff {errors+=1}
-                    }
-                }
-                CVPixelBufferUnlockBaseAddress(buffer,.readOnly)
-                print("Mirror mismatch count",errors)
-                precondition(errors<3)
-            }
+            if name=="desk" {try checkLiveFacing(s.exposure,plain,save)}
             // Compare against the same shell and lighting without any anatomy.
             var control=s.exposure
             control.rig=nil;control.opacity=0.95
@@ -946,28 +1022,31 @@ import ImageIO
             s.magnify()
             precondition(s.focus != nil)
             try save(name+"-zoom",s.exposure,w,h)
-            // Test mirrored drag, compensation for letterboxing and shoulder pinning.
+            // Drag and pin in displayed coordinates, including letterboxing.
 
             let viewport=V2(Float(w),Float(h)),src=V2(Float(f.width),Float(f.height))
             let size=CGSize(width:w,height:h)
             let layout=Framing(view:viewport,source:src,focus:s.focus)
             let start=CGPoint(x:w/2,y:h/2)
+            let dragSign:Float=s.exposure.facing == .mirror ? -1:1
             let before=s.exposure.rig!.guides[2]
             s.drag(start:start,translation:CGSize(width:20,height:10),in:size)
             s.endDrag()
             let moved=s.exposure.rig!.guides[2]
-            precondition(simd_distance((moved-before)*layout.k,V2(-20,10))<0.01)
+            precondition(simd_distance((moved-before)*layout.k,V2(20*dragSign,10))<0.01)
             s.reset()
             s.pin()
             precondition(s.fixed != nil)
             let markers=s.exposure.rig!.guides
             let plainLayout=Framing(view:viewport,source:src,focus:nil)
             let ring=markers[1]*plainLayout.k+plainLayout.offset
-            s.drag(start:CGPoint(x:CGFloat(Float(w)-ring.x),y:CGFloat(ring.y)),translation:CGSize(width:6,height:11),in:size)
+            let reflect=s.exposure.facing == .mirror
+            let screenX=reflect ? Float(w)-ring.x:ring.x
+            s.drag(start:CGPoint(x:CGFloat(screenX),y:CGFloat(ring.y)),translation:CGSize(width:6,height:11),in:size)
             s.endDrag()
             let after=s.exposure.rig!.guides
             precondition(simd_distance(after[0],markers[0])<0.01)
-            precondition(simd_distance((after[1]-markers[1])*plainLayout.k,V2(-6,11))<0.01)
+            precondition(simd_distance((after[1]-markers[1])*plainLayout.k,V2(reflect ? -6:6,11))<0.01)
             s.reset()
             precondition(s.fixed==nil && s.focus==nil && s.trim==Trim())
             s.freeze()

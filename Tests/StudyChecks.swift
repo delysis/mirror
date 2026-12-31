@@ -190,7 +190,8 @@ enum StudyChecks {
             var state = MapSettings()
             state.pose.layer = layer
             if name == "muscles" { state.lastPick = glute }
-            let detail = name == "focus" ? scene.path.practice(for:scene.targets[glute]) : nil
+            var detail = name == "focus" ? scene.path.practice(for:scene.targets[glute]) : nil
+            detail?.initial = StudyOrbit(yaw:.pi)
             let view = StudyView(renderer:renderer,preview:scene,store:store,journal:log,mode:.guided,index:5,
                                  map:detail == nil,settings:state,focus:detail)
                 .frame(width:CGFloat(w),height:CGFloat(h)).environment(\.colorScheme,.dark)

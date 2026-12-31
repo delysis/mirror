@@ -1,7 +1,7 @@
 use crate::{
     focus::Focus,
     pose::Image,
-    rig::{self, Atlas, GROUPS},
+    rig::{self, Atlas, Facing, GROUPS},
 };
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use glow::{self as g, HasContext as _};
@@ -81,7 +81,7 @@ void main(){
         pixel=vec4(vec3(1.,.74,.25)+opening*glass*vec3(0.,.3,.74),
                    min(.78,halo*intensity+opening*(.70*beam+.53*fan+.72*glass)));
     }else if(mode==1){
-        vec3 body=texture(frame,vec2(.5)+vec2(-1.,1.)*offset*extent).rgb;
+        vec3 body=texture(frame,vec2(.5)+offset*extent).rgb;
         pixel=vec4(mix(vec3(.018,.05,.065),body,.68),1.);
     }else{
         pixel=vec4(vec3(.018,.039,.051)+vec3(.05,.096,.104)*exp(-dot(offset,offset)*10.),1.);
@@ -185,7 +185,7 @@ impl Renderer {
         &self,
         gl: &g::Context,
         window: Vec2,
-        image: Option<Vec2>,
+        image: Option<(Vec2, Facing)>,
         rig: Option<&[Mat4; GROUPS]>,
         plate: usize,
         opacity: f32,
@@ -206,7 +206,13 @@ impl Renderer {
             gl.use_program(Some(self.background));
             gl.active_texture(g::TEXTURE0);
             gl.bind_texture(g::TEXTURE_2D, Some(self.camera));
-            let extent = image.map_or(Vec2::ONE, |size| window / (rig::crop(window, size) * size));
+            let extent = image.map_or(Vec2::ONE, |(size, facing)| {
+                let mut extent = window / (rig::crop(window, size) * size);
+                if facing == Facing::Mirror {
+                    extent.x = -extent.x;
+                }
+                extent
+            });
             gl.uniform_2_f32(bg("extent").as_ref(), extent.x, extent.y);
             gl.uniform_1_i32(bg("mode").as_ref(), i32::from(image.is_some()));
             gl.draw_arrays(g::TRIANGLES, 0, 3);

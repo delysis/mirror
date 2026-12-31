@@ -40,7 +40,7 @@ Use Simulator for the atlas and guided practices. Test movement, orientation cha
 
 ## Use
 
-Mirror starts with capture and pulse off. Drag across the atlas to rotate it and vertically to move it. Pinch to zoom and double-tap to reset. The bottom menu selects any of the eleven anatomical views. The orbit menu offers six fixed angles. Pelvis adds five layer choices and opens the book at the hip sockets. The sparkles menu starts a narrated practice. Drag the slider in the slicing cues to move the plane manually.
+Mirror starts with capture and pulse off. The atlas opens head to toe. Choose **Spin** to turn it or **Pan** to move it horizontally and vertically. A mint frame marks a mirrored front view. The back view is direct, keeping anatomical left on your left. Pinch to zoom and double-tap to reset. The bottom menu selects any of the eleven anatomical views. The orbit menu offers six fixed angles. Pelvis adds five layer choices and opens the book at the hip sockets. The sparkles menu starts a narrated practice. Drag the slider in the slicing cues to move the plane manually.
 
 Tap the camera icon to start the front camera. Tap the viewfinder for the front, side and return scan, or choose **Seated** in settings for a front-only fit. The scope reveals guides. The pause button freezes an incoming frame. Stop ends capture. Sending the app to the background stops capture and pulse, and pauses a running practice.
 

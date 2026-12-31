@@ -97,20 +97,21 @@ private struct MirrorRoot: View {
     @State private var pitch: Float = 0
     @State private var yaw: Float = 0
     @State private var zoom: Float = 1
-    @State private var center: Float = 0
+    @State private var offset = SIMD2<Float>.zero
+    @State private var panning = false
     @GestureState private var delta = CGSize.zero
     @GestureState private var magnification: CGFloat = 1
     @State private var renderError: String?
     @State private var loading = false
 
+    private let barHeight: CGFloat = 52
+
     var body: some View {
         VStack(spacing:0) {
-            bar.padding(.horizontal,8).padding(.vertical,4)
-            Divider()
             if s.plate == .pelvis {
                 Picker("Pelvis",selection:$pelvicLayer) {
                     ForEach(PelvicLayer.allCases,id:\.self) { layer in Text(layer.rawValue).tag(layer) }
-                }.pickerStyle(.segmented).padding(.horizontal,8).padding(.top,5)
+                }.pickerStyle(.segmented).padding(.horizontal,8).padding(.top,barHeight+5)
                     .onChange(of:pelvicLayer) { before,after in
                         if before.height != after.height { resetAtlas() }
                     }
@@ -118,18 +119,26 @@ private struct MirrorRoot: View {
             GeometryReader { proxy in
                 ZStack(alignment:.bottom) {
                     Color.black
+                    let top = s.plate == .pelvis ? 0 : barHeight
                     if let renderer {
-                        MetalMirror(renderer:renderer, snapshot:exposure(proxy.size)) {
+                        let view = exposure(proxy.size)
+                        MetalMirror(renderer:renderer, snapshot:view) {
                             renderError = $0
                             s.stop()
                         }
+                        .viewFrame(view.facing,top:top)
                         .contentShape(Rectangle())
                         .gesture(pan(proxy.size))
                         .simultaneousGesture(pinch)
                         .onTapGesture(count:2) { resetView() }
                         .accessibilityLabel(s.plate.detailed)
                         .accessibilityHint(s.running ? "Drag to adjust placement. Double tap to reset." :
-                            "Drag to rotate and move the atlas. Pinch to zoom. Double tap to reset.")
+                            "Choose Spin or Pan, then drag. Pinch to zoom. Double tap to reset.")
+                        .overlay(alignment:.topTrailing) {
+                            if view.idle && s.practice == nil {
+                                DragMode(panning:$panning,compact:true).padding(10).padding(.top,top)
+                            }
+                        }
                     } else {
                         ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
@@ -142,6 +151,11 @@ private struct MirrorRoot: View {
                 Divider()
                 controls.padding(.horizontal,8).padding(.vertical,5)
             }
+        }
+        .overlay(alignment:.top) {
+            bar.padding(.horizontal,8).frame(height:barHeight)
+                .shadow(color:.black.opacity(0.6),radius:2,y:1)
+                .background { GlassHeader() }
         }
         .foregroundStyle(ivory)
         .tint(mint)
@@ -181,22 +195,36 @@ private struct MirrorRoot: View {
 
     private func resetAtlas() {
         zoom = 1
-        center = 0
-        yaw = 0
+        offset = .zero
+        panning = false
+        yaw = s.plate == .back ? .pi : 0
         pitch = s.plate == .pelvis && pelvicLayer == .floor ? -.pi/2 : 0
     }
     private func resetView() {
         if s.hasFrame { s.reset() }
         else { resetAtlas() }
     }
+    private func dragged(_ delta: CGSize, in size: CGSize) -> (Float,SIMD2<Float>) {
+        let x = Float(delta.width / max(1,size.width))
+        let y = Float(delta.height / max(1,size.height))
+        if panning {
+            let bound = Float(0.48)*zoom
+            return (yaw,SIMD2(bounded(offset.x+x,-bound,bound),bounded(offset.y+y,-bound,bound)))
+        }
+        let next = yaw + ViewFacing(yaw:yaw,pitch:pitch).sign * x * .pi
+        return (next.truncatingRemainder(dividingBy:2 * .pi),offset)
+    }
     private func exposure(_ size: CGSize) -> Exposure {
         var value = s.exposure
         value.pelvicLayer = pelvicLayer
         if value.idle && s.practice == nil {
+            value.atlasTopInset = s.plate == .pelvis ? 0 : Float(barHeight/max(barHeight,size.height))
             value.atlasPitch = pitch
-            value.atlasYaw = yaw + Float(delta.width / max(1,size.width)) * .pi
+            let (azimuth,pan) = dragged(delta,in:size)
+            value.atlasYaw = azimuth
             value.atlasZoom = bounded(zoom * Float(magnification),0.65,3.5)
-            value.atlasCenter = bounded(center + Float(delta.height / max(1,size.height)),-1.4,1.4)
+            value.atlasHorizontal = pan.x * value.atlasZoom / zoom
+            value.atlasCenter = pan.y * value.atlasZoom / zoom
         }
         return value
     }
@@ -207,9 +235,7 @@ private struct MirrorRoot: View {
                 if s.running { s.drag(start:value.startLocation,translation:value.translation,in:size) }
             }.onEnded { value in
                 if !s.running {
-                    yaw = (yaw + Float(value.translation.width / max(1,size.width)) * .pi)
-                        .truncatingRemainder(dividingBy:2 * .pi)
-                    center = bounded(center + Float(value.translation.height / max(1,size.height)),-1.4,1.4)
+                    (yaw,offset) = dragged(value.translation,in:size)
                 }
                 s.endDrag()
             }
@@ -218,7 +244,11 @@ private struct MirrorRoot: View {
         MagnifyGesture().updating($magnification) { value,factor,_ in
             if !s.running {factor = value.magnification}
         }.onEnded { value in
-            if !s.running { zoom = bounded(zoom * Float(value.magnification),0.65,3.5) }
+            if !s.running {
+                let next = bounded(zoom * Float(value.magnification),0.65,3.5)
+                offset *= next/zoom
+                zoom = next
+            }
         }
     }
     private var bar: some View {
@@ -296,7 +326,7 @@ private struct MirrorRoot: View {
                         Button(name) {
                             yaw = -azimuth
                             pitch = elevation
-                            center = 0
+                            offset = .zero
                         }
                     }
                 } label: {

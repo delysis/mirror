@@ -3,7 +3,7 @@ use super::*;
 use crate::focus::{ANGLES, Focus, SIDEBAR, STEPS};
 
 impl Frame {
-    fn pill(&mut self, font: &Face, label: &str, r: Rect, active: bool, action: Action) {
+    pub(super) fn pill(&mut self, font: &Face, label: &str, r: Rect, active: bool, action: Action) {
         self.hits.push((r, action));
         if active {
             self.rect(r, 8., SELECTED);
@@ -61,7 +61,7 @@ impl Frame {
             self.disk(p, 6., BAR);
             self.disk(p, 3.5, MINT);
         }
-        self.rect(Rect::new(w / 2., 23., w, 46.), 0., BAR);
+        self.rect(Rect::new(w / 2., 23., w, 46.), 0., TOOLBAR);
         self.rect(Rect::new(w / 2., 46., w, rule), 0., LINE);
         self.pill(
             sans,
@@ -198,12 +198,14 @@ impl Frame {
             self.text(sans, "0", vec2(half, h - 23.), 13., DIM);
         }
 
-        self.rect(Rect::new(mid, 79., room, 64.), 0., [10, 17, 22, 240]);
+        self.rect(Rect::new(mid, 79., room, 64.), 0., [10, 17, 22, 185]);
         self.rect(Rect::new(mid, h - 54., room, 108.), 0., BAR);
         self.rect(Rect::new(mid, h - 108., room, rule), 0., LINE);
         let Some(item) = focus.current() else {
             return;
         };
+        self.navigation(sans, w, 111.);
+        self.orientation(sans, focus.facing(), vec2(SIDEBAR, 111.), vec2(w, h - 108.));
         self.wrapped(serif, &item.name, vec2(mid, 79.), room - 36., 21., CREAM);
         let y = h - 84.;
         self.pager(mid - 169., y, -1., Action::Prev);

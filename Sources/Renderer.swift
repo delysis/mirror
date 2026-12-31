@@ -41,6 +41,34 @@ enum Look:Int,CaseIterable {
     var label:String {switch self {case .glass:"Glass";case .room:"Room";case .cast:"Cast"}}
     var symbol:String {switch self {case .glass:"circle.lefthalf.filled";case .room:"person.and.background.dotted";case .cast:"person.fill"}}
 }
+/// Reflect only a frontal view. The anatomical left side then stays on the
+/// viewer's left in both opposing views. Depth and the body basis never flip.
+enum ViewFacing: String {
+    case mirror = "Mirror", back = "Back", side = "Side", above = "Above", below = "Below"
+
+    init(yaw: Float, pitch: Float = 0) {
+        if abs(cos(pitch)) < 0.00001 {
+            self = pitch > 0 ? .above : .below
+        } else {
+            let front = cos(yaw)
+            self = front > 0.00001 ? .mirror : front < -0.00001 ? .back : .side
+        }
+    }
+
+    var mirrored: Bool { self == .mirror }
+    var sign: Float { mirrored ? -1 : 1 }
+
+    // A side camera can hover around 90° for an entire session. Switch to
+    // direct slightly before profile, then require a clear turn to come back.
+    mutating func follow(yaw: Float) {
+        guard yaw.isFinite else { return }
+        let front = cos(yaw)
+        if front > (mirrored ? 0.07 : 0.25) { self = .mirror }
+        else if front < (self == .back ? -0.07 : -0.25) { self = .back }
+        else { self = .side }
+    }
+}
+
 struct Exposure {
     var frame: PoseFrame?
     var rig: Rig?
@@ -71,6 +99,11 @@ struct Exposure {
     var atlasZoom:Float = 1
     var atlasCenter:Float = 0
     var atlasHorizontal:Float = 0
+    var atlasTopInset:Float = 0 // fraction beneath overlaid controls
+    var liveFacing:ViewFacing = .mirror
+    var facing:ViewFacing {
+        idle && frame == nil ? ViewFacing(yaw:atlasYaw,pitch:atlasPitch) : liveFacing
+    }
 
     /// Each even row is a pair of endpoints in unmirrored camera pixels.
     /// Odd rows distinguish linked spine segments from measured residuals.
@@ -191,12 +224,16 @@ struct Exposure {
         case .back: (height,width,center)=(1010,490,1176)
         case .head: (height,width,center)=(332,260,1501)
         case .heart: (height,width,center)=(489,490,1209)
-        case .radiant where !illumination.guided: (height,width,center)=(1040,490,1180)
         case .whole,.muscle,.radiant,.bones: (height,width,center)=(1850,810,774)
         case .torso,.breath,.viscera: (height,width,center)=(810,490,1090)
         }
-        var k=min(size.y/height,size.x/width)*atlasZoom
-        var origin=size*(V2(0.5,0.5)+V2(-atlasHorizontal,atlasCenter)) - V2(0,(1315-center)*k)
+        // The scene fills the window. At reset keep the crown clear of the
+        // controls and fit the soles, including in a short, wide split pane.
+        // The 1850-unit view already leaves about 3% above the scalp.
+        let room:Float = height == 1850 ? 0.028 : 0
+        let inset=size.y*max(0,atlasTopInset-room)
+        var k=min((size.y-inset)/height,size.x/width)*atlasZoom
+        var origin=size*(V2(0.5,0.5)+V2(facing.sign*atlasHorizontal,atlasCenter)) + V2(0,inset/2-(1315-center)*k)
         if plate == .radiant && illumination.cameraTech {
             // Frame the camera-free score once, with room for both outer
             // rays. Keep the feet anchored, even on very wide displays.
@@ -453,7 +490,7 @@ final class Renderer {
                            pillar:lens.impact(lamp,light.alignment),
                            sheet:rig.flatMap{slice?.equation(in:$0)} ?? .zero,
                            palms:radiant && light.band ? palmBand(rig,layout,paired:e.paired):.zero,
-                           actor:SIMD4(UInt32(index),UInt32(rigs.count),UInt32(Rig.count),0))
+                           actor:SIMD4(UInt32(index),UInt32(rigs.count),UInt32(Rig.count),e.facing.mirrored ? 1:0))
             if index==0,slice==nil,e.pinned,let markers=rig?.guides,markers.count==4 {
                 u.controls.z=1
                 u.shoulders=V4(markers[0].x,markers[0].y,markers[1].x,markers[1].y)

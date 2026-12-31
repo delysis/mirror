@@ -2,7 +2,7 @@
 using namespace metal;
 
 // X, posterior Y and superior Z, in mm. The atlas and all tracker coordinates
-// remain anatomical until the final, unconditional mirror operation.
+// remain anatomical until the final, view-dependent reflection.
 struct Vertex { short4 p, normal; };
 struct Bone { float4 baseX, zDepth, ink, side, depth; };
 struct View {
@@ -12,7 +12,7 @@ struct View {
     float4 leftReach, rightReach, perspective, coverReach;
     float2 verticalLens, aperture;
     float4 dome, pillar, sheet, palms;
-    uint4 actor; // draw index, participant count, bones per rig, reserved
+    uint4 actor; // draw index, participant count, bones per rig, reflected viewport
 };
 struct Surface {
     float4 pos [[position]];
@@ -517,7 +517,8 @@ fragment float4 composite(float4 position [[position]],
                    texture2d<float> matte [[texture(6)]],
                    texture2d<half> bloom [[texture(7)]],
                    constant View *views [[buffer(0)]],device const Bone *scene [[buffer(1)]]) {
-    float2 p=float2(views[0].dims.x-position.x,position.y);
+    float2 p=position.xy;
+    if(views[0].actor.w) p.x=views[0].dims.x-p.x;
     uint owner=0;
     if(views[0].actor.y>1) {
         // Ignore the empty layers when finding the frontmost participant.
@@ -815,6 +816,7 @@ vertex CheckLine checkVertex(uint i [[vertex_id]],uint item [[instance_id]],
     float2 local=float2((i&1)!=0 ? span+radius:-radius,(i&2)!=0 ? radius:-radius);
     float2 point=start+local.x*axis+local.y*float2(-axis.y,axis.x);
     float2 ndc=1.-2.*point/v.dims.xy;
+    if(!v.actor.w) ndc.x=-ndc.x;
     return {float4(ndc,0,1),local/density,float2(span/density,type)};
 }
 fragment float4 checkInk(CheckLine in [[stage_in]]) {
@@ -855,7 +857,8 @@ fragment float4 checkInk(CheckLine in [[stage_in]]) {
 struct StudyCamera {
     float4 centerRadius;
     float4 angles;    // yaw, pitch, x and y clip scales
-    float4 flags;     // highlight, crop radius for joint neighborhood, stage, unused
+    float4 flags;     // highlight, joint neighborhood, overview, crop radius
+    float2 pan;
 };
 struct StudyOut {
     float4 pos [[position]];
@@ -866,16 +869,16 @@ vertex StudyOut studyProject(uint i [[vertex_id]], device const Vertex *v [[buff
                              constant StudyCamera &cam [[buffer(1)]]) {
     float3 local=(float3(v[i].p.xyz)/16.0-cam.centerRadius.xyz)/cam.centerRadius.w;
     float a=cam.angles.x, b=cam.angles.y;
-    // Match the live mirror. Positive anatomical X appears on screen left from the front.
+    // The signed horizontal scale handles reflection after computing depth.
     float3 right=float3(cos(a),sin(a),0);
     float3 depth=float3(-sin(a),cos(a),0);
     float3 up=float3(0,0,1)*cos(b)+depth*sin(b);
     depth=cross(up,right);
-    float3 p=float3(-dot(local,right),dot(local,up),dot(local,depth));
+    float3 p=float3(dot(local,right),dot(local,up),dot(local,depth));
     float3 n=float3(v[i].normal.xyz)/32767.0;
     StudyOut out;
-    out.pos=float4(p.xy*cam.angles.zw,0.74-0.48*cam.flags.x+0.22*p.z*rsqrt(4.0+p.z*p.z),1);
-    out.normal=float3(-dot(n,right),dot(n,up),-dot(n,depth));
+    out.pos=float4(p.xy*cam.angles.zw+cam.pan,0.74-0.48*cam.flags.x+0.22*p.z*rsqrt(4.0+p.z*p.z),1);
+    out.normal=float3(sign(cam.angles.z)*dot(n,right),dot(n,up),-dot(n,depth));
     out.local=p;
     return out;
 }

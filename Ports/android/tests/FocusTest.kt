@@ -18,6 +18,21 @@ fun main(args: Array<String>) {
         check(error is IllegalArgumentException)
     }
     val guide = Guide(targets)
+    val boxes = File(root, "bounds.bin").inputStream().buffered().use { stream ->
+        val source = java.io.DataInputStream(stream)
+        Array(175) { FloatArray(6) { source.readFloat() } }
+    }
+    val full = Geometry.AtlasBounds(boxes)
+    for ((w,h) in listOf(320 to 480, 480 to 320, 280 to 900, 840 to 240)) {
+        val scale = minOf(h / full.height, w / full.width)
+        for (box in boxes) {
+            check((full.center - box[4]) * scale <= h * .451f)
+            check((box[5] - full.center) * scale <= h * .451f)
+            for (x in 0..1) for (y in 2..3) {
+                check(kotlin.math.hypot(box[x], box[y] + 90f) * scale <= w * .451f)
+            }
+        }
+    }
     val mesh = File(root, "mesh.bin").inputStream().use { input ->
         val header = java.nio.ByteBuffer.wrap(input.readNBytes(8)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         header.getInt(4)

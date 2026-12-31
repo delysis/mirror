@@ -1,12 +1,12 @@
 # Transparency Mirror • Windows and Linux
 
-Unpack the entire folder. Start **mirror.exe** on Windows or **./mirror** on Linux. Keep the model, mesh, tables and libraries beside the program. The atlas opens offline with the camera off.
+Unpack the entire folder. Start **mirror.exe** on Windows or **./mirror** on Linux. Keep the model, mesh, tables and libraries beside the program. The atlas opens offline in **Whole** with the camera off. Choose **Spin** or **Pan** to change how dragging moves the view. Right drag always pans.
 
 Windows needs a 64-bit PC with an OpenGL 3.3 driver and the Microsoft Visual C++ 2015–2022 x64 runtime. The Linux x86-64 archive targets Ubuntu 24.04 or a distribution with compatible glibc, OpenGL, X11 or Wayland and DejaVu or Liberation fonts. Use a local desktop session. Software rendering may be slow.
 
 ## Explore the atlas
 
-Choose **Explore** or press **E**. This stops live capture and narration. Closing Explore leaves the camera off. **Tour** follows 24 structures in order. **Library** gives access to every target. Search by name, region, type or atlas ID. For example, try *left femur*, *ankle joint* or *soleus*. The body follows the same mirror convention as the rest of the application. Left and Right refer to the model’s own sides.
+Choose **Explore** or press **E**. This stops live capture and narration. Closing Explore leaves the camera off. **Tour** follows 24 structures in order. **Library** gives access to every target. Search by name, region, type or atlas ID. For example, try *left femur*, *ankle joint* or *soleus*. In the atlas and Explore, a teal frame and **Mirror** mark the frontal view. Rotate to **Profile** or **Back** for an unmirrored view. The frame follows the viewing angle, even on the Back layer. Left and Right refer to the model’s own sides.
 
 Each structure opens at its teaching angle. Rotate it to explore another side. Your angle stays through all three cues until you switch structures or press **R** to restore the teaching angle.
 
@@ -42,7 +42,7 @@ The gold surface is the selected anatomy. A joint is marked at its reference poi
 | [ and ] | Change opacity |
 | R | Reset placement |
 
-Face the camera with your shoulders visible. Keep your hips in view when possible. The front-facing fit uses seventeen landmarks and estimates the remaining depth from the articulated model. You can adjust scale and position manually. Live view uses a mirrored rectangular camera feed. Frames are processed in memory on this machine. Pause freezes the display and leaves the camera open. Use Stop to release it.
+Keep shoulders and hips visible when turning. Live view uses their relative positions to switch the camera image and anatomy together between **Mirror** and **Back**. It starts mirrored and holds the last direction through uncertain detections. The fit uses seventeen landmarks and estimates remaining depth from the articulated model. You can adjust scale and position manually. Frames are processed in memory on this machine. Pause freezes the display and leaves the camera open. Use Stop to release it.
 
 The native Rust desktop app includes the full anatomical mesh, ten views, local single-person tracking and all fourteen narrated chapters, illuminated cross-sections and the Opening lens. It does not include the Mac paired solver, scans, individual finger or jaw tracking, posture-gated effects or heart sensors. The glow is an animation.
 

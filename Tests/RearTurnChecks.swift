@@ -70,7 +70,11 @@ func checkRearTurns() {
                 for lens in [mac,phone] {
                     if stallPhone==lens.isPhone {continue}
                     let delta=lens.isPhone ? placement:0
-                    guard let rig=lens.exposure(using:mac).rig else {fatalError("Rear turn lost rig at \(body)°")}
+                    let view=lens.exposure(using:mac)
+                    let bearing=abs(wrap(body+delta))
+                    if bearing>=100 {precondition(!view.facing.mirrored,"Reflected rear at \(bearing)°")}
+                    if bearing<=65 {precondition(view.facing.mirrored,"Direct front at \(bearing)°")}
+                    guard let rig=view.rig else {fatalError("Rear turn lost rig at \(body)°")}
                     // Quaternion distance is invariant under q ↔ -q and the
                     // ±180° seam. Test all seven cervical links, not just C1.
                     for index in [0,130,1]+Array(106...112) {

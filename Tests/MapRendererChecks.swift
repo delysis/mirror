@@ -67,7 +67,7 @@ enum MapRendererChecks {
         }
 
         // Independently sampled 2x screen points in the atlas. The patella
-        // covers the femur. From behind the occlusion and side both change.
+        // covers the femur. From behind the patella is hidden but left stays left.
         let (front,ids) = try frame(scene,MapPose(),colors,pixels)
         precondition(pick(ids,148.5,511) == "Left patella" && pick(ids,211,511) == "Right patella")
         precondition(pick(ids,0,0) == nil && pick(ids,360,720) == nil && pick(ids,-1,10) == nil)
@@ -77,8 +77,22 @@ enum MapRendererChecks {
         let (spot,spotIDs) = try frame(scene,MapPose(),colors,pixels,highlight:patella)
         precondition(read(spot,297,1022) != left && read(spot,422,1022) == right)
         precondition(pick(spotIDs,148.5,511) == "Left patella")
-        let rear = try frame(scene,MapPose(yaw:.pi),colors,pixels).1
-        precondition(pick(rear,148.5,511) == "Right femur" && pick(rear,211,511) == "Left femur")
+        let femur = names["Left femur"]!
+        colors[femur] = colors[patella]
+        let (back,rear) = try frame(scene,MapPose(yaw:.pi),colors,pixels)
+        precondition(pick(rear,148.5,511) == "Left femur" && pick(rear,211,511) == "Right femur")
+        let tint = read(back,297,1022), other = read(back,422,1022)
+        precondition(tint.z > tint.y && other.y > other.z)
+        var pose = MapPose()
+        pose.move(CGSize(width:45,height:-90),in:logical,panning:true,back:true)
+        pose.magnify(2)
+        precondition(pose.pan == SIMD2(0.25,-0.5))
+        let turned = pose.facing(back:true)
+        precondition(turned.pan == pose.pan && turned.orientation == .back)
+        let enlarged = try frame(scene,turned,colors,pixels).1
+        precondition(pick(enlarged,207.5,482) == "Left femur")
+        let knees = try frame(scene,MapPose(yaw:.pi,layer:.joints),colors,pixels).1
+        precondition(pick(knees,148.5,511) == "Left knee" && pick(knees,211,511) == "Right knee")
         let peeled = try frame(scene,MapPose(hidden:[patella]),colors,pixels).1
         precondition(pick(peeled,148.5,511) == "Left femur" && pick(ids,148.5,511) == "Left patella")
         let zoomed = try frame(scene,MapPose(zoom:2,pan:SIMD2(0.25,-0.5)),colors,pixels).1

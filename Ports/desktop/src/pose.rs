@@ -1,3 +1,4 @@
+use crate::rig::Facing;
 use glam::{Vec2, Vec3};
 use ort::{session::Session, value::Tensor};
 use sdl3_sys::everything::*;
@@ -149,7 +150,7 @@ impl Model {
         }
         Ok(std::array::from_fn(|i| {
             let p = Vec2::new(values[i * 3 + 1], values[i * 3]) * span - margin;
-            Vec3::new(frame.w as f32 - p.x, p.y, values[i * 3 + 2])
+            p.extend(values[i * 3 + 2])
         }))
     }
 }
@@ -157,10 +158,26 @@ impl Model {
 #[derive(Default)]
 pub struct Fit {
     pub points: [Vec3; 17],
+    back: Option<bool>,
+    pending: u8,
     pub scale: f32,
     pub seen: f32,
 }
 impl Fit {
+    pub fn facing(&self) -> Facing {
+        if self.back == Some(true) {
+            Facing::Back
+        } else {
+            Facing::Mirror
+        }
+    }
+    pub fn reset_tracking(&mut self) {
+        // A frozen frame may still be on screen while we reacquire.
+        *self = Self {
+            back: self.back,
+            ..Self::default()
+        };
+    }
     pub fn active(&self) -> bool {
         self.scale > 0.0 && self.seen < 0.38
     }
@@ -168,7 +185,54 @@ impl Fit {
         let p = self.points[i];
         (p.z > 0.23).then_some(p.truncate())
     }
-    pub fn update(&mut self, p: [Vec3; 17], dt: f32) {
+    // MoveNet reports anatomical left, then right, in raw camera space.
+    // A profile, crossed labels, or a weak pair cannot establish a new side.
+    fn rear_view(p: &[Vec3; 17], frame: Vec2) -> Option<bool> {
+        if [5, 6, 11, 12].iter().any(|&i| {
+            let point = p[i];
+            point.z < 0.45
+                || !point.truncate().cmpge(Vec2::ZERO).all()
+                || !point.truncate().cmple(frame).all()
+        }) {
+            return None;
+        }
+        // Signed width perpendicular to the torso keeps its sign through a lean.
+        let torso = (p[11] + p[12] - p[5] - p[6]).truncate() * 0.5;
+        let length = torso.length();
+        let span = frame.max_element();
+        if length < span * 0.08 {
+            return None;
+        }
+        let width = |i: usize| (p[i] - p[i + 1]).truncate().perp_dot(torso) / length;
+        let (shoulders, hips) = (width(5), width(11));
+        (shoulders.abs() >= (span * 0.055).max(length * 0.20)
+            && hips.abs() >= (span * 0.03).max(length * 0.10)
+            && shoulders * hips > 0.)
+            .then_some(shoulders < 0.)
+    }
+
+    pub fn update(&mut self, mut p: [Vec3; 17], frame: Vec2, dt: f32) {
+        if dt > 0.8 {
+            self.pending = 0;
+        }
+        if let Some(back) = Self::rear_view(&p, frame)
+            && self.back != Some(back)
+        {
+            self.pending += 1;
+            // A single bad detection should never reverse a running feed.
+            if self.back.is_some() && self.pending < 3 {
+                return;
+            }
+            self.back = Some(back);
+            self.reset_tracking();
+        }
+        self.pending = 0;
+        if self.facing() == Facing::Mirror {
+            for point in &mut p {
+                point.x = frame.x - point.x;
+            }
+        }
+
         let valid = |i: usize| p[i].z > 0.27;
         let length = |a: usize, b: usize| p[a].truncate().distance(p[b].truncate());
         let fresh = !self.active();

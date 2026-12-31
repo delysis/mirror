@@ -89,7 +89,7 @@ final class MapRenderer {
         let right = SIMD3<Float>(cos(pose.yaw),sin(pose.yaw),0)
         let up = SIMD3<Float>(-right.y*sin(pose.pitch),right.x*sin(pose.pitch),cos(pose.pitch))
         let jointMode = pose.layer == .joints
-        var camera = (SIMD4(-right,0), SIMD4(up,0), SIMD4(simd_cross(up,right),jointMode ? Float(1):0),
+        var camera = (SIMD4(pose.orientation.sign*right,0), SIMD4(up,0), SIMD4(simd_cross(up,right),jointMode ? Float(1):0),
                       SIMD4(2*scale/w,2*scale/h,2*pan.x/w,-2*pan.y/h))
         let length = MemoryLayout.size(ofValue:camera)
         encoder.setVertexBytes(&camera,length:length,index:1)

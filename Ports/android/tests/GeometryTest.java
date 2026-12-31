@@ -1,10 +1,25 @@
 package org.unlatching.mirror;
 
+import org.unlatching.mirror.Geometry.Facing;
+
 public final class GeometryTest {
     static void near(float a,float b) {
         if (Math.abs(a-b)>0.03f || Float.isNaN(a))throw new AssertionError(a+" != "+b);
     }
     static void point(Fit.Point p,float x,float y) {near(p.x,x);near(p.y,y);}
+    static void orbit() {
+        for(int degrees=-720;degrees<=720;degrees++){
+            float yaw=(float)Math.toRadians(degrees);
+            float cosine=(float)Math.cos(yaw);
+            Facing side=Facing.fromCosine(cosine);
+            int angle=Math.abs(Math.floorMod(degrees+180,360)-180);
+            assert side==(angle<90?Facing.MIRROR:angle>90?Facing.BACK:Facing.PROFILE);
+            // Atlas +X is anatomical left, which stays on screen left from both hemispheres.
+            assert angle==90 ? side.horizontalSign()==1 : side.horizontalSign()*cosine<0;
+        }
+        assert Facing.fromCosine(1e-5f)==Facing.PROFILE;
+        assert Facing.fromCosine(-1e-5f)==Facing.PROFILE;
+    }
     static void rotations() {
         for(int rotation:new int[]{0,90,180,270}){
             Geometry g=new Geometry(640,480,rotation,true);
@@ -23,6 +38,61 @@ public final class GeometryTest {
     }
     static void set(float[][] pose,int i,float x,float y){
         pose[i]=new float[]{y/640f,.125f+x/640f,.98f};
+    }
+    static float[][] stance(int direction) {
+        float[][] pose=new float[17][3];
+        set(pose,5,195+direction*81,185);set(pose,6,195-direction*81,185);
+        set(pose,11,195+direction*43.5f,437);set(pose,12,195-direction*43.5f,437);
+        return pose;
+    }
+    static void liveTurns(boolean frontCamera) {
+        Geometry camera=new Geometry(640,480,90,frontCamera);
+        float[][] front=stance(1),rear=stance(-1),profile=stance(0);
+        assert camera.torsoSign(front)==1 && camera.torsoSign(rear)==-1;
+        assert camera.torsoSign(profile)==0;
+        float[][] lean=stance(-1);
+        for(int i:new int[]{5,6,11,12}){
+            float x=lean[i][1],y=lean[i][0];
+            lean[i][1]=1-y;lean[i][0]=x;
+        }
+        assert camera.torsoSign(lean)==-1;
+        float[][] swapped=stance(1);
+        swapped[5]=rear[5];swapped[6]=rear[6];
+        assert camera.torsoSign(swapped)==0;
+        float[][] hidden=stance(1);
+        hidden[11][2]=.1f;
+        assert camera.torsoSign(hidden)==0;
+
+        Fit f=new Fit();
+        f.update(camera,front,1000);
+        assert !f.rear && f.mirrored==frontCamera;
+        f.update(camera,rear,1033);
+        f.update(camera,rear,1066);
+        assert !f.rear && f.mirrored==frontCamera;
+        f.update(camera,front,1099);
+        for(int i=1;i<=3;i++)f.update(camera,rear,1099+i*33);
+        assert f.rear && !f.mirrored;
+        point(f.body.at(162,1315),114,185);
+        point(f.body.at(0,811),195,437);
+        f.update(camera,new float[17][3],1560);
+        assert f.rear && !f.mirrored && f.opacity==0;
+        f.update(camera,rear,1593);
+        point(f.body.at(162,1315),114,185);
+        f.update(camera,front,1626);
+        f.update(camera,hidden,1659);
+        point(f.body.at(162,1315),114,185);
+        point(f.body.at(0,811),195,437);
+        f.update(camera,front,1692);
+        f.update(camera,front,1725);
+        assert f.rear && !f.mirrored;
+        f.update(camera,front,1758);
+        assert !f.rear && f.mirrored==frontCamera;
+        point(f.body.at(162,1315),frontCamera?204:276,185);
+        point(f.body.at(0,811),frontCamera?285:195,437);
+        Fit initial=new Fit();
+        initial.update(camera,rear,1000);
+        assert initial.rear && !initial.mirrored;
+        point(initial.body.at(162,1315),114,185);
     }
     static void articulated(boolean front) {
         Geometry camera=new Geometry(640,480,90,front);
@@ -77,7 +147,7 @@ public final class GeometryTest {
         Plane.sample("posterior",1,data);near(data[3],32);
     }
     public static void main(String[] args) {
-        rotations();articulated(true);articulated(false);planes();
-        System.out.println("PASS   sensor rotations, tensor padding, front/rear registration, joints, arm sweeps, occlusion and directed planes");
+        orbit();rotations();liveTurns(true);liveTurns(false);articulated(true);articulated(false);planes();
+        System.out.println("PASS   atlas orbit, sensor rotations, tensor padding, front/rear registration, joints, arm sweeps, occlusion and directed planes");
     }
 }

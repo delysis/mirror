@@ -656,7 +656,8 @@ final class Session:ObservableObject {
     @Published private(set) var fixed:Projection?
     @Published private(set) var focus:V2?
     @Published var error:String?
-    private var dragStart:(trim:Trim, p:Projection, target:Int, scale:Float)?
+    private var liveFacing:ViewFacing = .mirror
+    private var dragStart:(trim:Trim, p:Projection, target:Int, scale:Float, sign:Float)?
 
     init(preferences:UserDefaults? = nil, source:CameraSource = .mac) {
         self.source=source
@@ -850,6 +851,7 @@ final class Session:ObservableObject {
         timer?.invalidate()
         timer=nil
         if s != .live {
+            liveFacing = .mirror
             // A new detector restarts the ID namespace.
             if isPhone {front?.interruptedPair?.side=nil}
             interruptedPair=nil
@@ -1530,16 +1532,30 @@ final class Session:ObservableObject {
             }
             exposure.opacity=controls.visible ? Float(controls.opacity):0
         }
+        // A feed has one image, even when there are several people. Follow
+        // the primary subject in this camera's coordinates. Hold during loss,
+        // pinning and active manipulation to keep registration continuous.
+        if fixed == nil,dragStart == nil {
+            if pair != nil,let base=isPhone ? front:self,base.snapshot?.rendered?.shared==true,
+               let rig,let chest=rig.transforms.first,chest.active {
+                liveFacing.follow(yaw:atan2(-chest.depth.x*rig.scale,chest.dx.x))
+            } else if let fit=match?.fit,!fit.bridging {
+                liveFacing.follow(yaw:displayedTrunk?.chestYaw ?? fit.yaw)
+            }
+        }
+        exposure.liveFacing=liveFacing
+        if exposure.idle && plate == .back {exposure.atlasYaw = .pi}
         return exposure
     }
     func drag(start:CGPoint,translation:CGSize,in size:CGSize) {
         guard let f=match?.frame,let p=activeFit,progress==nil else {return}
         if dragStart == nil {
             let s=V2(Float(size.width),Float(size.height)), frame=V2(Float(f.width),Float(f.height))
-            let layout=exposure.framing(s,frame)
+            let view=exposure
+            let layout=view.framing(s,frame)
             let k=layout.k
             var hit=start.v
-            hit.x=s.x-hit.x
+            if view.facing.mirrored {hit.x=s.x-hit.x}
             hit=(hit-layout.offset)/k
             guard hit.x>=0,hit.y>=0, hit.x<=frame.x, hit.y<=frame.y else {return}
             var target=0
@@ -1547,10 +1563,10 @@ final class Session:ObservableObject {
                 let q=p.applying(applied)
                 for i in [-1,1] where simd_distance(q.at(Float(i*160),1315),hit)*k<24 {target=i}
             }
-            dragStart=(applied,p,target,k)
+            dragStart=(applied,p,target,k,view.facing.sign)
         }
         guard let d=dragStart else {return}
-        let delta=V2(-Float(translation.width),Float(translation.height))/d.scale
+        let delta=V2(d.sign*Float(translation.width),Float(translation.height))/d.scale
         if fixed != nil {
             let base=d.p.applying(d.trim)
             if d.target==0 {
