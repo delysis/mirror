@@ -92,7 +92,7 @@ private struct MirrorRoot: View {
     @Environment(\.scenePhase) private var phase
     @State private var renderer: Renderer?
     @State private var settings = false
-    @State private var studying = false
+    @State private var studyEntry: StudyEntry?
     @State private var pelvicLayer = PelvicLayer.whole
     @State private var pitch: Float = 0
     @State private var yaw: Float = 0
@@ -146,8 +146,8 @@ private struct MirrorRoot: View {
         .foregroundStyle(ivory)
         .tint(mint)
         .background(ink.ignoresSafeArea())
-        .fullScreenCover(isPresented:$studying) {
-            if let renderer { StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis) }
+        .fullScreenCover(item:$studyEntry) { entry in
+            if let renderer { StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis,startOnMap:entry == .map) }
         }
         .sheet(isPresented:$settings) { Preferences(s:s) }
         .onAppear { load() }
@@ -235,10 +235,15 @@ private struct MirrorRoot: View {
                      active:s.progress != nil || s.calibrated) { s.calibrate() }
                     .disabled(!s.hasFrame || s.held || s.fixed != nil || s.practice != nil)
             }
+            if !s.running && s.practice == nil {
+                tool("Map","map") {
+                    studyEntry = .map
+                }.disabled(renderer == nil)
+            }
             tool("Study","book.closed") {
                 if let practice = s.practice, !practice.paused { s.play() }
                 if s.running { s.stop() }
-                studying = true
+                studyEntry = .practice
             }.disabled(renderer == nil)
             Menu {
                 ForEach(Chapter.allCases,id:\.self) { chapter in

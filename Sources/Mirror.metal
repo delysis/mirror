@@ -901,3 +901,68 @@ fragment float4 studyLight(StudyOut in [[stage_in]], constant StudyCamera &cam [
     }
     return float4(rgb,1);
 }
+
+// Practice map. The same fragment controls both the visible material and the
+// pick ID, including cropped articulations and overlaps between small bones.
+struct MapCamera {
+    float4 right, up, depth, frame;
+};
+struct MapOut {
+    float4 pos [[position]];
+    float3 normal;
+    float3 point;
+    uint slot [[flat]];
+    uint articulation [[flat]];
+};
+struct MapJoint { float4 focus; uint id; };
+struct MapPaint {
+    float4 color [[color(0)]];
+    ushort id [[color(1)]];
+};
+
+vertex MapOut mapProject(uint i [[vertex_id]], uint slot [[instance_id]],
+                         device const Vertex *v [[buffer(0)]],
+                         constant MapCamera &cam [[buffer(1)]]) {
+    float3 point=float3(v[i].p.xyz)/16.0;
+    float3 local=point-float3(0,-90,775);
+    float3 n=float3(v[i].normal.xyz)/32767.0;
+    float2 projected=float2(dot(local,cam.right.xyz),dot(local,cam.up.xyz));
+    // Keep the non-selectable skeleton behind all articulation fragments.
+    float depth=(slot==0 ? .75:.25)+dot(local,cam.depth.xyz)*.00022;
+    MapOut out;
+    out.pos=float4(projected*cam.frame.xy+cam.frame.zw,depth,1);
+    out.normal=float3(dot(n,cam.right.xyz),dot(n,cam.up.xyz),-dot(n,cam.depth.xyz));
+    out.point=point;
+    out.slot=slot;
+    out.articulation=uint(cam.depth.w);
+    return out;
+}
+
+fragment MapPaint mapLight(MapOut in [[stage_in]], device const float4 *palette [[buffer(0)]],
+                           device const MapJoint *links [[buffer(1)]]) {
+    uint id=in.slot;
+    if(in.articulation && id) {
+        id=0;
+        float best=INFINITY;
+        // Only consider joints that actually use this triangle. Where their
+        // neighborhoods overlap split the shared bone at the 3D midpoint.
+        for(uint j=in.slot;links[j].id!=0;j++) {
+            float4 joint=links[j].focus;
+            float3 d=in.point-joint.xyz;
+            float r2=dot(d,d);
+            if(r2<best && r2<joint.w*joint.w*.36) {
+                best=r2;
+                id=links[j].id;
+            }
+        }
+        if(!id || palette[id].w<0) discard_fragment();
+    }
+    float4 ink=palette[id];
+    float3 n=normalize(in.normal+float3(0,0,1e-6));
+    float key=saturate(dot(n,normalize(float3(-.42,.57,.72))));
+    float edge=pow(1.-saturate(abs(n.z)),2.7);
+    float sheen=pow(saturate(dot(n,normalize(float3(-.21,.31,1)))),24.);
+    float3 rgb=ink.rgb*(.51+.55*key+.15*edge)+.055*sheen;
+    if(ink.w>0) rgb=mix(rgb,float3(1.,.95,.76),.24+.55*edge);
+    return {float4(saturate(rgb),1),ushort(id)};
+}

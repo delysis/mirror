@@ -8,6 +8,8 @@ Drag across the atlas to turn it, or vertically to tilt it. At a width of at lea
 
 Press **Y** to frame the pelvis. Compare **Whole**, **Bones** and **Muscle** without changing the angle. **Floor** opens from below. **Bladder** uses a closer crop. In a live single-person view Mirror can center on a tracked hip. A group keeps the full frame.
 
+With capture off, choose **Map** or press **M** to see your check-ins on the atlas. Select a bone or muscle to open its three prompts. The back arrow returns to the same view.
+
 Choose **Study** or press **I**. From Pelvis this opens 38 local targets, beginning with both sockets. From other views it resumes [Realization++](study.md#your-practice-map). Choose the current route name to change paths or restart. Camera Tech remains available separately under **Practice**.
 
 ## The mirror
@@ -343,7 +345,8 @@ https://doi.org/10.1016/j.gmod.2011.05.003
 ## Controls
 
 ```text
-I       Study and practice map
+I       Study and inventory
+M       3D practice map with capture off
 Y       Pelvis
 T       Camera Tech
 N       Narration during practice

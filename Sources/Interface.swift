@@ -787,7 +787,7 @@ struct MirrorInterface:View {
     @State private var quiet=false
     @State private var glow=false
     @State private var sensors=false
-    @State private var studying=false
+    @State private var studyEntry:StudyEntry?
     @State private var atlas=AtlasCamera()
     @State private var split:Bool?
     @State private var pelvicLayer:PelvicLayer = .whole
@@ -848,17 +848,30 @@ struct MirrorInterface:View {
             Button {
                 if let p=s.practice,!p.paused {s.play()}
                 if s.running {s.stop()}
-                studying=true
+                studyEntry = .practice
             } label: {
                 HStack(spacing:5) {
                     Image(systemName:"book.closed")
                     if exploring { Text("Study").font(.system(size:12,weight:.medium)) }
                 }.padding(.horizontal,7).frame(minWidth:30,minHeight:24)
-            }.buttonStyle(ToolStyle(active:studying))
+            }.buttonStyle(ToolStyle(active:studyEntry == .practice))
              .help("Study • Realization++, anatomy and practice history • I")
              .accessibilityLabel("Study")
              .keyboardShortcut("i",modifiers:[])
-             .sheet(isPresented:$studying) { StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis).frame(minWidth:695,idealWidth:900,minHeight:465,idealHeight:625) }
+             .sheet(item:$studyEntry) { entry in
+                 StudyView(renderer:renderer,startInPelvis:s.plate == .pelvis,startOnMap:entry == .map)
+                     .frame(minWidth:695,idealWidth:940,minHeight:465,idealHeight:675)
+             }
+            if exploring {
+                Button {
+                    studyEntry = .map
+                } label: {
+                    Label("Map",systemImage:"map").font(.system(size:12,weight:.medium))
+                        .padding(.horizontal,7).frame(height:24)
+                }.buttonStyle(ToolStyle(active:studyEntry == .map))
+                 .help("Body map • Select anatomy for Realization++ • M")
+                 .keyboardShortcut("m",modifiers:[])
+            }
             Spacer(minLength:12)
             if s.state == .denied {
                 Tool("gearshape","Camera privacy settings"){s.cameraSettings()}

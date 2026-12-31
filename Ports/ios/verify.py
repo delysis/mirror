@@ -80,7 +80,7 @@ def verify(archive, root):
         shader = (app / "Mirror.metallib").read_bytes()
         require(shader.startswith(b"MTLB"), "Invalid shader library")
         for entry in (b"project", b"storeSurface", b"canvas", b"composite",
-                      b"studyProject", b"studyLight", b"heartLight", b"checkVertex", b"checkInk"):
+                      b"studyProject", b"studyLight", b"mapProject", b"mapLight", b"heartLight", b"checkVertex", b"checkInk"):
             require(entry in shader, str(entry))
         for name in ("mesh.bin", "parts.json", "Focus.tsv", "Inhabit.tsv", "Anatomy.txt", "Voice.txt"):
             require(digest(root / "Resources" / name) == digest(app / name), name)

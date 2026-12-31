@@ -54,6 +54,9 @@ struct StudyCheckIn: View {
                     .background(feeling.tint.opacity(0.09),in:Capsule())
                     .frame(minHeight:compact ? 40:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(!writable).help(feeling.meaning)
+                    #if MIRROR_MAP_TEST
+                    .background(MapControlProbe("Record \(feeling.rawValue)"))
+                    #endif
                     .accessibilityLabel("Record \(feeling.rawValue)").accessibilityHint(feeling.meaning)
             }
             let last = journal.last(target.key)
@@ -95,6 +98,10 @@ struct StudyHistory: View {
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:12) {
                     if let reports = journal.visits[target.key] {
+                        let score = PracticeConsistency(reports)
+                        Label(score.description,systemImage:"map.fill").foregroundStyle(score.band.tint)
+                        Text("The map counts the last check-in on each of your seven most recent practice days here. Once means a single day. Mixed covers one third to two thirds of the days, with Seldom below that and Often above.")
+                        Divider()
                         ForEach(reports.indices.reversed(),id:\.self) { i in
                             let report = reports[i]
                             HStack {
@@ -158,7 +165,7 @@ enum StudyFilter: String, CaseIterable {
     }
 }
 
-struct StudyMap: View {
+struct StudyInventory: View {
     let scene: StudyScene
     let mode: StudyMode
     let selected: StudyTarget
@@ -173,44 +180,6 @@ struct StudyMap: View {
                 return
             }
         }
-    }
-
-    // The locator and all marks share the overview projection in StudyScene.
-    // Closely spaced dots can overlap. The list below keeps each one selectable.
-    private func figure(back: Bool, sites: [StudyTarget], height: CGFloat) -> some View {
-        let width = height/2
-        let pose = StudyOrbit(yaw:back ? .pi : 0, overview:true)
-        func point(_ t: StudyTarget) -> CGPoint {
-            CGPoint(x:width/2 + (back ? 1 : -1)*CGFloat(t.focus.x)*height*0.47/900,
-                    y:height/2 + CGFloat(775-t.focus.z)*height*0.47/900)
-        }
-        return StudySurface(scene:scene,target:selected,orbit:pose)
-            .frame(width:width,height:height)
-            .overlay {
-                Canvas { context,_ in
-                    for t in sites {
-                        guard t.stage != "Whole", let visit = journal.last(t.key) else { continue }
-                        let p = point(t)
-                        let circle = Path(ellipseIn:CGRect(x:p.x-3,y:p.y-3,width:6,height:6))
-                        context.fill(circle,with:.color(visit.feeling.tint))
-                        context.stroke(circle,with:.color(studyInk.opacity(0.8)),lineWidth:0.7)
-                    }
-                    let p = point(selected)
-                    context.stroke(Path(ellipseIn:CGRect(x:p.x-6,y:p.y-6,width:12,height:12)),
-                                   with:.color(studyGold),lineWidth:1.5)
-                }
-            }.contentShape(Rectangle())
-            .onTapGesture { tap in
-                func distance(_ t: StudyTarget) -> CGFloat {
-                    let p = point(t)
-                    return hypot(p.x-tap.x,p.y-tap.y)
-                }
-                if let nearest = sites.filter({ $0.stage != "Whole" })
-                    .min(by:{ distance($0) < distance($1) }), distance(nearest) < 13 {
-                    open(nearest)
-                }
-            }
-            .accessibilityLabel(back ? "Body map, back" : "Body map, front")
     }
 
     private func row(_ t: StudyTarget) -> some View {
@@ -268,47 +237,38 @@ struct StudyMap: View {
         let rows = filter.rows(path:scene.path,mode:mode,journal:journal)
         let starts = sectionStarts(rows)
         let count = route.filter { journal.last($0.key) != nil }.count
-        GeometryReader { space in
-            VStack(spacing:9) {
-                if space.size.height > 380 {
-                    let h = min(222,space.size.height*0.34)
-                    HStack(spacing:6) {
-                        figure(back:false,sites:rows,height:h)
-                        figure(back:true,sites:rows,height:h)
-                    }.padding(.top,6)
+        VStack(spacing:9) {
+            HStack {
+                Text(filter == .path ? "Check-ins" : filter.rawValue).font(.system(.title3,design:.serif))
+                Spacer()
+                Text(filter == .path ? "\(count) / \(route.count)" : "\(rows.count)")
+                    .monospacedDigit().foregroundStyle(studyMint)
+                    .help("Recorded places in this view")
+            }.padding(.horizontal,8)
+            HStack(spacing:0) {
+                ForEach(StudyFilter.allCases,id:\.self) { choice in
+                    let active = choice == filter
+                    Button { filter = choice } label: {
+                        Text(choice.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                            .foregroundStyle(active ? studyMint:studyCream)
+                            .frame(maxWidth:.infinity,minHeight:32)
+                            .background(active ? studyMint.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:8))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
                 }
-                HStack {
-                    Text(filter == .path ? "Check-ins" : filter.rawValue).font(.system(.title3,design:.serif))
-                    Spacer()
-                    Text(filter == .path ? "\(count) / \(route.count)" : "\(rows.count)")
-                        .monospacedDigit().foregroundStyle(studyMint)
-                        .help("Recorded places in this view")
-                }.padding(.horizontal,8)
-                HStack(spacing:0) {
-                    ForEach(StudyFilter.allCases,id:\.self) { choice in
-                        let active = choice == filter
-                        Button { filter = choice } label: {
-                            Text(choice.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                                .foregroundStyle(active ? studyMint:studyCream)
-                                .frame(maxWidth:.infinity,minHeight:32)
-                                .background(active ? studyMint.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:8))
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            }.background(studyCream.opacity(0.04),in:RoundedRectangle(cornerRadius:8))
+            ScrollViewReader { scroll in
+                ScrollView {
+                    if rows.count > 64 {
+                        LazyVStack(alignment:.leading,spacing:1) { entries(rows,starts:starts) }
+                    } else {
+                        VStack(alignment:.leading,spacing:1) { entries(rows,starts:starts) }
                     }
-                }.background(studyCream.opacity(0.04),in:RoundedRectangle(cornerRadius:8))
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        if rows.count > 64 {
-                            LazyVStack(alignment:.leading,spacing:1) { entries(rows,starts:starts) }
-                        } else {
-                            VStack(alignment:.leading,spacing:1) { entries(rows,starts:starts) }
-                        }
-                    }.onChange(of:selected.key,initial:true) { _,id in scroll.scrollTo(id,anchor:.center) }
-                    .onChange(of:filter) { _,_ in
-                        if let first = rows.first { scroll.scrollTo(first.key,anchor:.top) }
-                    }
+                }.onChange(of:selected.key,initial:true) { _,id in scroll.scrollTo(id,anchor:.center) }
+                .onChange(of:filter) { _,_ in
+                    if let first = rows.first { scroll.scrollTo(first.key,anchor:.top) }
                 }
-            }.padding(.horizontal,10).padding(.top,4).background(studyInk)
-        }
+            }
+        }.padding(.horizontal,10).padding(.top,4).background(studyInk)
     }
 }

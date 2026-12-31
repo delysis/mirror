@@ -4,7 +4,7 @@ This is the standalone iOS application. The separate [Mirror Sensor](../../Compa
 
 ## Study
 
-Tap the book to open the [camera-free anatomy practice](../../docs/study.md). The route name switches between Realization++, Tour, Pelvis and Atlas. The map opens your local check-ins. The list opens the searchable library. Choose a structure, use the layers icon to isolate it, then drag to orbit or pinch to zoom. Use the speaker for optional system narration. Opening Study stops camera capture. Closing it leaves capture off.
+Tap the book to open the [camera-free anatomy practice](../../docs/study.md). The route name switches between Realization++, Tour, Pelvis and Atlas. Tap the map to see your local check-ins on the 3D body. Choose a layer and tap a structure to practice there. The back arrow returns to the same angle. The list opens your inventory and the magnifier opens search. Choose a structure, use the layers icon to isolate it, then drag to orbit or pinch to zoom. Use the speaker for optional system narration. Opening Study stops camera capture. Closing it leaves capture off.
 
 ## Build
 

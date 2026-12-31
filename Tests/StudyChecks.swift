@@ -122,11 +122,94 @@ enum StudyChecks {
         return log
     }
 
+    private static func checkConsistency(_ scene: StudyScene) {
+        var journal = StudyJournal()
+        let targets = scene.targets
+        let index = targets.firstIndex { $0.name == "Left femur" }!
+        let right = targets.firstIndex { $0.name == "Right femur" }!
+        let calendar = Calendar.current
+        let start = calendar.date(from:DateComponents(year:2026,month:3,day:7,hour:12))!
+        func day(_ n: Int) -> Date { calendar.date(byAdding:.day,value:n,to:start)! }
+        var state = MapSettings()
+        state.pose.zoom = 3
+        state.pose.pan = SIMD2(0.1,0.5)
+        let pose = state.pose
+        state.peeling = true
+        precondition(state.pick(index,from:scene.path) == nil && state.pose.hidden == [index])
+        precondition(!state.peeling && state.pick(index,from:scene.path) == nil)
+        state.pose.hidden.removeAll()
+        precondition(state.pick(-1,from:scene.path) == nil && state.pick(targets.count,from:scene.path) == nil)
+        let t = state.pick(index,from:scene.path)!
+        precondition(t.key == targets[index].id && state.pose == pose)
+        func score() -> PracticeConsistency { PracticeConsistency(journal.visits[t.key] ?? []) }
+        precondition(score().band == .unmarked)
+        journal.record(.steady,at:t.key,time:day(0))
+        journal.record(.quiet,at:t.key,time:day(0).addingTimeInterval(2))
+        precondition(score().band == .once && score().present == 0)
+        journal.record(.fleeting,at:t.key,time:day(1))
+        precondition(score().band == .seldom && score().days == 2)
+        journal.record(.present,at:t.key,time:day(4))
+        precondition(score().band == .mixed && score().present == 1)
+        for i in 5...10 { journal.record(.steady,at:t.key,time:day(i)) }
+        precondition(score().band == .often && score().days == 7 && score().present == 7)
+        journal.undo(at:t.key)
+        precondition(score().present == 6 && score().days == 7)
+        let whole = scene.path.guided.last!
+        journal.record(.steady,at:whole.key,time:day(10))
+        let map = MapReports(targets:targets,journal:journal)
+        precondition(map.colors[index] == PracticeConsistency.Band.often.rgb)
+        precondition(map.marked == [.bones:1,.all:1] && map.scores[right].days == 0)
+        precondition(!map.unmarked.contains(index) && map.unmarked.count == targets.count-1)
+        state.select(.joints)
+        precondition(state.lastPick == nil && state.pick(index,from:scene.path) == nil)
+        journal.forget(t.key)
+        precondition(MapReports(targets:targets,journal:journal).marked.isEmpty)
+        print("PASS per-day consistency, seven-practice-day window, independent sides, Whole and reversible map picks")
+    }
+
+    @MainActor private static func mapImages(_ renderer: Renderer, _ scene: StudyScene,
+                                               _ out: URL, _ store: StudyStore) throws {
+        var log = StudyJournal()
+        let day = Date(timeIntervalSinceReferenceDate:777600000)
+        let sample = [["FJ1467","FJ1513","FJ1521","FJ3279","J17"],
+                      ["FJ1433","FMA13359","FJ3231","FJ3232","J20"],
+                      ["FJ1464M","FJ1418M","FJ1418","FJ3178","FJ3200","J19"],
+                      ["FJ1433M","FJ1520","FMA13378","FMA13377","FJ3168","FJ3237","J16"]]
+        for (n,group) in sample.enumerated() {
+            for id in group {
+                precondition(scene.targets.contains { $0.id == id })
+                for i in 0..<(n == 0 ? 1:3) {
+                    log.record([0,0,1,3][n] > i ? .present:.quiet,at:id,time:day.addingTimeInterval(Double(i)*86400))
+                }
+            }
+        }
+        let glute = scene.targets.firstIndex { $0.name == "Left gluteus maximus" }!
+        for (w,h,name,layer) in [(1024,790,"muscles",MapLayer.muscles),(695,465,"small",.bones),
+                                  (390,760,"phone",.joints),(320,568,"narrow",.bones),
+                                  (812,340,"landscape",.muscles),(940,675,"focus",.muscles)] {
+            var state = MapSettings()
+            state.pose.layer = layer
+            if name == "muscles" { state.lastPick = glute }
+            let detail = name == "focus" ? scene.path.practice(for:scene.targets[glute]) : nil
+            let view = StudyView(renderer:renderer,preview:scene,store:store,journal:log,mode:.guided,index:5,
+                                 map:detail == nil,settings:state,focus:detail)
+                .frame(width:CGFloat(w),height:CGFloat(h)).environment(\.colorScheme,.dark)
+            let image = ImageRenderer(content:view)
+            image.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage:image.cgImage!)
+            precondition(bitmap.pixelsWide == 2*w && bitmap.pixelsHigh == 2*h)
+            try bitmap.representation(using:.png,properties:[:])!
+                .write(to:out.appendingPathComponent("body-map-"+name+".png"))
+        }
+    }
+
     @MainActor private static func checkPractice(_ renderer: Renderer, _ scene: StudyScene, _ out: URL) throws {
         let dir = out.appendingPathComponent(UUID().uuidString,isDirectory:true)
         defer { try? FileManager.default.removeItem(at:dir) }
         let scratch = StudyStore(file:dir.appendingPathComponent("Preview.json"))
         let log = try checkJournal(scene.path,out)
+        checkConsistency(scene)
+        try mapImages(renderer,scene,out,scratch)
         for (w,h,name,i,mode) in [(900,625,"map",12,StudyMode.guided),(695,465,"small",19,.guided),
                                  (390,760,"phone",41,.guided),(895,580,"pelvis",22,.pelvis)] {
             let view = StudyView(renderer:renderer,preview:scene,store:scratch,journal:log,mode:mode,index:i)
@@ -140,6 +223,8 @@ enum StudyChecks {
 
     @MainActor static func check(_ renderer: Renderer, resources: URL, out: URL) throws {
         let scene = try StudyScene(renderer,resources:resources)
+        StructurePracticeChecks.check(scene.path)
+        try MapRendererChecks.check(scene)
         try checkPractice(renderer,scene,out)
         let targets = scene.targets
         let originals = targets.filter { $0.kind != "Joint" }
